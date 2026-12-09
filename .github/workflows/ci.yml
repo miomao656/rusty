@@ -35,15 +35,24 @@ jobs:
         #                   which is what makes the headless evidence real.
         #   xvfb               a window server, so the windowed engine path runs
         #                   for real instead of being skipped.
-        #   libxkbcommon-x11-0 and friends  winit's X11 backend dlopens these;
-        #                   without libxkbcommon-x11.so it panics inside the
-        #                   windowed initialiser, which cannot unwind.
+        #   libxkbcommon-x11-dev  winit's X11 backend dlopens the UNVERSIONED
+        #                   libxkbcommon-x11.so. The runtime package ships only
+        #                   libxkbcommon-x11.so.1, so dlopen still fails and the
+        #                   windowed initialiser panics — and an init function
+        #                   cannot unwind, so the whole test binary aborts.
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libasound2-dev pkg-config mesa-vulkan-drivers xvfb \
-            libxkbcommon-x11-0 libwayland-cursor0 libxcursor1 libx11-xcb1 libxi6
-          vulkaninfo --summary | head -20
+            libxkbcommon-x11-dev libxkbcommon-dev libwayland-cursor0 libxcursor1 \
+            libx11-xcb1 libxi6
+        # xkbcommon-dl dlopens the UNVERSIONED libxkbcommon-x11.so, which only
+        # the -dev package ships; the runtime package gives libxkbcommon-x11.so.1
+        # and dlopen still fails. Assert the library resolves before running.
+        - name: verify the windowing and GPU dependencies
+          run: |
+            ldconfig -p | grep -q libxkbcommon-x11.so || { echo "libxkbcommon-x11.so missing"; exit 1; }
+            vulkaninfo --summary | head -20
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: stable
