@@ -74,7 +74,7 @@ impl Node {
 }
 
 /// The scene graph: every node, its place in the hierarchy and its transform.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct SceneGraph {
     /// Node slots indexed by entity index; `None` is a freed slot.
     nodes: Vec<Option<Node>>,
@@ -82,6 +82,8 @@ pub struct SceneGraph {
     generations: Vec<u32>,
     /// Next slot index the graph will hand out.
     next_index: u32,
+    /// Plugin-registered scene formats, keyed by file extension.
+    pub formats: crate::scene::format::FormatRegistry,
 }
 
 impl SceneGraph {
@@ -757,5 +759,59 @@ mod tests {
         let mesh = assets.mesh(assets.find_mesh("tri").unwrap()).unwrap();
         assert_eq!(mesh.positions.len(), 3);
         assert_eq!(mesh.indices, vec![0, 1, 2]);
+    }
+}
+impl SceneGraph {
+    /// Register a scene format. A later format for the same extension replaces
+    /// an earlier one, so a plugin can override the built-in RON format.
+    pub fn add_format(&mut self, format: Box<dyn crate::scene::format::SceneFormat>) {
+        self.formats.add(format);
+    }
+
+    /// Find the format that claims `extension`.
+    pub fn format(&self, extension: &str) -> Option<&dyn crate::scene::format::SceneFormat> {
+        self.formats.find(extension)
+    }
+
+    /// Save through whichever format claims `path`'s extension.
+    pub fn save_as(&mut self, path: &str) -> Result<(), String> {
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("ron")
+            .to_string();
+        let format = self
+            .formats
+            .take(&ext)
+            .ok_or_else(|| format!("no scene format for .{ext}"))?;
+        let result = format.save(self, path);
+        self.formats.put(format);
+        result
+    }
+
+    /// Load through whichever format claims `path`'s extension.
+    pub fn load_as(
+        &mut self,
+        path: &str,
+        world: &mut crate::ecs::World,
+        assets: &mut crate::asset::AssetServer,
+    ) -> Result<(), String> {
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("ron")
+            .to_string();
+        let mut format = self
+            .formats
+            .take(&ext)
+            .ok_or_else(|| format!("no scene format for .{ext}"))?;
+        let result = format.load(self, path, world, assets);
+        self.formats.put(format);
+        result
+    }
+
+    /// Every registered format extension, sorted.
+    pub fn format_extensions(&self) -> Vec<String> {
+        self.formats.extensions()
     }
 }

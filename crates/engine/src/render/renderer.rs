@@ -212,6 +212,8 @@ pub struct Renderer {
     /// The offscreen colour target, in the swapchain format. Created lazily by
     /// `ensure_offscreen` so the offscreen path matches the composite pass.
     pub offscreen: Option<wgpu::Texture>,
+    /// Plugin-registered render passes, run after the built-in ones.
+    pub passes: Vec<Box<dyn crate::render::passes::RenderPass>>,
     pub exposure: f32,
     pub bloom_intensity: f32,
     pub vignette: f32,
@@ -903,6 +905,7 @@ impl Renderer {
             font_sampler,
             size,
             offscreen: None,
+            passes: Vec::new(),
             exposure: 1.1,
             bloom_intensity: 0.35,
             vignette: 0.35,
@@ -1648,5 +1651,34 @@ mod tests {
         // position vec3 + radius f32 + color vec3 + intensity f32.
         assert_eq!(std::mem::size_of::<PointLightGpu>(), 32);
         assert_eq!(std::mem::size_of::<[[f32; 8]; 16]>(), 16 * 32);
+    }
+}
+
+impl Renderer {
+    /// Register a render pass. Passes run in stage order after the built-in
+    /// passes, and a plugin can add as many as it likes.
+    pub fn add_pass(&mut self, pass: Box<dyn crate::render::passes::RenderPass>) {
+        self.passes.push(pass);
+    }
+
+    /// Every registered pass name, in registration order.
+    pub fn pass_names(&self) -> Vec<&'static str> {
+        self.passes.iter().map(|p| p.name()).collect()
+    }
+
+    /// Run every registered pass, in stage order.
+    pub fn run_passes(&mut self, ctx: &mut crate::render::passes::PassContext) {
+        let mut order: Vec<usize> = (0..self.passes.len()).collect();
+        order.sort_by_key(|i| (self.passes[*i].stage().rank(), *i));
+        for i in order {
+            if self.passes[i].enabled() {
+                self.passes[i].execute(ctx);
+            }
+        }
+    }
+
+    /// Drop every registered pass.
+    pub fn clear_passes(&mut self) {
+        self.passes.clear();
     }
 }
