@@ -1,3 +1,3 @@
 fn main() {
-    println!("Hello, world!");
+    println!("quake3rs — see src/main.rs");
 }
