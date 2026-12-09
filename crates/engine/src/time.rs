@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn clock_advances_and_measures() {
         let mut c = Clock::new(1.0 / 60.0);
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(20));
         let t = c.tick();
         assert!(t.delta > 0.0, "delta {}", t.delta);
         assert!(c.elapsed() > 0.0);
@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn scope_measures() {
         let s = Scope::new("test");
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(std::time::Duration::from_millis(5));
         assert!(s.elapsed_ms() >= 4.0, "{}", s.elapsed_ms());
         assert_eq!(s.label(), "test");
     }
