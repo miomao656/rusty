@@ -217,7 +217,7 @@ impl Mixer {
         let config = output_config(&device)?;
         let rate = config.sample_rate;
 
-        let state = Arc::new(Mutex::new(State::new(place_bank(sfx::synth()), rate)));
+        let state = Arc::new(Mutex::new(State::new(place_bank(synth::synth()), rate)));
         let callback_state = Arc::clone(&state);
         let stream = device
             .build_output_stream::<f32, _, _>(
@@ -471,7 +471,7 @@ mod tests {
 
     /// A device-free mixer holding only the clips the test asks for.
     fn mixer_with(ids: &[Sfx]) -> Mixer {
-        let bank = ids.iter().map(|&id| sfx::synth_one(id)).collect();
+        let bank = ids.iter().map(|&id| synth::synth_one(id)).collect();
         Mixer::offline(bank, SAMPLE_RATE)
     }
 
@@ -575,7 +575,7 @@ mod tests {
     #[test]
     fn reap_drops_a_finished_voice() {
         let mut m = mixer_with(&[Sfx::UiClick]);
-        let clip_len = sfx::synth_one(Sfx::UiClick).samples.len();
+        let clip_len = synth::synth_one(Sfx::UiClick).samples.len();
         m.play(Sfx::UiClick, Vec3::ZERO, 1.0, 1.0);
         assert_eq!(m.voice_count(), 1);
         render(&mut m, clip_len);

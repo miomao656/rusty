@@ -145,6 +145,8 @@ pub struct ComponentDesc {
 pub trait ReflectValue: Any + Send + Sync {
     /// Clone as a boxed trait object.
     fn clone_box(&self) -> Box<dyn ReflectValue>;
+    /// Downcast to a concrete type.
+    fn as_any(&self) -> &dyn Any;
     /// The descriptor this value was built from.
     fn desc(&self) -> &'static ComponentDesc;
     /// Read property `index` as a string for display.
@@ -254,6 +256,9 @@ mod tests {
                 visible: self.visible,
             })
         }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
         fn desc(&self) -> &'static ComponentDesc {
             static D: ComponentDesc = ComponentDesc {
                 name: "Transform",
@@ -261,9 +266,7 @@ mod tests {
                 properties: vec![],
                 is_node: true,
             };
-            // The static cannot hold the type id at compile time in a const, so
-            // the registry supplies the real descriptor; this is the fallback.
-            unsafe { &*(D as *const ComponentDesc) }
+            &D
         }
         fn get_string(&self, index: usize) -> String {
             match index {
@@ -275,14 +278,20 @@ mod tests {
         }
         fn set_string(&mut self, index: usize, value: &str) -> bool {
             match index {
-                1 => {
-                    self.scale = value.parse().ok()?;
-                    true
-                }
-                2 => {
-                    self.visible = value.parse().ok()?;
-                    true
-                }
+                1 => match value.parse() {
+                    Ok(v) => {
+                        self.scale = v;
+                        true
+                    }
+                    Err(_) => false,
+                },
+                2 => match value.parse() {
+                    Ok(v) => {
+                        self.visible = v;
+                        true
+                    }
+                    Err(_) => false,
+                },
                 _ => false,
             }
         }
@@ -321,7 +330,7 @@ mod tests {
     }
 
     impl Transform {
-        fn as_any(&self) -> &dyn Any {
+        fn as_any_impl(&self) -> &dyn Any {
             self
         }
     }
@@ -341,6 +350,7 @@ mod tests {
         assert_eq!(r.id_of("Transform"), Some(TypeId::of::<Transform>()));
         let v = r.spawn(TypeId::of::<Transform>()).unwrap();
         assert_eq!(v.get_float(1), 1.0);
+        let mut v = v;
         v.set_float(1, 2.5);
         assert_eq!(v.get_string(1), "2.5");
         assert!(v.to_ron().contains("scale: 2.5"));
@@ -375,10 +385,10 @@ mod tests {
     #[test]
     fn all_descriptors_are_sorted() {
         let mut r = Registry::new();
-        static A: ComponentDesc = ComponentDesc { name: "Zeta", type_id: TypeId::of::<u8>(), properties: vec![], is_node: false };
-        static B: ComponentDesc = ComponentDesc { name: "Alpha", type_id: TypeId::of::<u16>(), properties: vec![], is_node: false };
-        r.register(&A, || Box::new(0u8));
-        r.register(&B, || Box::new(0u16));
+        static A: ComponentDesc = ComponentDesc { name: "Zeta", type_id: TypeId::of::<Transform>(), properties: vec![], is_node: false };
+        static B: ComponentDesc = ComponentDesc { name: "Alpha", type_id: TypeId::of::<u8>(), properties: vec![], is_node: false };
+        r.register(&A, || Box::new(Transform { translation: [0.0; 3], scale: 1.0, visible: true }));
+        r.register(&B, || Box::new(Transform { translation: [0.0; 3], scale: 2.0, visible: false }));
         let all = r.all();
         assert_eq!(all[0].name, "Alpha");
         assert_eq!(all[1].name, "Zeta");

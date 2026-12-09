@@ -4,3 +4,4 @@ pub mod brush;
 pub mod rapier;
 
 pub use brush::{Brush, World, box_brush, wedge, yaw_box};
+pub use rapier::RapierWorld;
