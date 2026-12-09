@@ -238,6 +238,7 @@ impl Actor {
     }
 
     /// Spend one unit of ammo, if there is any.
+    #[allow(dead_code)]
     fn spend_ammo(&mut self) -> bool {
         let i = self.weapon.ammo().index();
         if self.ammo[i] >= self.weapon.ammo_per_shot() {

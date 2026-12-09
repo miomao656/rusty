@@ -97,6 +97,9 @@ pub struct SceneView<'a> {
     pub fog_color: [f32; 3],
     pub fog_density: f32,
     pub draws: &'a [Draw],
+    /// The subset of `draws` that casts shadows. Brushes flagged `no_shadow`
+    /// (the arena ceiling) are left out so they do not darken the whole map.
+    pub shadow_draws: &'a [Draw],
     pub lights: &'a [PointLightGpu],
     pub time: f32,
 }
@@ -142,12 +145,18 @@ pub struct SkyUniform {
     pub time_res: [f32; 4],
 }
 
-/// Post uniform block, mirrored in WGSL.
+/// Post uniform block, mirrored in WGSL. The field order must match
+/// `PostParams` in post.wgsl exactly: resolution is a vec2, then four scalars.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct PostUniform {
-    pub resolution: [f32; 4],
-    pub params: [f32; 4],
+    pub resolution: [f32; 2],
+    pub exposure: f32,
+    pub bloom_threshold: f32,
+    pub bloom_intensity: f32,
+    pub vignette: f32,
+    pub desaturate: f32,
+    pub pad: [f32; 1],
 }
 
 /// Shadow uniform block, mirrored in WGSL.
@@ -176,6 +185,9 @@ pub struct Renderer {
     pub global_bind_group: wgpu::BindGroup,
     pub sky_bind_group: wgpu::BindGroup,
     pub post_bind_group: wgpu::BindGroup,
+    pub post_bind_composite: wgpu::BindGroup,
+    pub post_bind_bloom_a: wgpu::BindGroup,
+    pub post_bind_bloom_b: wgpu::BindGroup,
     pub shadow_bind_group: wgpu::BindGroup,
     pub materials: Vec<MaterialGpu>,
     pub meshes: Vec<GpuMesh>,
@@ -207,13 +219,13 @@ impl Renderer {
     pub fn new(gpu: Gpu, texture_size: u32) -> Renderer {
         // Clone the handles so `gpu` can be moved into the struct at the end.
         let device = gpu.device.clone();
-        let queue = gpu.queue.clone();
+        let _queue = gpu.queue.clone();
         let shadow_size = 2048u32;
 
         // ---- textures ----------------------------------------------------
         let mut materials = Vec::new();
-        let mut noise_view = None;
-        let mut noise_sampler = None;
+        let noise_view;
+        let noise_sampler;
         for id in TexId::ALL {
             let albedo: TextureData = crate::gfx::texture::albedo(*id, texture_size);
             let normal: TextureData = crate::gfx::texture::normal(*id, texture_size);
@@ -244,9 +256,19 @@ impl Renderer {
         noise_sampler = Some(ns);
 
         let font = crate::gfx::font::build();
-        let (font_tex, font_sampler, font_view) =
+        let (font_tex, _, font_view) =
             gpu.upload_texture(font.width, font.height, &font.rgba, "font");
         let _ = font_tex;
+        // Glyphs must stay crisp: the font sampler is nearest, not linear.
+        let font_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("font sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
 
         // ---- uniform buffers --------------------------------------------
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -382,7 +404,7 @@ impl Renderer {
         let size = gpu.size;
         let scene_texture = gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
         let scene_view = scene_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let msaa_texture = gpu.color_texture(size.width, size.height, gpu.surface_format, gpu.msaa_samples);
+        let msaa_texture = gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, gpu.msaa_samples);
         let msaa_view = msaa_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_texture = gpu.depth_texture(size.width, size.height, gpu.msaa_samples);
         let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -510,7 +532,7 @@ impl Renderer {
             ],
         });
         let post_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("post"),
+            label: Some("post scene"),
             layout: &post_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -520,6 +542,76 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&scene_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&bloom_b_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&materials[0].sampler),
+                },
+            ],
+        });
+        // The composite reads the finished bloom out of bloom_a.
+        let post_bind_composite = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("post composite"),
+            layout: &post_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: post_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&scene_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&bloom_a_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&materials[0].sampler),
+                },
+            ],
+        });
+        // The blur chain reads one bloom target and writes the other, so each
+        // pass needs its own bind group: a texture cannot be both a colour
+        // attachment and a sampled texture in the same pass.
+        let post_bind_bloom_a = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("post bloom a"),
+            layout: &post_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: post_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&bloom_a_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&bloom_a_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&materials[0].sampler),
+                },
+            ],
+        });
+        let post_bind_bloom_b = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("post bloom b"),
+            layout: &post_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: post_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&bloom_b_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -583,7 +675,7 @@ impl Renderer {
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: gpu.surface_format,
+                    format: wgpu::TextureFormat::Rgba16Float,
                     blend: Some(wgpu::BlendState {
                         color: wgpu::BlendComponent {
                             src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -690,7 +782,7 @@ impl Renderer {
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: gpu.surface_format,
+                    format: wgpu::TextureFormat::Rgba16Float,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -716,8 +808,7 @@ impl Renderer {
             cache: None,
         });
 
-        let post_target = gpu.surface_format;
-        let mk_post = |label: &str, entry: &str, module_src: &str| {
+        let mk_post = |label: &str, entry: &str, module_src: &str, target: wgpu::TextureFormat| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -742,7 +833,7 @@ impl Renderer {
                     entry_point: Some(entry),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: post_target,
+                        format: target,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -759,9 +850,12 @@ impl Renderer {
             })
         };
         let post_src = include_str!("shaders/post.wgsl");
-        let composite_pipeline = mk_post("composite", "fs_composite", post_src);
-        let bright_pipeline = mk_post("bright", "fs_bright", post_src);
-        let blur_pipeline = mk_post("blur", "fs_blur", post_src);
+        // The bright and blur passes work in the HDR format; only the composite
+        // writes to the swapchain.
+        let hdr = wgpu::TextureFormat::Rgba16Float;
+        let composite_pipeline = mk_post("composite", "fs_composite", post_src, gpu.surface_format);
+        let bright_pipeline = mk_post("bright", "fs_bright", post_src, hdr);
+        let blur_pipeline = mk_post("blur", "fs_blur", post_src, hdr);
 
         let mut renderer = Renderer {
             gpu,
@@ -781,6 +875,9 @@ impl Renderer {
             global_bind_group,
             sky_bind_group,
             post_bind_group,
+            post_bind_composite,
+            post_bind_bloom_a,
+            post_bind_bloom_b,
             shadow_bind_group,
             materials,
             meshes: Vec::new(),
@@ -927,7 +1024,7 @@ impl Renderer {
         self.scene_view = self.scene_texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.msaa_texture = self
             .gpu
-            .color_texture(self.size.width, self.size.height, self.gpu.surface_format, self.gpu.msaa_samples);
+            .color_texture(self.size.width, self.size.height, wgpu::TextureFormat::Rgba16Float, self.gpu.msaa_samples);
         self.msaa_view = self.msaa_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let depth = self.gpu.depth_texture(self.size.width, self.size.height, self.gpu.msaa_samples);
         self.depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1109,7 +1206,7 @@ impl Renderer {
                 });
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.shadow_bind_group, &[]);
-                for draw in view.draws {
+                for draw in view.shadow_draws {
                     let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
                         continue;
                     };
@@ -1169,7 +1266,9 @@ impl Renderer {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &self.msaa_view,
                         depth_slice: None,
-                        resolve_target: None,
+                        // Resolving here is what turns the multisampled scene into
+                        // the HDR target the post chain reads.
+                        resolve_target: Some(&self.scene_view),
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Load,
                             store: wgpu::StoreOp::Store,
@@ -1202,22 +1301,6 @@ impl Renderer {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
             }
-            // Resolve MSAA into the HDR scene target.
-            encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.msaa_texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.scene_texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                self.size,
-            );
             queue.submit([encoder.finish()]);
         }
 
@@ -1227,18 +1310,13 @@ impl Renderer {
                 label: Some("post encoder"),
             });
             let post_uniform = PostUniform {
-                resolution: [
-                    self.size.width as f32,
-                    self.size.height as f32,
-                    0.0,
-                    0.0,
-                ],
-                params: [
-                    self.exposure,
-                    0.85,
-                    self.bloom_intensity,
-                    self.vignette,
-                ],
+                resolution: [self.size.width as f32, self.size.height as f32],
+                exposure: self.exposure,
+                bloom_threshold: 0.85,
+                bloom_intensity: self.bloom_intensity,
+                vignette: self.vignette,
+                desaturate: self.desaturate,
+                pad: [0.0; 1],
             };
             queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post_uniform));
 
@@ -1264,7 +1342,7 @@ impl Renderer {
                 pass.set_bind_group(0, &self.post_bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
-            // Horizontal blur into bloom_b.
+            // Horizontal blur: bloom_a in, bloom_b out.
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("blur h"),
@@ -1283,10 +1361,10 @@ impl Renderer {
                     multiview_mask: None,
                 });
                 pass.set_pipeline(&self.blur_pipeline);
-                pass.set_bind_group(0, &self.post_bind_group, &[]);
+                pass.set_bind_group(0, &self.post_bind_bloom_a, &[]);
                 pass.draw(0..3, 0..1);
             }
-            // Vertical blur back into bloom_a, then composite reads bloom_a.
+            // Vertical blur: bloom_b in, bloom_a out.
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("blur v"),
@@ -1295,7 +1373,7 @@ impl Renderer {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -1305,7 +1383,7 @@ impl Renderer {
                     multiview_mask: None,
                 });
                 pass.set_pipeline(&self.blur_pipeline);
-                pass.set_bind_group(0, &self.post_bind_group, &[]);
+                pass.set_bind_group(0, &self.post_bind_bloom_b, &[]);
                 pass.draw(0..3, 0..1);
             }
             // Composite into the requested target.
@@ -1330,7 +1408,7 @@ impl Renderer {
                     multiview_mask: None,
                 });
                 pass.set_pipeline(&self.composite_pipeline);
-                pass.set_bind_group(0, &self.post_bind_group, &[]);
+                pass.set_bind_group(0, &self.post_bind_composite, &[]);
                 pass.draw(0..3, 0..1);
             }
             queue.submit([encoder.finish()]);

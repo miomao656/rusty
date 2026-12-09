@@ -78,7 +78,7 @@ pub struct Gpu {
 impl Gpu {
     /// Create the backend. With `window` it makes a presentable surface; with
     /// `None` it renders offscreen, which is what the bench mode uses.
-    pub fn new(window: Option<winit::window::Window>, width: u32, height: u32) -> Gpu {
+    pub fn new(window: Option<&winit::window::Window>, width: u32, height: u32) -> Gpu {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
             flags: wgpu::InstanceFlags::default(),
@@ -105,7 +105,12 @@ impl Gpu {
         ))
         .expect("no device");
 
-        let surface = window.and_then(|w| instance.create_surface(w).ok());
+        // SAFETY: the caller keeps the window alive for as long as the surface
+        // is used; App holds an `Rc<Window>` for the whole run.
+        let surface = window.and_then(|w| {
+            let target = unsafe { wgpu::SurfaceTargetUnsafe::from_window(w) }.ok()?;
+            unsafe { instance.create_surface_unsafe(target) }.ok()
+        });
 
         let surface_format = surface
             .as_ref()
@@ -203,9 +208,12 @@ impl Gpu {
         texture.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
-    /// Upload CPU RGBA8 texels as a texture with mipmaps and repeat sampling.
+    /// Upload CPU RGBA8 texels as a texture with a generated mip chain and
+    /// repeat sampling. `wgpu` expects every mip level in the upload, so the
+    /// chain is built here.
     pub fn upload_texture(&self, width: u32, height: u32, rgba: &[u8], name: &str) -> (wgpu::Texture, wgpu::Sampler, wgpu::TextureView) {
-        let mip_count = (width.max(height) as f32).log2().floor() as u32 + 1;
+        let data = build_mip_chain(width, height, rgba);
+        let mip_count = data.levels as u32;
         let texture = self.device.create_texture_with_data(
             &self.queue,
             &wgpu::TextureDescriptor {
@@ -224,7 +232,7 @@ impl Gpu {
                 texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            bytemuck::cast_slice(rgba),
+            bytemuck::cast_slice(&data.bytes),
         );
         let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some(name),
@@ -233,7 +241,7 @@ impl Gpu {
             address_mode_w: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -247,9 +255,127 @@ impl Gpu {
     }
 }
 
+/// A generated mip chain: level 0 plus every halving level down to 1x1.
+pub struct MipChain {
+    pub bytes: Vec<u8>,
+    pub levels: usize,
+}
+
+/// Build a full mip chain from RGBA8 texels by box-averaging each 2x2 block.
+/// `wgpu` requires every level to be present in the upload, so this is done on
+/// the CPU once, at startup.
+pub fn build_mip_chain(width: u32, height: u32, rgba: &[u8]) -> MipChain {
+    let mut bytes = rgba.to_vec();
+    let mut levels = 1;
+    let (mut w, mut h) = (width as usize, height as usize);
+    while w > 1 || h > 1 {
+        let nw = (w / 2).max(1);
+        let nh = (h / 2).max(1);
+        let mut next = vec![0u8; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut sum = [0u32; 4];
+                let mut count = 0u32;
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        let sx = (x * 2 + dx).min(w - 1);
+                        let sy = (y * 2 + dy).min(h - 1);
+                        let i = (sy * w + sx) * 4;
+                        if i + 3 < bytes.len() {
+                            for c in 0..4 {
+                                sum[c] += bytes[i + c] as u32;
+                            }
+                            count += 1;
+                        }
+                    }
+                }
+                let o = (y * nw + x) * 4;
+                for c in 0..4 {
+                    next[o + c] = if count > 0 {
+                        (sum[c] / count) as u8
+                    } else {
+                        0
+                    };
+                }
+            }
+        }
+        bytes.extend_from_slice(&next);
+        w = nw;
+        h = nh;
+        levels += 1;
+    }
+    MipChain { bytes, levels }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mip chain built from a 4x4 checkerboard.
+    fn checker(w: u32, h: u32) -> Vec<u8> {
+        let mut v = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let on = (x + y) % 2 == 0;
+                let c = if on { 255 } else { 0 };
+                v.extend_from_slice(&[c, c, c, 255]);
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn mip_chain_has_the_right_level_count() {
+        let d = build_mip_chain(256, 256, &checker(256, 256));
+        assert_eq!(d.levels, 9, "256 -> 9 levels");
+        let d2 = build_mip_chain(4, 4, &checker(4, 4));
+        assert_eq!(d2.levels, 3, "4 -> 3 levels");
+        let d3 = build_mip_chain(1, 1, &checker(1, 1));
+        assert_eq!(d3.levels, 1);
+    }
+
+    #[test]
+    fn mip_chain_bytes_match_the_descriptor() {
+        let d = build_mip_chain(64, 32, &checker(64, 32));
+        // level 0: 64*32*4, level 1: 32*16*4, level 2: 16*8*4, ... down to 1x1.
+        let mut expected = 0usize;
+        let (mut w, mut h) = (64usize, 32usize);
+        loop {
+            expected += w * h * 4;
+            if w == 1 && h == 1 {
+                break;
+            }
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        assert_eq!(d.bytes.len(), expected, "{} vs {}", d.bytes.len(), expected);
+    }
+
+    #[test]
+    fn mip_chain_averages_down() {
+        // A solid white level 0 stays white all the way down.
+        let mut white = vec![0u8; 8 * 8 * 4];
+        for p in white.chunks_mut(4) {
+            p.copy_from_slice(&[255, 255, 255, 255]);
+        }
+        let d = build_mip_chain(8, 8, &white);
+        assert_eq!(d.levels, 4);
+        assert!(d.bytes.iter().all(|b| *b == 255));
+
+        // A checkerboard averages to grey in every 2x2 block.
+        let mut half = vec![0u8; 8 * 8 * 4];
+        for (i, p) in half.chunks_mut(4).enumerate() {
+            let x = (i % 8) as u32;
+            let y = (i / 8) as u32;
+            let c = if (x + y) % 2 == 0 { 255 } else { 0 };
+            p.copy_from_slice(&[c, c, c, 255]);
+        }
+        let d2 = build_mip_chain(8, 8, &half);
+        // Level 1 is 4x4 and every one of its texels averages a checkerboard.
+        let l1 = 8 * 8 * 4;
+        assert!((d2.bytes[l1] as i32 - 128).abs() <= 1, "averaged grey");
+        assert_eq!(d2.bytes[l1 + 3], 255, "alpha stays opaque");
+    }
 
     #[test]
     fn camera_basis_is_orthonormal() {

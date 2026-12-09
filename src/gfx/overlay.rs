@@ -169,7 +169,9 @@ impl OverlayCmds {
                 continue;
             }
             let uv = font::uv_for(ch);
-            let gw = (uv.u1 - uv.u0) * font::CELL_W as f32 * scale;
+            // The UV span already covers one whole cell, so the on-screen width
+            // is just the cell width times the scale.
+            let gw = font::CELL_W as f32 * scale;
             let gh = font::CELL_H as f32 * scale;
             if self.vertices.len() + 4 <= self.capacity_vertices {
                 let base = self.vertices.len() as u32;
