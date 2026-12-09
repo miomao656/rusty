@@ -12,3 +12,8 @@ winit = "0.30.13"
 
 [dev-dependencies]
 naga = "31.0.1"
+
+[profile.release]
+# The toolchain's rust-objcopy is missing libLLVM on this machine, so stripping
+# debug info fails; keep it instead of warning on every build.
+strip = false
