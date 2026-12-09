@@ -125,7 +125,13 @@ fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
   let sun = normalize(-camera.sun_dir);
   let ndl = max(dot(n, sun), 0.0);
 
-  var radiance = albedo.rgb * vec3<f32>(0.06, 0.07, 0.09); // ambient
+  // Ambient: a sky-tinted hemisphere term. Up-facing surfaces pick up the sky
+  // colour, down-facing surfaces the ground bounce, and vertical faces the
+  // horizon. This stands in for the irradiance cubemap the sky module builds,
+  // which the scene pass does not sample yet.
+  let up_facing = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
+  let sky_tint = mix(vec3<f32>(0.16, 0.15, 0.14), vec3<f32>(0.34, 0.40, 0.52), up_facing);
+  var radiance = albedo.rgb * sky_tint;
   radiance = radiance + albedo.rgb * ndl * vec3<f32>(1.05, 1.0, 0.92);
 
   // Specular from the sun.
