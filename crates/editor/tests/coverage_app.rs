@@ -15,7 +15,18 @@ const W: u32 = 320;
 const H: u32 = 240;
 
 /// An offscreen app with a seeded scene, ready to be driven.
+/// Construction is serialised across the whole test binary. Each app opens a
+/// wgpu 31 engine device and a wgpu 30 UI device, and the harness runs tests on
+/// several threads; simultaneous device creations segfaulted under lavapipe, the
+/// software Vulkan implementation the CI runner falls back to. The lock changes
+/// when the devices are built, never what the tests assert.
+fn app_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn app() -> EditorApp {
+    let _guard = app_lock();
     let engine = Engine::new(None, None, W, H, 1.0 / 60.0, 1);
     let mut a = EditorApp::new(engine, (W, H), true, None);
     seed(&mut a);
