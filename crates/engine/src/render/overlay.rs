@@ -8,8 +8,8 @@
 //! [`Overlay`] owns the GPU resources and derefs to the command list.
 
 
-use crate::gfx::font;
-use crate::gfx::renderer::Renderer;
+use crate::asset::font;
+use crate::render::renderer::Renderer;
 use bytemuck::{Pod, Zeroable};
 
 /// One overlay vertex: pixel position, atlas uv, colour and glyph flag.

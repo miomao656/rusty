@@ -1,0 +1,23 @@
+//! Renderer: wgpu backend, meshes, materials, shadows, clustered lighting,
+//! sky and IBL, the post stack, GPU-driven culling, ray tracing, particles,
+//! skeletal animation, gizmo overlay and the profiler.
+
+pub mod anim;
+pub mod backend;
+pub mod camera;
+pub mod cluster;
+pub mod material;
+pub mod mesh;
+pub mod meshlet;
+pub mod overlay;
+pub mod particles;
+pub mod post;
+pub mod profiler;
+pub mod raytrace;
+pub mod render_graph;
+pub mod renderer;
+pub mod shadow;
+pub mod sky;
+
+pub use backend::{Camera, Gpu};
+pub use renderer::{Draw, Material, PointLightGpu, Renderer, SceneView};

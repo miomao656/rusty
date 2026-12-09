@@ -1,5 +1,6 @@
 {
-  "updatedAt": 1796811945413,
+  "updatedAt": 1796814643749,
   "uncheckedTodos": [],
+  "lastAgentSummary": "Running — pid **91537**, window up, no errors in the log. It's live and stable (13 s in, clean log). The help overlay is on by default, so the controls are printed on screen. **Controls** | key | action | | --- | --- | | `W A S D` | move | | `Space` | jump | | `Ctrl` / `Shift` | crouch | | mouse | look (captured while the window has focus) | | left mouse | fire | | `1`–`5` | blaster, shotgun, grenade, rocket, rail | | wheel | cycle weapons | | `Tab` | scoreboard | | `F1` | toggle help | | `F2` | mute | | `R` | restart the match | | `Esc` | release the mouse | **Things to try** - Hold `W` and strafe with `A`/`D` while turning the mouse — that's air strafe; leave the ground with `Space` and keep it up to build past 320 ups. - Switch to `4` (rocket), look at the floor under your feet, fire, and jump on the blast — that's a rocket jump. - Walk into the fog toward the far wall; the catwalk at z=128 is reachable by the rock ramp, and the hex-panel quad room is in the north-east. - The three bots (SARGE, ORBB, FUZZKILL, RANGER) hunt each other, so frags accumulate on their own — watch the kill feed top-right and press `Tab`. **To stop it** ```sh kill $(cat /tmp/quake3rs.pid) ``` If the wi…",
   "recentBackgroundTaskIds": []
 }
