@@ -14,11 +14,28 @@ use engine::ecs::Entity;
 use engine::jobs::LogLevel;
 use engine::math::Vec3;
 use engine::Engine;
+use egui_dock::DockState;
+
+/// A short alias for the wgpu 30 crate egui-wgpu renders through.
+use egui_wgpu::wgpu as wgpu30;
 
 use crate::profiler_model::ProfilerHistory;
 use crate::undo::CommandStack;
 use crate::viewport::Viewport;
 use crate::watcher::ContentWatcher;
+
+// The dock tab model, the immediate-mode UI and the binary's entry point are
+// re-exported into the library surface here, so the integration tests in
+// `tests/` can drive them through `editor::app::…`. The binary declares the
+// same code at its crate root via re-exports in `main.rs`, so each file is
+// compiled once per target without a module cycle.
+
+/// The dock tabs and the docking-area layout (`src/tab.rs`).
+#[path = "tab.rs"]
+pub mod tab;
+/// The menu bar, the docking area and the six panels (`src/ui.rs`).
+#[path = "ui.rs"]
+pub mod ui;
 
 /// The editor application.
 pub struct EditorApp {
@@ -400,5 +417,336 @@ impl EditorApp {
                     .then(|| crate::scene_ops::world_center(&self.engine.scene, e))
             })
             .unwrap_or(Vec3::ZERO)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The binary's frame drivers and argument parser.
+//
+// These live in the library so the integration tests in `tests/` can drive them
+// through `editor::app::…`; `main.rs` calls them from its two loop drivers.
+// ---------------------------------------------------------------------------
+
+/// The default window size when none is given.
+pub const DEFAULT_WIDTH: u32 = 1600;
+/// The default window height when none is given.
+pub const DEFAULT_HEIGHT: u32 = 900;
+
+/// The parsed command line.
+pub struct Args {
+    /// Run the headless offscreen loop instead of opening a window.
+    pub offscreen: bool,
+    /// How many frames the offscreen loop runs.
+    pub frames: u32,
+    /// Where the offscreen loop writes its BMP screenshot.
+    pub screenshot: Option<String>,
+    /// A scene to load on start.
+    pub scene: Option<String>,
+    /// The window / offscreen target width.
+    pub width: u32,
+    /// The window / offscreen target height.
+    pub height: u32,
+}
+
+impl Args {
+    /// Parse the command line, falling back to defaults for anything absent.
+    pub fn parse() -> Args {
+        Args::parse_from(std::env::args().skip(1))
+    }
+
+    /// Parse `iter` — the arguments after the program name — falling back to
+    /// defaults for anything absent or malformed. Unknown flags are ignored.
+    pub fn parse_from<I: Iterator<Item = String>>(mut iter: I) -> Args {
+        let mut args = Args {
+            offscreen: false,
+            frames: 1,
+            screenshot: None,
+            scene: None,
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT,
+        };
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "--offscreen" => args.offscreen = true,
+                "--frames" => {
+                    if let Some(v) = iter.next() {
+                        args.frames = v.parse().unwrap_or(1);
+                    }
+                }
+                "--screenshot" => {
+                    if let Some(v) = iter.next() {
+                        args.screenshot = Some(v);
+                    }
+                }
+                "--scene" => {
+                    if let Some(v) = iter.next() {
+                        args.scene = Some(v);
+                    }
+                }
+                "--width" => {
+                    if let Some(v) = iter.next() {
+                        // A zero or negative size would produce a zero-sized
+                        // render target, so clamp it to one pixel.
+                        args.width = v.parse().unwrap_or(DEFAULT_WIDTH).max(1);
+                    }
+                }
+                "--height" => {
+                    if let Some(v) = iter.next() {
+                        args.height = v.parse().unwrap_or(DEFAULT_HEIGHT).max(1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        args
+    }
+}
+
+/// Reconfigure the engine's wgpu 31 scene texture after a window resize. The
+/// wgpu 30 UI surface is reconfigured by egui-wgpu on the next present.
+pub fn resize_ui(app: &mut EditorApp, width: u32, height: u32) {
+    let (w, h) = (width.max(1), height.max(1));
+    let format = app.engine.gpu.surface_format;
+    app.scene_texture = app.engine.gpu.color_texture(w, h, format, 1);
+    app.scene_view = app.scene_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    app.viewport_size = (w, h);
+}
+
+/// Run one windowed frame: convert the collected winit events into egui input,
+/// drive the app, and present the egui frame into the wgpu 30 swapchain.
+/// `scale_factor` is the window's scale factor, passed in so the frame can be
+/// driven without a live window.
+pub fn run_windowed_frame(
+    app: &mut EditorApp,
+    dock: &mut DockState<tab::Tab>,
+    scale_factor: f32,
+    events: &mut Vec<winit::event::Event<()>>,
+    width: u32,
+    height: u32,
+) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let scale = scale_factor;
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_size(
+        egui::pos2(0.0, 0.0),
+        egui::vec2(width as f32 / scale, height as f32 / scale),
+    ));
+    for event in events.iter() {
+        if let winit::event::Event::WindowEvent { event, .. } = event {
+            if let Some(egui_event) = winit_to_egui(event, scale) {
+                raw.events.push(egui_event);
+            }
+        }
+    }
+
+    app.tick();
+    if app.watcher.poll() {
+        app.engine.log.info("content changed", app.engine.clock.time.elapsed);
+    }
+    app.render_scene();
+    app.upload_viewport();
+
+    app.ctx.begin_pass(raw);
+    ui::run_ui(app, dock);
+    let output = app.ctx.end_pass();
+    let pixels_per_point = output.pixels_per_point * scale;
+
+    // Render the egui frame into the wgpu 30 swapchain and present it.
+    let Some(surface) = app.ui_surface.as_ref() else {
+        // Offscreen: there is no swapchain to present into, so the frame's
+        // texture deltas must be released here or egui panics on the drop.
+        let mut output = output;
+        output.textures_delta.clear();
+        return;
+    };
+    let frame = match surface.get_current_texture() {
+        wgpu30::CurrentSurfaceTexture::Success(f) | wgpu30::CurrentSurfaceTexture::Suboptimal(f) => f,
+        _ => return,
+    };
+    let view = frame
+        .texture
+        .create_view(&wgpu30::TextureViewDescriptor::default());
+    render_egui(app, output, &view, (width, height), pixels_per_point, [0.1, 0.11, 0.12, 1.0]);
+    app.ui_queue.present(frame);
+    app.record_profiler_frame();
+}
+
+/// Render the current egui frame into `target`, applying the texture deltas and
+/// shapes the frame's [`egui::FullOutput`] carries. The render runs on the wgpu
+/// 30 device egui-wgpu owns.
+pub fn render_egui(
+    app: &mut EditorApp,
+    mut output: egui::FullOutput,
+    target: &wgpu30::TextureView,
+    size: (u32, u32),
+    pixels_per_point: f32,
+    clear: [f32; 4],
+) {
+    let device = app.ui_device.clone();
+    let queue = app.ui_queue.clone();
+
+    // Apply the texture deltas egui emitted this frame.
+    for (id, deltas) in output.textures_delta.set.drain() {
+        for delta in deltas {
+            app.egui_renderer.update_texture(&device, &queue, id, &delta);
+        }
+    }
+    for id in output.textures_delta.free.drain() {
+        app.egui_renderer.free_texture(&id);
+    }
+
+    let paint_jobs = app.ctx.tessellate(output.shapes, pixels_per_point);
+    let screen_descriptor = wgpu30_screen_descriptor(size, pixels_per_point);
+
+    let mut encoder = device.create_command_encoder(&wgpu30::CommandEncoderDescriptor {
+        label: Some("egui encoder"),
+    });
+    let user_cmd_bufs = app
+        .egui_renderer
+        .update_buffers(&device, &queue, &mut encoder, &paint_jobs, &screen_descriptor);
+    {
+        let pass = encoder.begin_render_pass(&wgpu30::RenderPassDescriptor {
+            label: Some("egui pass"),
+            color_attachments: &[Some(wgpu30::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu30::Operations {
+                    load: wgpu30::LoadOp::Clear(wgpu30::Color {
+                        r: clear[0] as f64,
+                        g: clear[1] as f64,
+                        b: clear[2] as f64,
+                        a: clear[3] as f64,
+                    }),
+                    store: wgpu30::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        app.egui_renderer
+            .render(&mut pass.forget_lifetime(), &paint_jobs, &screen_descriptor);
+    }
+    let mut commands: Vec<wgpu30::CommandBuffer> = user_cmd_bufs.into_iter().collect();
+    commands.push(encoder.finish());
+    queue.submit(commands);
+}
+
+/// Build the egui-wgpu screen descriptor for a given pixel size and scale.
+pub fn wgpu30_screen_descriptor(size: (u32, u32), pixels_per_point: f32) -> egui_wgpu::ScreenDescriptor {
+    egui_wgpu::ScreenDescriptor {
+        size_in_pixels: [size.0, size.1],
+        pixels_per_point,
+    }
+}
+
+/// Convert one winit window event into an egui event, scaling positions by
+/// `scale`.
+pub fn winit_to_egui(event: &winit::event::WindowEvent, scale: f32) -> Option<egui::Event> {
+    use winit::event::{ElementState, MouseScrollDelta};
+
+    match event {
+        winit::event::WindowEvent::CursorMoved { position, .. } => Some(egui::Event::PointerMoved(
+            egui::pos2(position.x as f32 / scale, position.y as f32 / scale),
+        )),
+        winit::event::WindowEvent::MouseWheel { delta, .. } => {
+            let y = match delta {
+                MouseScrollDelta::LineDelta(_, y) => *y,
+                MouseScrollDelta::PixelDelta(p) => p.y as f32 / scale,
+            };
+            Some(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, y),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::default(),
+            })
+        }
+        winit::event::WindowEvent::MouseInput { state, button, .. } => Some(egui::Event::PointerButton {
+            pos: egui::pos2(0.0, 0.0),
+            button: match button {
+                winit::event::MouseButton::Left => egui::PointerButton::Primary,
+                winit::event::MouseButton::Right => egui::PointerButton::Secondary,
+                winit::event::MouseButton::Middle => egui::PointerButton::Middle,
+                _ => egui::PointerButton::Extra1,
+            },
+            pressed: *state == ElementState::Pressed,
+            modifiers: egui::Modifiers::default(),
+        }),
+        winit::event::WindowEvent::KeyboardInput { event, .. } => {
+            let pressed = event.state == ElementState::Pressed;
+            if let Some(text) = &event.text {
+                return Some(egui::Event::Text(text.to_string()));
+            }
+            if let Some(key) = egui_key(&event.logical_key) {
+                return Some(egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            None
+        }
+        winit::event::WindowEvent::Focused(focused) => Some(egui::Event::WindowFocused(*focused)),
+        _ => None,
+    }
+}
+
+/// Map a winit logical key to an egui key.
+pub fn egui_key(key: &winit::keyboard::Key) -> Option<egui::Key> {
+    use egui::Key;
+    use winit::keyboard::{Key as WinitKey, NamedKey};
+    match key {
+        WinitKey::Named(NamedKey::Space) => Some(Key::Space),
+        WinitKey::Named(NamedKey::Enter) => Some(Key::Enter),
+        WinitKey::Named(NamedKey::Tab) => Some(Key::Tab),
+        WinitKey::Named(NamedKey::Escape) => Some(Key::Escape),
+        WinitKey::Named(NamedKey::Backspace) => Some(Key::Backspace),
+        WinitKey::Named(NamedKey::ArrowUp) => Some(Key::ArrowUp),
+        WinitKey::Named(NamedKey::ArrowDown) => Some(Key::ArrowDown),
+        WinitKey::Named(NamedKey::ArrowLeft) => Some(Key::ArrowLeft),
+        WinitKey::Named(NamedKey::ArrowRight) => Some(Key::ArrowRight),
+        WinitKey::Named(NamedKey::Shift) => Some(Key::ShiftLeft),
+        WinitKey::Named(NamedKey::Control) => Some(Key::ControlLeft),
+        WinitKey::Named(NamedKey::Alt) => Some(Key::AltLeft),
+        WinitKey::Character(c) => {
+            let s = c.to_ascii_uppercase();
+            match s.as_str() {
+                "A" => Some(Key::A),
+                "B" => Some(Key::B),
+                "C" => Some(Key::C),
+                "D" => Some(Key::D),
+                "E" => Some(Key::E),
+                "F" => Some(Key::F),
+                "G" => Some(Key::G),
+                "H" => Some(Key::H),
+                "I" => Some(Key::I),
+                "J" => Some(Key::J),
+                "K" => Some(Key::K),
+                "L" => Some(Key::L),
+                "M" => Some(Key::M),
+                "N" => Some(Key::N),
+                "O" => Some(Key::O),
+                "P" => Some(Key::P),
+                "Q" => Some(Key::Q),
+                "R" => Some(Key::R),
+                "S" => Some(Key::S),
+                "T" => Some(Key::T),
+                "U" => Some(Key::U),
+                "V" => Some(Key::V),
+                "W" => Some(Key::W),
+                "X" => Some(Key::X),
+                "Y" => Some(Key::Y),
+                "Z" => Some(Key::Z),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }

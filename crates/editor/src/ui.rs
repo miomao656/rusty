@@ -18,7 +18,9 @@ use crate::gizmo::GizmoMode;
 use crate::hierarchy;
 use crate::inspector;
 use crate::profiler_model::FRAME_BUDGET_MS;
-use crate::tab::Tab;
+// `super::tab` resolves to the crate root's `tab` module in the binary and to
+// `crate::app::tab` when this file is compiled as part of the library surface.
+use super::tab::Tab;
 use crate::viewport;
 
 /// Run one frame of the editor UI: the menu bar across the top, the docking
@@ -89,7 +91,7 @@ impl TabViewer for EditorTabViewer<'_> {
 }
 
 /// The menu bar: File, Edit, View and Play menus, plus the undo/redo shortcuts.
-fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
+pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
     // Undo/redo shortcuts, checked before the menus so they work anywhere.
     let undo_requested = ui.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.command && !i.modifiers.shift);
     let redo_requested = ui.input(|i| {
@@ -224,7 +226,7 @@ fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
 }
 
 /// The label of the undo menu entry.
-fn undo_label(app: &EditorApp) -> String {
+pub fn undo_label(app: &EditorApp) -> String {
     match app.undo.undo_label() {
         Some(label) => format!("Undo {label}"),
         None => "Undo".to_string(),
@@ -232,7 +234,7 @@ fn undo_label(app: &EditorApp) -> String {
 }
 
 /// The label of the redo menu entry.
-fn redo_label(app: &EditorApp) -> String {
+pub fn redo_label(app: &EditorApp) -> String {
     match app.undo.redo_label() {
         Some(label) => format!("Redo {label}"),
         None => "Redo".to_string(),
@@ -246,7 +248,7 @@ fn redo_label(app: &EditorApp) -> String {
 /// The hierarchy panel: a search box over a tree of scene nodes with visibility
 /// toggles, selection, rename on double click, a right-click menu and drag to
 /// reparent.
-fn hierarchy_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
+pub fn hierarchy_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label("Search");
         ui.add(egui::TextEdit::singleline(&mut app.hierarchy_search).hint_text("filter by name"));
@@ -464,7 +466,7 @@ fn visibility_glyph(visible: bool) -> &'static str {
 
 /// The inspector panel: every component of the selected node, one row per
 /// property, an add-component menu and a remove button per component.
-fn inspector_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
+pub fn inspector_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
     let Some(entity) = app.selected else {
         ui.label("Nothing selected.");
         return;
@@ -657,7 +659,7 @@ fn property_row(app: &mut EditorApp, ui: &mut egui::Ui, entity: engine::ecs::Ent
 
 /// The viewport panel: a toolbar over the engine's rendered texture, with camera
 /// and gizmo input and an axis triad in the corner.
-fn viewport_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
+pub fn viewport_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         for mode in [GizmoMode::Translate, GizmoMode::Rotate, GizmoMode::Scale] {
             if ui
@@ -827,7 +829,7 @@ fn draw_triad(app: &EditorApp, ui: &mut egui::Ui, rect: egui::Rect) {
 
 /// The content browser: a search box over every registered asset, import
 /// buttons and a texture preview on double click.
-fn content_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
+pub fn content_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label("Search");
         ui.add(egui::TextEdit::singleline(&mut app.content_search).hint_text("filter assets"));
@@ -917,7 +919,7 @@ fn content_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
 
 /// The console panel: the last entries colour-coded by level, with a level
 /// filter, a search box, a clear button and an autoscroll toggle.
-fn console_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
+pub fn console_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label("Level");
         egui::ComboBox::from_id_salt("console_level")
@@ -980,7 +982,7 @@ fn console_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
 
 /// The profiler panel: a stacked-bar timeline, an average/peak table and a
 /// frame-time graph with a 16 ms budget line.
-fn profiler_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
+pub fn profiler_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
     ui.label(format!(
         "Frames held: {} / {}   Peak frame: {:.2} ms",
         app.profiler.len(),
