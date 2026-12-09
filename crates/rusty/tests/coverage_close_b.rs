@@ -66,6 +66,13 @@ fn windowed_path() -> Vec<String> {
     };
     let mut attributes = winit::window::WindowAttributes::default();
     attributes.visible = false;
+    // The window and the surface configuration have to agree on a size. With no
+    // inner size winit picks the platform default, and the engine then
+    // configures the surface to the 32x24 it was asked for; X11 reports that
+    // mismatch as `Outdated` on the next acquire, where macOS tolerates it.
+    attributes.inner_size = Some(winit::dpi::Size::Physical(winit::dpi::PhysicalSize::new(
+        32u32, 24u32,
+    )));
     let created = match event_loop.create_window(attributes) {
         Ok(window) => window,
         Err(e) => {

@@ -1,8 +1,11 @@
 name: ci
 
+# Only a push to main runs the pipeline. Feature branches are pushed and
+# reviewed without burning a runner each, and a pull request still gets the full
+# check through the `pull_request` trigger below.
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
