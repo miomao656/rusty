@@ -694,8 +694,14 @@ extern "C" fn coverage_render_swapchain_init() {
     let _ = SWAPCHAIN.set(swapchain_path());
 }
 
+// The swapchain scenario runs in a static initialiser because winit's event loop
+// and window handle only exist on the main thread before main. Mach-O names that
+// section `__DATA,__mod_init_func`; ELF names it `.init_array`. Pinning the
+// Mach-O name on Linux left the static never running, so `SWAPCHAIN` was never
+// set and both swapchain tests failed with "the swapchain initialiser ran".
 #[unsafe(no_mangle)]
-#[unsafe(link_section = "__DATA,__mod_init_func")]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(not(target_os = "macos"), unsafe(link_section = ".init_array"))]
 static COVERAGE_RENDER_SWAPCHAIN_INIT: [extern "C" fn(); 1] = [coverage_render_swapchain_init];
 
 fn swapchain_result() -> &'static Result<(), String> {
