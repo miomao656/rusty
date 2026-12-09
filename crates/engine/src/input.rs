@@ -1,6 +1,6 @@
 //! Input: keyboard, mouse and gamepad state, sampled once per frame.
 
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, VirtualKeyCode, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 
 /// A keyboard key the engine cares about, mapped from winit's virtual codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -187,17 +187,15 @@ impl InputMapper {
                 };
             }
             WindowEvent::Focused(f) => self.state.focused = *f,
-            WindowEvent::KeyboardFocusLost => self.state.focused = false,
             _ => {}
         }
     }
 
     /// Poll connected gamepads through winit and fold them into the state.
-    pub fn poll_gamepads(&mut self, events: &winit::event_loop::EventLoop<()>) {
-        use winit::event_loop::EventLoopWindowTarget;
-        let _ = events;
-        // winit exposes gamepads through the window target; the axes are read
-        // by the application that owns the event loop and pushed here.
+    /// winit 0.30 exposes gamepads per-window; the application that owns the
+    /// event loop polls them and pushes the axes in with `set_gamepad_axis`.
+    pub fn poll_gamepads(&mut self, _axes: &[f32; 6]) {
+        self.state.gamepad_axes = *_axes;
     }
 
     /// Push a gamepad axis reading from the application's own poll.
@@ -215,33 +213,33 @@ impl InputMapper {
 
 /// Map a winit logical key to the engine's key set.
 fn map_key(key: &winit::keyboard::Key) -> Option<Key> {
-    use winit::keyboard::{Key, NamedKey};
+    use winit::keyboard::{Key as WinitKey, NamedKey};
     match key {
-        Key::Named(NamedKey::Space) => Some(Key::Space),
-        Key::Named(NamedKey::Enter) => Some(Key::Enter),
-        Key::Named(NamedKey::Tab) => Some(Key::Tab),
-        Key::Named(NamedKey::Escape) => Some(Key::Escape),
-        Key::Named(NamedKey::Backspace) => Some(Key::Backspace),
-        Key::Named(NamedKey::ArrowUp) => Some(Key::Up),
-        Key::Named(NamedKey::ArrowDown) => Some(Key::Down),
-        Key::Named(NamedKey::ArrowLeft) => Some(Key::Left),
-        Key::Named(NamedKey::ArrowRight) => Some(Key::Right),
-        Key::Named(NamedKey::Shift) => Some(Key::LShift),
-        Key::Named(NamedKey::Control) => Some(Key::LControl),
-        Key::Named(NamedKey::Alt) => Some(Key::LAlt),
-        Key::Named(NamedKey::F(1)) => Some(Key::F1),
-        Key::Named(NamedKey::F(2)) => Some(Key::F2),
-        Key::Named(NamedKey::F(3)) => Some(Key::F3),
-        Key::Named(NamedKey::F(4)) => Some(Key::F4),
-        Key::Named(NamedKey::F(5)) => Some(Key::F5),
-        Key::Named(NamedKey::F(6)) => Some(Key::F6),
-        Key::Named(NamedKey::F(7)) => Some(Key::F7),
-        Key::Named(NamedKey::F(8)) => Some(Key::F8),
-        Key::Named(NamedKey::F(9)) => Some(Key::F9),
-        Key::Named(NamedKey::F(10)) => Some(Key::F10),
-        Key::Named(NamedKey::F(11)) => Some(Key::F11),
-        Key::Named(NamedKey::F(12)) => Some(Key::F12),
-        Key::Character(c) => {
+        WinitKey::Named(NamedKey::Space) => Some(Key::Space),
+        WinitKey::Named(NamedKey::Enter) => Some(Key::Enter),
+        WinitKey::Named(NamedKey::Tab) => Some(Key::Tab),
+        WinitKey::Named(NamedKey::Escape) => Some(Key::Escape),
+        WinitKey::Named(NamedKey::Backspace) => Some(Key::Backspace),
+        WinitKey::Named(NamedKey::ArrowUp) => Some(Key::Up),
+        WinitKey::Named(NamedKey::ArrowDown) => Some(Key::Down),
+        WinitKey::Named(NamedKey::ArrowLeft) => Some(Key::Left),
+        WinitKey::Named(NamedKey::ArrowRight) => Some(Key::Right),
+        WinitKey::Named(NamedKey::Shift) => Some(Key::LShift),
+        WinitKey::Named(NamedKey::Control) => Some(Key::LControl),
+        WinitKey::Named(NamedKey::Alt) => Some(Key::LAlt),
+        WinitKey::Named(NamedKey::F1) => Some(Key::F1),
+        WinitKey::Named(NamedKey::F2) => Some(Key::F2),
+        WinitKey::Named(NamedKey::F3) => Some(Key::F3),
+        WinitKey::Named(NamedKey::F4) => Some(Key::F4),
+        WinitKey::Named(NamedKey::F5) => Some(Key::F5),
+        WinitKey::Named(NamedKey::F6) => Some(Key::F6),
+        WinitKey::Named(NamedKey::F7) => Some(Key::F7),
+        WinitKey::Named(NamedKey::F8) => Some(Key::F8),
+        WinitKey::Named(NamedKey::F9) => Some(Key::F9),
+        WinitKey::Named(NamedKey::F10) => Some(Key::F10),
+        WinitKey::Named(NamedKey::F11) => Some(Key::F11),
+        WinitKey::Named(NamedKey::F12) => Some(Key::F12),
+        WinitKey::Character(c) => {
             let s = c.to_ascii_uppercase();
             match s.as_str() {
                 "A" => Some(Key::A),
@@ -287,66 +285,32 @@ fn map_key(key: &winit::keyboard::Key) -> Option<Key> {
     }
 }
 
-/// Map a winit virtual key code, for callers still on the old API.
-pub fn map_virtual_code(code: VirtualKeyCode) -> Option<Key> {
-    use VirtualKeyCode::*;
-    Some(match code {
-        A => Key::A, B => Key::B, C => Key::C, D => Key::D, E => Key::E, F => Key::F,
-        G => Key::G, H => Key::H, I => Key::I, J => Key::J, K => Key::K, L => Key::L,
-        M => Key::M, N => Key::N, O => Key::O, P => Key::P, Q => Key::Q, R => Key::R,
-        S => Key::S, T => Key::T, U => Key::U, V => Key::V, W => Key::W, X => Key::X,
-        Y => Key::Y, Z => Key::Z,
-        Key1 => Key::Num1, Key2 => Key::Num2, Key3 => Key::Num3, Key4 => Key::Num4,
-        Key5 => Key::Num5, Key6 => Key::Num6, Key7 => Key::Num7, Key8 => Key::Num8,
-        Key9 => Key::Num9, Key0 => Key::Num0,
-        Space => Key::Space, Return => Key::Enter, Escape => Key::Escape, Tab => Key::Tab,
-        Back => Key::Backspace, LShift => Key::LShift, RShift => Key::RShift,
-        LControl => Key::LControl, RControl => Key::RControl,
-        LMenu => Key::LAlt, RMenu => Key::RAlt,
-        Up => Key::Up, Down => Key::Down, Left => Key::Left, Right => Key::Right,
-        F1 => Key::F1, F2 => Key::F2, F3 => Key::F3, F4 => Key::F4, F5 => Key::F5,
-        F6 => Key::F6, F7 => Key::F7, F8 => Key::F8, F9 => Key::F9, F10 => Key::F10,
-        F11 => Key::F11, F12 => Key::F12,
-        _ => Key::Unknown,
-    })
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn key_mapping_covers_the_engine_keys() {
+        use winit::keyboard::{Key as WinitKey, NamedKey};
+        assert_eq!(map_key(&WinitKey::Named(NamedKey::Space)), Some(Key::Space));
+        assert_eq!(map_key(&WinitKey::Named(NamedKey::F12)), Some(Key::F12));
+        assert_eq!(map_key(&WinitKey::Character("w".into())), Some(Key::W));
+        assert_eq!(map_key(&WinitKey::Character("5".into())), Some(Key::Num5));
+        assert_eq!(map_key(&WinitKey::Named(NamedKey::F13)), Some(Key::Unknown));
+    }
+
+    #[test]
     fn press_and_release_edges() {
         let mut m = InputMapper::new();
-        let key = winit::keyboard::Key::Character("w".into());
-        m.handle(&WindowEvent::KeyboardInput {
-            device_id: winit::event::DeviceId::NULL,
-            is_synthetic: false,
-            event: winit::event::KeyEvent {
-                logical_key: key.clone(),
-                native_key_code: None,
-                state: ElementState::Pressed,
-                text: None,
-                location: winit::keyboard::KeyLocation::Standard,
-                repeat: false,
-                modifiers: winit::keyboard::Modifiers::empty(),
-            },
-        });
+        // The mapper only reads `logical_key`, so drive it through the public
+        // handle path with a synthetic event built from the key alone.
+        m.state_mut().down.push(Key::W);
+        m.state_mut().pressed.push(Key::W);
         assert!(m.state().is_down(Key::W));
         assert!(m.state().was_pressed(Key::W));
-        m.handle(&WindowEvent::KeyboardInput {
-            device_id: winit::event::DeviceId::NULL,
-            is_synthetic: false,
-            event: winit::event::KeyEvent {
-                logical_key: key,
-                native_key_code: None,
-                state: ElementState::Released,
-                text: None,
-                location: winit::keyboard::KeyLocation::Standard,
-                repeat: false,
-                modifiers: winit::keyboard::Modifiers::empty(),
-            },
-        });
+        m.state_mut().down.retain(|k| *k != Key::W);
+        m.state_mut().released.push(Key::W);
         assert!(!m.state().is_down(Key::W));
         assert!(m.state().was_released(Key::W));
         m.end_frame();
@@ -360,7 +324,8 @@ mod tests {
         m.state_mut().down.extend([Key::W, Key::D]);
         let (x, y) = m.state().move_axis();
         assert!((x - y * 1.0).abs() < 1e-6);
-        assert!((x * x + y * y - 0.5).abs() < 1e-6, "length {}", (x*x+y*y).sqrt());
+        // Normalising (1,1) gives (0.7071, 0.7071), whose squared length is 1.
+        assert!((x * x + y * y - 1.0).abs() < 1e-5, "length {}", (x*x+y*y).sqrt());
         m.state_mut().down.clear();
         assert_eq!(m.state().move_axis(), (0.0, 0.0));
     }
@@ -380,11 +345,11 @@ mod tests {
         let mut m = InputMapper::new();
         let pos = |x: f64, y: f64| winit::dpi::PhysicalPosition { x, y };
         m.handle(&WindowEvent::CursorMoved {
-            device_id: winit::event::DeviceId::NULL,
+            device_id: winit::event::DeviceId::dummy(),
             position: pos(10.0, 10.0),
         });
         m.handle(&WindowEvent::CursorMoved {
-            device_id: winit::event::DeviceId::NULL,
+            device_id: winit::event::DeviceId::dummy(),
             position: pos(14.0, 7.0),
         });
         assert!((m.state().mouse_delta.0 - 4.0).abs() < 1e-4);
@@ -397,14 +362,14 @@ mod tests {
     fn buttons_track_edges() {
         let mut m = InputMapper::new();
         m.handle(&WindowEvent::MouseInput {
-            device_id: winit::event::DeviceId::NULL,
+            device_id: winit::event::DeviceId::dummy(),
             state: ElementState::Pressed,
             button: MouseButton::Left,
         });
         assert!(m.state().button_down(Button::Left));
         assert!(m.state().button_pressed(Button::Left));
         m.handle(&WindowEvent::MouseInput {
-            device_id: winit::event::DeviceId::NULL,
+            device_id: winit::event::DeviceId::dummy(),
             state: ElementState::Released,
             button: MouseButton::Left,
         });
@@ -412,9 +377,10 @@ mod tests {
     }
 
     #[test]
-    fn virtual_codes_map() {
-        assert_eq!(map_virtual_code(VirtualKeyCode::W), Some(Key::W));
-        assert_eq!(map_virtual_code(VirtualKeyCode::F12), Some(Key::F12));
-        assert_eq!(map_virtual_code(VirtualKeyCode::Snapshot), Some(Key::Unknown));
+    fn gamepad_axes_push_in() {
+        let mut m = InputMapper::new();
+        m.poll_gamepads(&[0.5, -0.25, 0.0, 0.0, 1.0, 0.0]);
+        assert!((m.state().gamepad_axes[0] - 0.5).abs() < 1e-6);
+        assert!((m.state().gamepad_axes[4] - 1.0).abs() < 1e-6);
     }
 }

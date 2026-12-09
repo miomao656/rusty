@@ -9,4 +9,4 @@ pub mod schedule;
 pub mod world;
 
 pub use entity::Entity;
-pub use world::World;
+pub use world::{World, register_builtins};

@@ -214,30 +214,19 @@ mod tests {
     fn runs_every_job() {
         let mut s = Scheduler::new(2);
         let count = Arc::new(AtomicUsize::new(0));
-        let jobs: Vec<&dyn Job> = (0..16)
+        let owned: Vec<NamedJob<Box<dyn Fn() + Send + Sync>>> = (0..16)
             .map(|_| {
                 let c = count.clone();
                 NamedJob {
                     name: "inc",
                     cost: 1_000,
-                    f: move || {
+                    f: Box::new(move || {
                         c.fetch_add(1, Ordering::SeqCst);
-                    },
+                    }) as Box<dyn Fn() + Send + Sync>,
                 }
             })
             .collect();
-        // The jobs borrow their own captured Arc, so collect owned first.
-        let owned: Vec<NamedJob<Box<dyn Fn() + Send + Sync>>> = jobs
-            .iter()
-            .map(|j| NamedJob {
-                name: j.name(),
-                cost: j.cost_hint(),
-                f: Box::new(|| {
-                    j.run();
-                }),
-            })
-            .collect();
-        let refs: Vec<&dyn Job> = owned.iter().collect();
+        let refs: Vec<&dyn Job> = owned.iter().map(|j| j as &dyn Job).collect();
         s.run(refs);
         assert_eq!(count.load(Ordering::SeqCst), 16);
         assert_eq!(s.jobs_run, 16);
@@ -260,7 +249,7 @@ mod tests {
     #[test]
     fn par_for_each_visits_every_item() {
         let s = Scheduler::new(4);
-        let mut v: Vec<u32> = (0..1000).collect();
+        let mut v: Vec<u32> = (0..1000).collect::<Vec<_>>();
         s.par_for_each(&mut v, |x| *x *= 2);
         assert_eq!(v[0], 0);
         assert_eq!(v[999], 1998);

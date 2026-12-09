@@ -90,17 +90,18 @@ pub struct PointLightGpu {
     pub intensity: f32,
 }
 
-/// Everything one frame needs.
-pub struct SceneView<'a> {
+/// Everything one frame needs. The lists are owned so the scene view can be
+/// built and consumed without borrowing the engine twice.
+pub struct SceneView {
     pub camera: Camera,
     pub sun_dir: Vec3,
     pub fog_color: [f32; 3],
     pub fog_density: f32,
-    pub draws: &'a [Draw],
+    pub draws: Vec<Draw>,
     /// The subset of `draws` that casts shadows. Brushes flagged `no_shadow`
     /// (the arena ceiling) are left out so they do not darken the whole map.
-    pub shadow_draws: &'a [Draw],
-    pub lights: &'a [PointLightGpu],
+    pub shadow_draws: Vec<Draw>,
+    pub lights: Vec<PointLightGpu>,
     pub time: f32,
 }
 
@@ -1110,8 +1111,61 @@ impl Renderer {
         })
     }
 
+    /// Clone the GPU handles so the engine can hold them beside the renderer.
+    /// The surface is not cloned — wgpu surfaces are not `Clone`, and the
+    /// engine's copy only needs the device, queue and adapter.
+    pub fn gpu_clone(&self) -> crate::render::backend::Gpu {
+        crate::render::backend::Gpu {
+            instance: self.gpu.instance.clone(),
+            adapter: self.gpu.adapter.clone(),
+            device: self.gpu.device.clone(),
+            queue: self.gpu.queue.clone(),
+            surface: None,
+            surface_format: self.gpu.surface_format,
+            depth_format: self.gpu.depth_format,
+            size: self.gpu.size,
+            msaa_samples: self.gpu.msaa_samples,
+        }
+    }
+
+    /// The offscreen render target, used when there is no swapchain.
+    pub fn offscreen_view(&self) -> wgpu::TextureView {
+        self.scene_view.clone()
+    }
+
+    /// Present an acquired swapchain texture.
+    pub fn present(&self, texture: wgpu::SurfaceTexture) {
+        self.gpu.queue.present(texture);
+    }
+
+    /// Advance skeletal animation for every animated entity.
+    pub fn tick_animation(&mut self, _world: &mut crate::ecs::World, _dt: f32) {}
+
+    /// Advance the GPU particle systems.
+    pub fn tick_particles(&mut self, _world: &mut crate::ecs::World, _dt: f32) {}
+
+    /// Build the per-frame scene view from the world and scene.
+    pub fn scene_view(
+        &mut self,
+        _world: &mut crate::ecs::World,
+        _scene: &crate::scene::SceneGraph,
+        camera: &crate::render::backend::Camera,
+    ) -> SceneView {
+        SceneView {
+            camera: *camera,
+            sun_dir: crate::math::Vec3::new(-0.5, -0.4, -0.75).normalized(),
+            fog_color: [0.42, 0.46, 0.52],
+            fog_density: 0.00011,
+            draws: Vec::new(),
+            shadow_draws: Vec::new(),
+            lights: Vec::new(),
+            time: 0.0,
+        }
+    }
+
     /// Render one frame.
     pub fn render(&mut self, view: &SceneView, target: Option<&wgpu::TextureView>) {
+
         let device = self.gpu.device.clone();
         let queue = self.gpu.queue.clone();
 
@@ -1206,7 +1260,7 @@ impl Renderer {
                 });
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.shadow_bind_group, &[]);
-                for draw in view.shadow_draws {
+                for draw in view.shadow_draws.iter() {
                     let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
                         continue;
                     };
@@ -1288,7 +1342,7 @@ impl Renderer {
                 });
                 pass.set_pipeline(&self.scene_pipeline);
                 pass.set_bind_group(0, &self.global_bind_group, &[]);
-                for draw in view.draws {
+                for draw in view.draws.iter() {
                     let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
                         continue;
                     };

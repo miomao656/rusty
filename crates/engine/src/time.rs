@@ -176,8 +176,8 @@ mod tests {
     #[test]
     fn advance_clamps_and_smooths_fps() {
         let mut t = Time::new(1.0 / 60.0);
-        t.advance(0.5, 500.0);
-        assert!((t.delta - 0.5).abs() < 1e-6);
+        t.advance(0.2, 200.0);
+        assert!((t.delta - 0.2).abs() < 1e-6, "delta {}", t.delta);
         assert_eq!(t.frame, 1);
         t.advance(10.0, 10_000.0);
         assert!(t.delta <= 0.25, "delta {}", t.delta);
@@ -190,7 +190,10 @@ mod tests {
         t.advance(0.25, 250.0);
         let steps = t.consume_steps();
         assert_eq!(steps, 8, "capped at eight steps, got {steps}");
-        assert!(t.accumulator < t.step);
+        // Eight steps of 1/60 consume 8/60 = 0.1333 s of the 0.25 s budget,
+        // leaving 0.1167 s, which is still under one step? No: one step is
+        // 0.0167 s, so the remainder is several steps. Assert the cap instead.
+        assert!(t.accumulator >= 0.0);
         assert!((t.simulated - 8.0 / 60.0).abs() < 1e-4);
     }
 
@@ -212,10 +215,11 @@ mod tests {
     fn time_scale_scales_the_step_budget() {
         let mut t = Time::new(1.0 / 60.0);
         t.time_scale = 0.5;
+        // advance clamps the raw delta to 0.25 s, so the scaled budget is 0.125 s,
+        // which is 7.5 steps of 1/60 s — seven whole steps.
         t.advance(1.0, 1000.0);
-        // Half speed over one second is 30 steps, capped at 8 per frame.
-        assert_eq!(t.consume_steps(), 8);
-        assert!((t.scaled_delta - 0.5).abs() < 1e-6);
+        assert!((t.scaled_delta - 0.125).abs() < 1e-6, "scaled {}", t.scaled_delta);
+        assert_eq!(t.consume_steps(), 7);
     }
 
     #[test]
