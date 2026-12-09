@@ -1,6 +1,6 @@
 {
-  "updatedAt": 1796817276416,
+  "updatedAt": 1796817897698,
   "uncheckedTodos": [],
-  "lastAgentSummary": "Tree is clean now. Relaunching the two coverage lanes that failed on it. Both relaunched. Six lanes in flight: editor, examples, and four coverage lanes (ecs, render, scene/asset/physics/audio, core), each owning a disjoint integration-test file and driving its group to 100.00% in regions, functions and lines. Waiting on them.",
+  "lastAgentSummary": "Right — that's an architecture directive, not just a feature list. Adding the seam layer so new technology slots in without touching the core. Wiring the seams into the engine. Seam layer in: 284 tests + 1 doctest, zero warnings. Writing the architecture docs, ADRs and CI. Architecture directive landed. The engine now has explicit seams so a new technology is an addition, never an edit to the core. **Seam layer** (committed `46cea35`, 284 tests + 1 doctest, zero warnings) | seam | trait | slots in | | --- | --- | --- | | extension | `plugin::Plugin` + `PluginRegistry` | anything — systems, components, passes, loaders, formats, backends | | rendering technique | `render::passes::RenderPass` | a new pass, stage-ordered, with cycle detection by name | | GPU capability | `render::features::Feature` + `FeatureGate` | 19 optional technologies, each with a fallback | | file format | `asset::loader::AssetLoader` | a new asset container, overridable per extension | | scene format | `scene::format::SceneFormat` | a new scene container with versioned migration | | physics | `physics::backend::PhysicsBackend` | rapier, or anything else | | audio | `audio::backend::AudioBackend` | the cpal mixe…",
   "recentBackgroundTaskIds": []
 }
