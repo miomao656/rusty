@@ -59,6 +59,10 @@ pub struct Engine {
     pub physics_backend: Option<Box<dyn crate::physics::backend::PhysicsBackend>>,
     /// An optional audio backend replacing the built-in cpal mixer.
     pub audio_backend: Option<Box<dyn crate::audio::backend::AudioBackend>>,
+    /// The HUD overlay, drawn into the same presented target as the scene so a
+    /// windowed app gets gizmos and debug drawing on screen without naming any
+    /// wgpu type.
+    pub overlay: Option<crate::render::overlay::Overlay>,
     pub gpu: Gpu,
     pub renderer: Renderer,
     pub world: ecs::World,
@@ -113,6 +117,7 @@ impl Engine {
             plugins: crate::plugin::PluginRegistry::new(),
             physics_backend: None,
             audio_backend: None,
+            overlay: None,
             gpu: renderer.gpu_clone(),
             renderer,
             world,
@@ -538,5 +543,53 @@ impl Engine {
         let mut registry = std::mem::take(&mut self.plugins);
         registry.shutdown_all(self, step, headless);
         self.plugins = registry;
+    }
+}
+
+impl Engine {
+    /// Build the HUD overlay from the renderer's font atlas. Call once after
+    /// construction; the engine does it for you in `new` when a renderer exists.
+    pub fn build_overlay(&mut self) {
+        if self.overlay.is_none() {
+            self.overlay = Some(crate::render::overlay::Overlay::new(
+                &self.renderer,
+            ));
+        }
+    }
+
+    /// The overlay's command list, for pushing rectangles and text.
+    pub fn overlay_commands(&mut self) -> &mut crate::render::overlay::OverlayCmds {
+        self.build_overlay();
+        &mut self.overlay.as_mut().unwrap().cmds
+    }
+
+    /// Render a scene view and then draw the HUD overlay into the same presented
+    /// target, so a windowed app gets the overlay on screen without naming any
+    /// wgpu type. In offscreen mode the overlay is drawn into the offscreen
+    /// target, which is what the headless screenshot path reads back.
+    pub fn render_view_with_overlay(
+        &mut self,
+        view: SceneView,
+        overlay: &mut crate::render::overlay::OverlayCmds,
+    ) {
+        self.renderer.ensure_offscreen();
+        let (target, acquired) = self.acquire_target();
+        {
+            self.renderer.render(&view, Some(&target));
+        }
+        if let Some(o) = self.overlay.as_mut() {
+            o.begin(overlay.width(), overlay.height());
+            // Copy the caller's commands into the GPU-backed overlay.
+            o.cmds.vertices.clear();
+            o.cmds.indices.clear();
+            o.cmds.vertices.extend_from_slice(&overlay.vertices);
+            o.cmds.indices.extend_from_slice(&overlay.indices);
+            o.cmds.width = overlay.width();
+            o.cmds.height = overlay.height();
+            o.draw(&mut self.renderer, &target);
+        }
+        if let Some(tex) = acquired {
+            self.renderer.present(tex);
+        }
     }
 }
