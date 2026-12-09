@@ -1,4 +1,4 @@
-# engine
+# rusty
 
 A modern Rust game engine and editor, built on wgpu 31.
 
@@ -8,7 +8,7 @@ The repository is a Cargo workspace:
 engine/
   Cargo.toml            workspace manifest
   crates/
-    engine/             the engine, as a library
+    rusty/              the engine, as a library
     editor/             the scene editor, as a binary
   examples/
     cube/               lit rotating cube
