@@ -336,6 +336,80 @@ mod tests {
     }
 
     #[test]
+    fn every_reflect_value_method_is_exercised() {
+        let mut t = Transform {
+            translation: [1.0, 2.0, 3.0],
+            scale: 1.0,
+            visible: true,
+        };
+
+        // clone_box produces an independent, equal copy.
+        let cloned = t.clone_box();
+        assert!(cloned.equal(&t));
+        assert!(cloned.as_any().is::<Transform>());
+
+        // desc is the registered descriptor.
+        assert_eq!(t.desc().name, "Transform");
+        assert!(t.desc().is_node);
+
+        // get_string for every index, including the out-of-range one.
+        assert_eq!(t.get_string(0), "[1.0, 2.0, 3.0]");
+        assert_eq!(t.get_string(1), "1");
+        assert_eq!(t.get_string(2), "true");
+        assert_eq!(t.get_string(9), "");
+
+        // set_string for every index, both the success and the parse-failure arm.
+        assert!(t.set_string(1, "2.5"));
+        assert_eq!(t.get_float(1), 2.5);
+        assert!(!t.set_string(1, "not a number"));
+        assert!(t.set_string(2, "false"));
+        assert!(!t.get_bool(2));
+        assert!(!t.set_string(2, "maybe"));
+        assert!(!t.set_string(7, "anything"));
+
+        // get_float and set_float for the scale index and for an other index.
+        assert_eq!(t.get_float(1), 2.5);
+        assert_eq!(t.get_float(0), 0.0);
+        t.set_float(1, 4.0);
+        assert_eq!(t.get_float(1), 4.0);
+        t.set_float(0, 99.0);
+        assert_eq!(t.get_float(1), 4.0, "an other index must not move the scale");
+
+        // get_bool and set_bool for the visible index and for an other index.
+        t.set_bool(2, true);
+        assert!(t.get_bool(2));
+        assert!(!t.get_bool(0), "an other index is never visible");
+        t.set_bool(0, true);
+        assert!(t.get_bool(2), "an other index must not change visible");
+
+        // to_ron and from_ron.
+        let text = t.to_ron();
+        assert!(text.contains("scale: 4"), "{text}");
+        let mut t2 = Transform {
+            translation: [0.0; 3],
+            scale: 0.0,
+            visible: false,
+        };
+        assert!(t2.from_ron(&text));
+
+        // equal distinguishes every field.
+        let mut a = Transform { translation: [0.0; 3], scale: 1.0, visible: true };
+        let b = Transform { translation: [0.0; 3], scale: 1.0, visible: true };
+        assert!(a.equal(&b));
+        let mut b = b;
+        b.set_float(1, 2.0);
+        assert!(!a.equal(&b));
+        a.translation[0] = 1.0;
+        assert!(!a.equal(&b));
+        a.translation[0] = 0.0;
+        a.set_bool(2, false);
+        assert!(!a.equal(&b));
+
+        // The inherent helper resolves to the same trait object.
+        assert!(t.as_any_impl().is::<Transform>());
+    }
+
+    #[test]
     fn registry_round_trip() {
         let mut r = Registry::new();
         static DESC: ComponentDesc = ComponentDesc {
