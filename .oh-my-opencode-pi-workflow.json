@@ -1,6 +1,6 @@
 {
-  "updatedAt": 1796816858637,
+  "updatedAt": 1796817260468,
   "uncheckedTodos": [],
-  "lastAgentSummary": "Fixed the window-ownership bug: `Engine` now owns the `winit::window::Window` (it isn't `Clone`, and its `Drop` closes the window), so the surface stays valid for the engine's lifetime. Offscreen keeps `None`. Two tests cover it. Engine is at **244 tests, zero warnings**, committed at `f0c1f9e`. All four engine gaps the examples lane raised are closed. Editor lane still running.",
+  "lastAgentSummary": "Understood. Three deliverables: 100% coverage on engine + editor, thorough tests, and a showcase demo. Let me check the lanes and start the coverage tooling. Both lanes still writing. Starting the coverage tooling and the demo spec while they work. Coverage tool installed. Running a baseline on the engine. 89.18% region coverage baseline. Getting the full gap list. Baseline mapped: 2,088 uncovered regions, heaviest in `ecs/world.rs` (633), `render/overlay.rs` (215), `ecs/component.rs` (195), `reflect.rs` (89), `input.rs` (81). Launching four coverage lanes against disjoint test files. Four coverage lanes launched against disjoint test files, plus the editor and examples lanes still running. Six lanes in flight. **Coverage baseline** (engine, `cargo llvm-cov`): 89.18% regions, 82.24% functions, 86.92% lines, 2,088 uncovered regions. | group | worst files | uncovered regions | | --- | --- | --- | | ecs | `world.rs` 51.6%, `component.rs` 77.7%, `commands.rs` 80.4% | 875 | | render | `overlay.rs` 61.9%, `renderer.rs` 88.9%, `backend.rs` 90.8% | 452 | | scene/asset/physics/audio | `gltf.rs` 77.9%, `graph.rs` 91.5%, `mixer.rs` 90.1% | 279 | | core | `reflect.rs` 66.5%, `input.rs` 73.6%, …",
   "recentBackgroundTaskIds": []
 }
