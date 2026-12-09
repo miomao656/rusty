@@ -139,20 +139,7 @@ impl InputMapper {
     pub fn handle(&mut self, event: &WindowEvent) {
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(key) = map_key(&event.logical_key) {
-                    match event.state {
-                        ElementState::Pressed => {
-                            if !self.state.down.contains(&key) {
-                                self.state.down.push(key);
-                                self.state.pressed.push(key);
-                            }
-                        }
-                        ElementState::Released => {
-                            self.state.down.retain(|k| *k != key);
-                            self.state.released.push(key);
-                        }
-                    }
-                }
+                self.key(&event.logical_key, event.state);
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let b = match button {
@@ -188,6 +175,30 @@ impl InputMapper {
             }
             WindowEvent::Focused(f) => self.state.focused = *f,
             _ => {}
+        }
+    }
+
+    /// Feed one key state directly.
+    ///
+    /// `winit::event::KeyEvent` has a crate-private field, so no external crate
+    /// can build one with struct-literal syntax. This is the seam that lets
+    /// tests and embedders drive the mapper without reaching into winit; the
+    /// `KeyboardInput` arm of [`InputMapper::handle`] delegates here.
+    pub fn key(&mut self, logical_key: &winit::keyboard::Key, state: ElementState) {
+        let Some(key) = map_key(logical_key) else {
+            return;
+        };
+        match state {
+            ElementState::Pressed => {
+                if !self.state.down.contains(&key) {
+                    self.state.down.push(key);
+                    self.state.pressed.push(key);
+                }
+            }
+            ElementState::Released => {
+                self.state.down.retain(|k| *k != key);
+                self.state.released.push(key);
+            }
         }
     }
 
