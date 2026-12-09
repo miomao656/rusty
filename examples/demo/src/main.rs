@@ -687,9 +687,9 @@ impl Demo {
         // ---- columns, clustered and culled ------------------------------
         let column_mat = engine.renderer.add_material(
             Material::new(TexId::MetalPlate)
-                .tinted([0.42, 0.44, 0.50, 1.0])
-                .rough(0.28)
-                .metal(0.85),
+                .tinted([0.78, 0.80, 0.86, 1.0])
+                .rough(0.5)
+                .metal(0.0),
         );
         let mut columns = Vec::new();
         for (row, cy) in [-COLUMN_ROW, COLUMN_ROW].into_iter().enumerate() {
