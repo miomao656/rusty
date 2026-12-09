@@ -263,7 +263,10 @@ mod tests {
         }
     }
 
+    /// Every plugin test builds an engine, so construction is serialised: see
+    /// `crate::testsupport::gpu_lock`.
     fn engine() -> Engine {
+        let _gpu = crate::testsupport::gpu_lock();
         Engine::new(None, None, 64, 48, 1.0 / 60.0, 1)
     }
 
