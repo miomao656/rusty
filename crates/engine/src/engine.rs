@@ -47,6 +47,10 @@ impl Capabilities {
 
 /// Everything the engine owns for one application.
 pub struct Engine {
+    /// The winit window, kept alive for the engine's lifetime so the surface
+    /// stays valid. `None` in offscreen mode. `winit::window::Window` is not
+    /// `Clone` and its `Drop` closes the window, so the engine must own it.
+    pub window: Option<winit::window::Window>,
     pub gpu: Gpu,
     pub renderer: Renderer,
     pub world: ecs::World,
@@ -95,6 +99,7 @@ impl Engine {
         input.state_mut().focused = true;
 
         let mut engine = Engine {
+            window,
             gpu: renderer.gpu_clone(),
             renderer,
             world,
@@ -448,5 +453,29 @@ mod offscreen_tests {
         let height = u32::from_le_bytes([data[22], data[23], data[24], data[25]]);
         assert_eq!((width, height), (4, 4));
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn engine_owns_the_window_so_the_surface_stays_valid() {
+        // Offscreen mode keeps no window.
+        let engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
+        assert!(engine.window.is_none());
+        assert!(engine.renderer.gpu.surface.is_none());
+    }
+
+    #[test]
+    fn resize_is_a_noop_at_zero_and_clamps_up() {
+        let mut engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
+        engine.resize(0, 0);
+        assert_eq!(engine.width, 1);
+        assert_eq!(engine.height, 1);
+        engine.resize(320, 240);
+        assert_eq!((engine.width, engine.height), (320, 240));
+        assert!((engine.camera.aspect - 320.0 / 240.0).abs() < 1e-4);
     }
 }

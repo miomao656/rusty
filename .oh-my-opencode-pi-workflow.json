@@ -1,6 +1,6 @@
 {
-  "updatedAt": 1796816717697,
+  "updatedAt": 1796816769429,
   "uncheckedTodos": [],
-  "lastAgentSummary": "Added `Engine::render_view(view: SceneView)` and made `Engine::render()` go through it, so there is one path and examples can inject their own draws without naming any wgpu type. Committed at `f5f8184`, 239 tests, zero warnings. The examples lane has been told to pull it in. Editor and examples lanes both running.",
+  "lastAgentSummary": "Closed the third gap: `GpuMesh::dynamic` plus `update_vertices` / `update_indices` / `set_index_count` / `vertex_capacity` / `index_capacity`, so examples rewrite meshes per frame without touching a wgpu descriptor or bytemuck. Buffers clip instead of panicking and empty writes are no-ops. Engine is at **242 tests, zero warnings**, committed at `39020cc`. Examples lane unblocked; editor lane still running.",
   "recentBackgroundTaskIds": []
 }
