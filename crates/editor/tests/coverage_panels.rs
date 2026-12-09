@@ -1143,10 +1143,15 @@ fn write_bmp_reports_short_buffers_and_unwritable_paths() {
     // A path whose parent is None (the root) skips create_dir_all entirely.
     assert!(screenshot::write_bmp("/", 1, 1, &[0u8; 4]).is_err());
 
-    // Writing to /dev/urandom fails at write_all, covering the write error arm.
+    // The write-error arm needs a target that opens but rejects the write.
+    // `/dev/full` is that device on Linux and reports ENOSPC, so the arm is
+    // asserted wherever it exists. `/dev/urandom` is not: it accepts every byte
+    // written to it, and whether opening it for writing succeeds depends on the
+    // platform, which is why this test used to pass on macOS and fail on the
+    // Linux runner.
     #[cfg(unix)]
-    {
-        let err = screenshot::write_bmp("/dev/urandom", 1, 1, &[3u8; 4]).unwrap_err();
+    if std::path::Path::new("/dev/full").exists() {
+        let err = screenshot::write_bmp("/dev/full", 1, 1, &[3u8; 4]).unwrap_err();
         assert!(err.contains("could not write"), "{err}");
     }
 
