@@ -1,0 +1,23 @@
+# Rustfmt configuration.
+#
+# The engine keeps comments at 100 columns and code at 100, because the WGSL
+# uniform mirrors and the property descriptor tables read better on one line
+# than wrapped across three.
+
+max_width = 100
+hard_tabs = false
+tab_spaces = 4
+newline_style = "Unix"
+use_small_heuristics = "Default"
+indent_style = "Block"
+wrap_comments = true
+comment_width = 100
+format_comments = true
+format_code_in_doc_comments = true
+normalize_comments = true
+normalize_doc_attributes = true
+edition = "2024"
+reorder_imports = true
+reorder_modules = true
+group_imports = "StdExternalCrate"
+imports_granularity = "Crate"
