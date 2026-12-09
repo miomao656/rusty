@@ -187,12 +187,18 @@ impl Engine {
 
     /// Draw one frame into the swapchain or the offscreen target.
     pub fn render(&mut self) {
+        let view = self.build_scene_view();
+        self.render_view(view);
+    }
+
+    /// Render a caller-built scene view into the swapchain, or into the
+    /// offscreen target when there is no surface, presenting when windowed.
+    /// This is the single path every frame goes through, so an example or the
+    /// editor can inject its own draws without naming any wgpu type.
+    pub fn render_view(&mut self, view: SceneView) {
         self.renderer.ensure_offscreen();
         let (target, acquired) = self.acquire_target();
-        {
-            let view = self.build_scene_view();
-            self.renderer.render(&view, Some(&target));
-        }
+        self.renderer.render(&view, Some(&target));
         if let Some(tex) = acquired {
             self.renderer.present(tex);
         }
