@@ -209,6 +209,9 @@ pub struct Renderer {
     pub font_view: wgpu::TextureView,
     pub font_sampler: wgpu::Sampler,
     pub size: wgpu::Extent3d,
+    /// The offscreen colour target, in the swapchain format. Created lazily by
+    /// `ensure_offscreen` so the offscreen path matches the composite pass.
+    pub offscreen: Option<wgpu::Texture>,
     pub exposure: f32,
     pub bloom_intensity: f32,
     pub vignette: f32,
@@ -899,6 +902,7 @@ impl Renderer {
             font_view,
             font_sampler,
             size,
+            offscreen: None,
             exposure: 1.1,
             bloom_intensity: 0.35,
             vignette: 0.35,
@@ -1036,7 +1040,28 @@ impl Renderer {
         self.bloom_b = self.gpu.color_texture(bw, bh, wgpu::TextureFormat::Rgba16Float, 1);
         self.bloom_b_view = self.bloom_b.create_view(&wgpu::TextureViewDescriptor::default());
         let _ = device;
+        // The offscreen target follows the swapchain format, because the
+        // composite pass writes to it in that format.
+        self.offscreen = Some(
+            self.gpu
+                .color_texture(self.size.width, self.size.height, self.gpu.surface_format, 1),
+        );
         self.rebuild_post_bind_group();
+    }
+
+    /// Make sure the offscreen target exists and matches the current size.
+    pub fn ensure_offscreen(&mut self) {
+        let want = self.gpu.surface_format;
+        let needs = match &self.offscreen {
+            None => true,
+            Some(_) => false,
+        };
+        if needs {
+            self.offscreen = Some(
+                self.gpu
+                    .color_texture(self.size.width, self.size.height, want, 1),
+            );
+        }
     }
 
     fn rebuild_post_bind_group(&mut self) {
@@ -1128,9 +1153,82 @@ impl Renderer {
         }
     }
 
-    /// The offscreen render target, used when there is no swapchain.
+    /// The offscreen render target, used when there is no swapchain. It must
+    /// match the swapchain format, because the composite pass writes to it in
+    /// that format.
     pub fn offscreen_view(&self) -> wgpu::TextureView {
-        self.scene_view.clone()
+        self.offscreen
+            .as_ref()
+            .map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()))
+            .unwrap_or_else(|| self.scene_view.clone())
+    }
+
+    /// The offscreen texture itself, for readback.
+    pub fn offscreen_texture(&self) -> Option<wgpu::Texture> {
+        self.offscreen.clone()
+    }
+
+    /// Copy a texture into a staging buffer and map it. Returns BGRA8 bytes,
+    /// row-major, top row first, with `bytes_per_row` padding to 256 bytes as
+    /// wgpu requires.
+    pub fn readback(&mut self, texture: &wgpu::Texture, width: u32, height: u32) -> Vec<u8> {
+        let bytes_per_row = (width * 4 + 255) / 256 * 256;
+        let size = (bytes_per_row * height) as u64;
+        let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("readback encoder"),
+            });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.gpu.queue.submit([encoder.finish()]);
+
+        let slice = buffer.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let _ = receiver.recv();
+        let mapped = slice.get_mapped_range().expect("mapped readback buffer");
+        let mut out = Vec::with_capacity(size as usize);
+        for row in 0..height as usize {
+            let start = row * bytes_per_row as usize;
+            out.extend_from_slice(&mapped[start..start + width as usize * 4]);
+        }
+        out
+    }
+
+    /// Read the offscreen target back as BGRA8 bytes.
+    pub fn readback_offscreen(&mut self) -> Option<Vec<u8>> {
+        let texture = self.offscreen_texture()?;
+        Some(self.readback(&texture, self.size.width, self.size.height))
     }
 
     /// Present an acquired swapchain texture.

@@ -187,6 +187,7 @@ impl Engine {
 
     /// Draw one frame into the swapchain or the offscreen target.
     pub fn render(&mut self) {
+        self.renderer.ensure_offscreen();
         let (target, acquired) = self.acquire_target();
         {
             let view = self.build_scene_view();
@@ -195,6 +196,19 @@ impl Engine {
         if let Some(tex) = acquired {
             self.renderer.present(tex);
         }
+    }
+
+    /// Read the last rendered frame back as BGRA8 bytes, top row first.
+    pub fn read_pixels(&mut self) -> Option<Vec<u8>> {
+        self.renderer.readback_offscreen()
+    }
+
+    /// Write the last rendered frame to a 24-bit BMP.
+    pub fn write_screenshot(&mut self, path: &str) -> std::io::Result<()> {
+        let pixels = self
+            .read_pixels()
+            .ok_or_else(|| std::io::Error::other("no offscreen target"))?;
+        write_bmp(path, self.width, self.height, &pixels)
     }
 
     /// Assemble the renderer's per-frame input from the world and scene.
@@ -349,6 +363,84 @@ mod tests {
         assert_eq!(nodes.len(), 1);
         assert_eq!(engine2.scene.name(nodes[0]), "cube");
         assert!((engine2.scene.position(nodes[0]) - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-4);
+        let _ = std::fs::remove_file(&path);
+    }
+}
+/// Write BGRA8 pixels to an uncompressed 24-bit BMP, bottom-up as the format
+/// requires. Shared by the engine, the editor and every example.
+pub fn write_bmp(path: &str, width: u32, height: u32, bgra: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let row_bytes = width * 3;
+    let padding = (4 - (row_bytes % 4)) % 4;
+    let data_size = (row_bytes + padding) as u32 * height;
+    let file_size = 54 + data_size;
+
+    let mut f = std::fs::File::create(path)?;
+    let mut head = Vec::with_capacity(54);
+    head.extend_from_slice(b"BM");
+    head.extend_from_slice(&file_size.to_le_bytes());
+    head.extend_from_slice(&0u16.to_le_bytes());
+    head.extend_from_slice(&0u16.to_le_bytes());
+    head.extend_from_slice(&54u32.to_le_bytes());
+    head.extend_from_slice(&40u32.to_le_bytes());
+    head.extend_from_slice(&width.to_le_bytes());
+    head.extend_from_slice(&height.to_le_bytes());
+    head.extend_from_slice(&1u16.to_le_bytes());
+    head.extend_from_slice(&24u16.to_le_bytes());
+    head.extend_from_slice(&0u32.to_le_bytes());
+    head.extend_from_slice(&data_size.to_le_bytes());
+    head.extend_from_slice(&0i32.to_le_bytes());
+    head.extend_from_slice(&0i32.to_le_bytes());
+    head.extend_from_slice(&0u32.to_le_bytes());
+    head.extend_from_slice(&0u32.to_le_bytes());
+    f.write_all(&head)?;
+
+    let mut row = vec![0u8; row_bytes as usize + padding as usize];
+    for y in (0..height).rev() {
+        for x in 0..width {
+            let src = ((y * width + x) * 4) as usize;
+            let dst = (x * 3) as usize;
+            // BGRA in, BGR out: the bytes copy straight across.
+            row[dst] = bgra[src];
+            row[dst + 1] = bgra[src + 1];
+            row[dst + 2] = bgra[src + 2];
+        }
+        f.write_all(&row)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod offscreen_tests {
+    use super::*;
+
+    #[test]
+    fn offscreen_render_writes_a_nonempty_bmp() {
+        let mut engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
+        engine.renderer.ensure_offscreen();
+        engine.render();
+        let pixels = engine.read_pixels().expect("offscreen readback");
+        assert_eq!(pixels.len(), 64 * 48 * 4, "pixel buffer {}", pixels.len());
+        let path = std::env::temp_dir().join("engine_offscreen.bmp");
+        engine.write_screenshot(path.to_str().unwrap()).unwrap();
+        let data = std::fs::read(&path).unwrap();
+        assert!(data.len() > 54, "bmp is {} bytes", data.len());
+        assert_eq!(&data[0..2], b"BM");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn write_bmp_produces_a_valid_header() {
+        let pixels = vec![0u8; 4 * 4 * 4];
+        let path = std::env::temp_dir().join("engine_bmp_header.bmp");
+        write_bmp(path.to_str().unwrap(), 4, 4, &pixels).unwrap();
+        let data = std::fs::read(&path).unwrap();
+        assert_eq!(&data[0..2], b"BM");
+        let size = u32::from_le_bytes([data[2], data[3], data[4], data[5]]);
+        assert_eq!(size as usize, data.len(), "header size {} vs file {}", size, data.len());
+        let width = u32::from_le_bytes([data[18], data[19], data[20], data[21]]);
+        let height = u32::from_le_bytes([data[22], data[23], data[24], data[25]]);
+        assert_eq!((width, height), (4, 4));
         let _ = std::fs::remove_file(&path);
     }
 }
