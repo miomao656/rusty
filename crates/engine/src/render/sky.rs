@@ -156,7 +156,7 @@ pub fn sample_sky(settings: &SkySettings, dir: Vec3, time: f32) -> [f32; 3] {
 }
 
 /// Luminance of a linear RGB triple.
-fn luminance(c: [f32; 3]) -> f32 {
+pub fn luminance(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
