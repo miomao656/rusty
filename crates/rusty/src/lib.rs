@@ -41,3 +41,19 @@ pub mod time;
 
 pub use crate::engine::Engine;
 pub use math::{Mat4, Vec2, Vec3, Vec4};
+
+#[cfg(test)]
+pub(crate) mod testsupport {
+    /// Serialise GPU device creation across the crate's unit tests.
+    ///
+    /// Every `Engine::new` opens a wgpu instance, requests an adapter and
+    /// creates a device. The test harness runs tests on several threads, and
+    /// simultaneous device creations segfaulted under lavapipe — the software
+    /// Vulkan implementation the CI runner falls back to when it has no GPU.
+    /// Taking this guard changes when the device is built, never what a test
+    /// asserts.
+    pub(crate) fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}

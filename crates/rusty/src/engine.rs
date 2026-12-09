@@ -355,6 +355,7 @@ mod tests {
 
     #[test]
     fn engine_builds_offscreen() {
+        let _gpu = crate::testsupport::gpu_lock();
         let engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 2);
         assert_eq!(engine.width, 320);
         assert_eq!(engine.height, 240);
@@ -368,6 +369,7 @@ mod tests {
 
     #[test]
     fn resize_updates_the_camera_aspect() {
+        let _gpu = crate::testsupport::gpu_lock();
         let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
         engine.resize(640, 480);
         assert_eq!(engine.width, 640);
@@ -376,6 +378,7 @@ mod tests {
 
     #[test]
     fn simulate_runs_systems() {
+        let _gpu = crate::testsupport::gpu_lock();
         let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = ran.clone();
@@ -392,6 +395,7 @@ mod tests {
 
     #[test]
     fn spawn_creates_a_node() {
+        let _gpu = crate::testsupport::gpu_lock();
         let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
         let e = engine.spawn("cube");
         assert!(engine.scene.contains(e));
@@ -400,6 +404,7 @@ mod tests {
 
     #[test]
     fn scene_round_trips_through_ron() {
+        let _gpu = crate::testsupport::gpu_lock();
         let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
         let e = engine.spawn("cube");
         engine.scene.set_position(e, Vec3::new(1.0, 2.0, 3.0));
@@ -464,6 +469,7 @@ mod offscreen_tests {
 
     #[test]
     fn offscreen_render_writes_a_nonempty_bmp() {
+        let _gpu = crate::testsupport::gpu_lock();
         let mut engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
         engine.renderer.ensure_offscreen();
         engine.render();
@@ -505,6 +511,7 @@ mod window_tests {
 
     #[test]
     fn engine_owns_the_window_so_the_surface_stays_valid() {
+        let _gpu = crate::testsupport::gpu_lock();
         // Offscreen mode keeps no window.
         let engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
         assert!(engine.window.is_none());
@@ -513,6 +520,7 @@ mod window_tests {
 
     #[test]
     fn resize_is_a_noop_at_zero_and_clamps_up() {
+        let _gpu = crate::testsupport::gpu_lock();
         let mut engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
         engine.resize(0, 0);
         assert_eq!(engine.width, 1);
