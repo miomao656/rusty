@@ -45,6 +45,21 @@ jobs:
             libasound2-dev pkg-config mesa-vulkan-drivers xvfb \
             libxkbcommon-x11-dev libxkbcommon-dev libwayland-cursor0 libxcursor1 \
             libx11-xcb1 libxi6
+      - name: give the runner a sound device
+        # The runner has no sound card, so cpal's ALSA backend finds no output
+        # device and `Mixer::new` returns None. ALSA's null PCM plugin makes a
+        # default device exist without any hardware, which is what the engine's
+        # audio wiring asserts.
+        run: |
+          sudo tee /etc/asound.conf >/dev/null <<'ASOUND'
+          pcm.!default {
+              type null
+          }
+          ctl.!default {
+              type null
+          }
+          ASOUND
+          aplay -l || true
       - name: verify the windowing and GPU dependencies
         # xkbcommon-dl dlopens libxkbcommon-x11.so.0 then .so. Assert both the
         # library and a Vulkan ICD resolve before any test runs, so a missing
@@ -88,6 +103,21 @@ jobs:
             libasound2-dev pkg-config mesa-vulkan-drivers xvfb \
             libxkbcommon-x11-dev libxkbcommon-dev libwayland-cursor0 libxcursor1 \
             libx11-xcb1 libxi6
+      - name: give the runner a sound device
+        # The runner has no sound card, so cpal's ALSA backend finds no output
+        # device and `Mixer::new` returns None. ALSA's null PCM plugin makes a
+        # default device exist without any hardware, which is what the engine's
+        # audio wiring asserts.
+        run: |
+          sudo tee /etc/asound.conf >/dev/null <<'ASOUND'
+          pcm.!default {
+              type null
+          }
+          ctl.!default {
+              type null
+          }
+          ASOUND
+          aplay -l || true
       - name: verify the windowing and GPU dependencies
         # xkbcommon-dl dlopens libxkbcommon-x11.so.0 then .so. Assert both the
         # library and a Vulkan ICD resolve before any test runs, so a missing
@@ -135,6 +165,21 @@ jobs:
             libasound2-dev pkg-config mesa-vulkan-drivers xvfb \
             libxkbcommon-x11-dev libxkbcommon-dev libwayland-cursor0 libxcursor1 \
             libx11-xcb1 libxi6
+      - name: give the runner a sound device
+        # The runner has no sound card, so cpal's ALSA backend finds no output
+        # device and `Mixer::new` returns None. ALSA's null PCM plugin makes a
+        # default device exist without any hardware, which is what the engine's
+        # audio wiring asserts.
+        run: |
+          sudo tee /etc/asound.conf >/dev/null <<'ASOUND'
+          pcm.!default {
+              type null
+          }
+          ctl.!default {
+              type null
+          }
+          ASOUND
+          aplay -l || true
       - name: verify the windowing and GPU dependencies
         # xkbcommon-dl dlopens libxkbcommon-x11.so.0 then .so. Assert both the
         # library and a Vulkan ICD resolve before any test runs, so a missing
