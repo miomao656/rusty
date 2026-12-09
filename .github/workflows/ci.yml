@@ -35,7 +35,7 @@ jobs:
         #                   which is what makes the headless evidence real.
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev pkg-config mesa-vulkan-drivers
+          sudo apt-get install -y libasound2-dev pkg-config mesa-vulkan-drivers xvfb
           vulkaninfo --summary | head -20
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
@@ -76,7 +76,9 @@ jobs:
       - name: install cargo-llvm-cov
         run: cargo install cargo-llvm-cov --locked
       - name: tests
-        run: cargo test --workspace
+        # xvfb-run gives winit a window server, so the windowed engine path runs
+        # for real on the runner instead of being skipped.
+        run: xvfb-run -a cargo test --workspace
       - name: coverage gate — engine
         run: cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only
       - name: coverage gate — editor
