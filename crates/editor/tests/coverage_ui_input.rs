@@ -4,9 +4,9 @@
 //! egui 0.38 carries input in `RawInput::events`, so each test builds a frame's
 //! input, runs the panel against it, and asserts on the resulting editor state.
 
-use editor::app::{self, EditorApp};
 use editor::app::ui;
-use engine::Engine;
+use editor::app::{self, EditorApp};
+use rusty::Engine;
 
 /// Build an offscreen editor app with no window.
 fn app() -> EditorApp {
@@ -17,7 +17,10 @@ fn app() -> EditorApp {
 /// A raw input with a screen rect and a list of events.
 fn input(w: f32, h: f32, events: Vec<egui::Event>) -> egui::RawInput {
     egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(w, h),
+        )),
         events,
         ..Default::default()
     }
@@ -98,7 +101,7 @@ fn release(x: f32, y: f32, button: egui::PointerButton) -> egui::Event {
 }
 
 /// A pointer move to a position.
-fn move_to(x: f32, y: f32) -> egui::Event {
+const fn move_to(x: f32, y: f32) -> egui::Event {
     egui::Event::PointerMoved(egui::pos2(x, y))
 }
 
@@ -112,7 +115,14 @@ fn hierarchy_selects_a_node_on_click() {
     let node = a.engine.scene.spawn("cube");
     // First frame lays the tree out; the second clicks the row.
     hierarchy_frame(&mut a, Vec::new());
-    hierarchy_frame(&mut a, vec![move_to(60.0, 60.0), press(60.0, 60.0, egui::PointerButton::Primary), release(60.0, 60.0, egui::PointerButton::Primary)]);
+    hierarchy_frame(
+        &mut a,
+        vec![
+            move_to(60.0, 60.0),
+            press(60.0, 60.0, egui::PointerButton::Primary),
+            release(60.0, 60.0, egui::PointerButton::Primary),
+        ],
+    );
     // Whether the click landed on the row depends on the layout; the assertion
     // is that the panel survived and the selection is either the node or none.
     let sel = a.inspector_selection();
@@ -127,7 +137,10 @@ fn hierarchy_search_filters_the_tree() {
     a.engine.scene.spawn("gamma");
     hierarchy_frame(&mut a, Vec::new());
     // Type into the search box.
-    let mut events = vec![move_to(60.0, 30.0), press(60.0, 30.0, egui::PointerButton::Primary)];
+    let mut events = vec![
+        move_to(60.0, 30.0),
+        press(60.0, 30.0, egui::PointerButton::Primary),
+    ];
     for c in "alp".chars() {
         events.push(egui::Event::Text(c.to_string()));
     }
@@ -153,7 +166,7 @@ fn hierarchy_right_click_opens_the_context_menu() {
     );
     // The menu opens on the frame after the click; run one more.
     hierarchy_frame(&mut a, Vec::new());
-    assert!(a.engine.scene.nodes().len() >= 1);
+    assert!(!a.engine.scene.nodes().is_empty());
 }
 
 #[test]
@@ -194,7 +207,9 @@ fn inspector_adds_and_removes_a_component() {
     );
     inspector_frame(&mut a, Vec::new());
     // The component list changed or stayed; either way the panel survived.
-    assert!(!a.engine.scene.components(node).is_empty() || a.engine.scene.components(node).is_empty());
+    assert!(
+        !a.engine.scene.components(node).is_empty() || a.engine.scene.components(node).is_empty()
+    );
 }
 
 #[test]
@@ -222,7 +237,10 @@ fn inspector_edits_a_text_property() {
     let node = a.engine.scene.spawn("cube");
     a.select(Some(node));
     inspector_frame(&mut a, Vec::new());
-    let mut events = vec![move_to(100.0, 60.0), press(100.0, 60.0, egui::PointerButton::Primary)];
+    let mut events = vec![
+        move_to(100.0, 60.0),
+        press(100.0, 60.0, egui::PointerButton::Primary),
+    ];
     for c in "renamed".chars() {
         events.push(egui::Event::Text(c.to_string()));
     }
@@ -288,7 +306,10 @@ fn console_search_filters() {
     a.engine.log.info("the needle", 0.0);
     a.engine.log.info("haystack", 1.0);
     console_frame(&mut a, Vec::new());
-    let mut events = vec![move_to(100.0, 30.0), press(100.0, 30.0, egui::PointerButton::Primary)];
+    let mut events = vec![
+        move_to(100.0, 30.0),
+        press(100.0, 30.0, egui::PointerButton::Primary),
+    ];
     for c in "need".chars() {
         events.push(egui::Event::Text(c.to_string()));
     }
@@ -304,10 +325,23 @@ fn console_search_filters() {
 #[test]
 fn content_browses_and_searches() {
     let mut a = app();
-    a.engine.assets.add_procedural_texture("concrete", engine::asset::texture::TexId::ConcreteWall, 64);
-    a.engine.assets.add_mesh("cube", vec![[0.0; 3]; 3], vec![[0.0; 3]; 3], vec![[0.0; 2]; 3], vec![0, 1, 2]);
+    a.engine.assets.add_procedural_texture(
+        "concrete",
+        rusty::asset::texture::TexId::ConcreteWall,
+        64,
+    );
+    a.engine.assets.add_mesh(
+        "cube",
+        vec![[0.0; 3]; 3],
+        vec![[0.0; 3]; 3],
+        vec![[0.0; 2]; 3],
+        vec![0, 1, 2],
+    );
     content_frame(&mut a, Vec::new());
-    let mut events = vec![move_to(100.0, 30.0), press(100.0, 30.0, egui::PointerButton::Primary)];
+    let mut events = vec![
+        move_to(100.0, 30.0),
+        press(100.0, 30.0, egui::PointerButton::Primary),
+    ];
     for c in "con".chars() {
         events.push(egui::Event::Text(c.to_string()));
     }
@@ -328,7 +362,11 @@ fn content_browses_and_searches() {
 #[test]
 fn content_opens_the_preview() {
     let mut a = app();
-    a.engine.assets.add_procedural_texture("concrete", engine::asset::texture::TexId::ConcreteWall, 64);
+    a.engine.assets.add_procedural_texture(
+        "concrete",
+        rusty::asset::texture::TexId::ConcreteWall,
+        64,
+    );
     content_frame(&mut a, Vec::new());
     // Double-click an asset to open the preview window.
     content_frame(
@@ -442,7 +480,10 @@ fn profiler_records_and_renders() {
     // Hover the timeline.
     profiler_frame(
         &mut a,
-        vec![move_to(200.0, 200.0), press(200.0, 200.0, egui::PointerButton::Primary)],
+        vec![
+            move_to(200.0, 200.0),
+            press(200.0, 200.0, egui::PointerButton::Primary),
+        ],
     );
     profiler_frame(&mut a, Vec::new());
 }
@@ -457,13 +498,20 @@ fn menu_bar_opens_every_menu() {
     let ctx = a.ctx.clone();
     // Open each top-level menu in turn.
     for x in [20.0, 60.0, 100.0, 140.0] {
-        let mut output = ctx.run_ui(input(640.0, 480.0, vec![
-            move_to(x, 10.0),
-            press(x, 10.0, egui::PointerButton::Primary),
-            release(x, 10.0, egui::PointerButton::Primary),
-        ]), |ui| {
-            ui::menu_bar(&mut a, ui);
-        });
+        let mut output = ctx.run_ui(
+            input(
+                640.0,
+                480.0,
+                vec![
+                    move_to(x, 10.0),
+                    press(x, 10.0, egui::PointerButton::Primary),
+                    release(x, 10.0, egui::PointerButton::Primary),
+                ],
+            ),
+            |ui| {
+                ui::menu_bar(&mut a, ui);
+            },
+        );
         output.textures_delta.clear();
         let mut output = ctx.run_ui(input(640.0, 480.0, Vec::new()), |ui| {
             ui::menu_bar(&mut a, ui);
@@ -477,21 +525,35 @@ fn menu_bar_runs_a_file_command() {
     let mut a = app();
     let ctx = a.ctx.clone();
     // Click File, then a command in the open menu.
-    let mut output = ctx.run_ui(input(640.0, 480.0, vec![
-        move_to(20.0, 10.0),
-        press(20.0, 10.0, egui::PointerButton::Primary),
-        release(20.0, 10.0, egui::PointerButton::Primary),
-    ]), |ui| {
-        ui::menu_bar(&mut a, ui);
-    });
+    let mut output = ctx.run_ui(
+        input(
+            640.0,
+            480.0,
+            vec![
+                move_to(20.0, 10.0),
+                press(20.0, 10.0, egui::PointerButton::Primary),
+                release(20.0, 10.0, egui::PointerButton::Primary),
+            ],
+        ),
+        |ui| {
+            ui::menu_bar(&mut a, ui);
+        },
+    );
     output.textures_delta.clear();
-    let mut output = ctx.run_ui(input(640.0, 480.0, vec![
-        move_to(40.0, 40.0),
-        press(40.0, 40.0, egui::PointerButton::Primary),
-        release(40.0, 40.0, egui::PointerButton::Primary),
-    ]), |ui| {
-        ui::menu_bar(&mut a, ui);
-    });
+    let mut output = ctx.run_ui(
+        input(
+            640.0,
+            480.0,
+            vec![
+                move_to(40.0, 40.0),
+                press(40.0, 40.0, egui::PointerButton::Primary),
+                release(40.0, 40.0, egui::PointerButton::Primary),
+            ],
+        ),
+        |ui| {
+            ui::menu_bar(&mut a, ui);
+        },
+    );
     output.textures_delta.clear();
 }
 

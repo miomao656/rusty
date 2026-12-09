@@ -10,8 +10,8 @@
 use editor::app::EditorApp;
 use editor::console;
 use editor::content;
-use editor::gltf_export;
 use editor::gizmo;
+use editor::gltf_export;
 use editor::hierarchy;
 use editor::inspector;
 use editor::profiler_model;
@@ -21,13 +21,13 @@ use editor::undo;
 use editor::viewport;
 use editor::watcher;
 
-use engine::ecs::{Entity, World};
-use engine::math::Vec3;
-use engine::reflect::Registry;
-use engine::scene::SceneGraph;
+use rusty::ecs::{Entity, World};
+use rusty::math::Vec3;
+use rusty::reflect::Registry;
+use rusty::scene::SceneGraph;
 
-use engine::Engine;
-use editor::undo::{Command, CommandStack, NodeSnapshot, CAP};
+use editor::undo::{CAP, Command, CommandStack, NodeSnapshot};
+use rusty::Engine;
 
 /// A bare scene graph, world and undo stack for the pure scene-op tests.
 fn scene_world() -> (SceneGraph, World, CommandStack) {
@@ -36,13 +36,13 @@ fn scene_world() -> (SceneGraph, World, CommandStack) {
 
 /// A registry holding every built-in component, without building a GPU engine.
 ///
-/// [`engine::ecs::register_builtins`] fills the registry's descriptors and
+/// [`rusty::ecs::register_builtins`] fills the registry's descriptors and
 /// factories; the throwaway world only receives the ECS type info, which the
 /// scene-op and inspector tests do not need.
 fn builtin_registry() -> Registry {
     let mut registry = Registry::new();
     let mut world = World::new();
-    engine::ecs::register_builtins(&mut registry, &mut world);
+    rusty::ecs::register_builtins(&mut registry, &mut world);
     registry
 }
 
@@ -58,7 +58,11 @@ fn offscreen_app() -> EditorApp {
 
 /// Count the live nodes whose name is `name`.
 fn count_named(scene: &SceneGraph, name: &str) -> usize {
-    scene.nodes().iter().filter(|n| scene.name(**n) == name).count()
+    scene
+        .nodes()
+        .iter()
+        .filter(|n| scene.name(**n) == name)
+        .count()
 }
 
 #[test]
@@ -73,8 +77,8 @@ fn add_node_makes_a_root_and_a_child_and_round_trips_through_undo() {
     assert_eq!(undo::find_parent(&scene, child), Some(root));
     // The node is mirrored into the ECS world with a Transform and Name.
     let we = scene.world_entity(child).expect("world entity");
-    assert!(world.get::<engine::ecs::Transform>(we).is_some());
-    assert_eq!(world.get::<engine::ecs::Name>(we).unwrap().value, "Child");
+    assert!(world.get::<rusty::ecs::Transform>(we).is_some());
+    assert_eq!(world.get::<rusty::ecs::Name>(we).unwrap().value, "Child");
     assert_eq!(stack.len(), 2);
     assert_eq!(stack.undo_label(), Some("Add Child"));
 
@@ -122,17 +126,43 @@ fn duplicate_node_copies_transform_components_and_parent() {
     let registry = builtin_registry();
     let root = scene_ops::add_node(&mut scene, &mut world, &mut stack, "Root", None);
     let src = scene_ops::add_node(&mut scene, &mut world, &mut stack, "Src", Some(root));
-    scene_ops::set_position(&mut scene, &mut world, &mut stack, src, Vec3::new(1.0, 2.0, 3.0));
-    scene_ops::set_scale(&mut scene, &mut world, &mut stack, src, Vec3::new(2.0, 2.0, 2.0));
-    scene_ops::add_component(&mut scene, &mut world, &mut stack, &registry, src, "MeshHandle");
+    scene_ops::set_position(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        src,
+        Vec3::new(1.0, 2.0, 3.0),
+    );
+    scene_ops::set_scale(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        src,
+        Vec3::new(2.0, 2.0, 2.0),
+    );
+    scene_ops::add_component(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        &registry,
+        src,
+        "MeshHandle",
+    );
 
     let copy = scene_ops::duplicate_node(&mut scene, &mut world, &mut stack, src);
     assert_ne!(copy, src);
     assert_eq!(scene.name(copy), "Src", "the copy keeps the name");
     assert_eq!(scene.position(copy), Vec3::new(1.0, 2.0, 3.0));
     assert_eq!(scene.scale(copy), Vec3::new(2.0, 2.0, 2.0));
-    assert_eq!(undo::find_parent(&scene, copy), Some(root), "sibling under the same parent");
-    assert!(scene.component(copy, "MeshHandle").is_some(), "components copied");
+    assert_eq!(
+        undo::find_parent(&scene, copy),
+        Some(root),
+        "sibling under the same parent"
+    );
+    assert!(
+        scene.component(copy, "MeshHandle").is_some(),
+        "components copied"
+    );
     assert_eq!(stack.undo_label(), Some("Duplicate Src"));
 
     stack.undo(&mut scene, &mut world);
@@ -144,7 +174,11 @@ fn duplicate_node_copies_transform_components_and_parent() {
 
     // Duplicating a root node (no parent) skips the re-parent branch.
     let root_copy = scene_ops::duplicate_node(&mut scene, &mut world, &mut stack, root);
-    assert_eq!(undo::find_parent(&scene, root_copy), None, "a root copy stays a root");
+    assert_eq!(
+        undo::find_parent(&scene, root_copy),
+        None,
+        "a root copy stays a root"
+    );
 }
 
 #[test]
@@ -160,7 +194,11 @@ fn rename_node_is_a_noop_when_unchanged_and_updates_the_world_name() {
 
     scene_ops::rename_node(&mut scene, &mut world, &mut stack, node, "new");
     assert_eq!(scene.name(node), "new");
-    assert_eq!(world.get::<engine::ecs::Name>(we).unwrap().value, "new", "the ECS Name follows");
+    assert_eq!(
+        world.get::<rusty::ecs::Name>(we).unwrap().value,
+        "new",
+        "the ECS Name follows"
+    );
     assert_eq!(stack.undo_label(), Some("Rename old"));
 
     stack.undo(&mut scene, &mut world);
@@ -200,7 +238,11 @@ fn reparent_node_covers_every_parent_branch() {
     // A child (old parent Some) reparented to a root (new parent None).
     scene_ops::reparent_node(&mut scene, &mut world, &mut stack, child, None);
     stack.undo(&mut scene, &mut world);
-    assert_eq!(undo::find_parent(&scene, child), Some(root), "undo re-attaches to the old parent");
+    assert_eq!(
+        undo::find_parent(&scene, child),
+        Some(root),
+        "undo re-attaches to the old parent"
+    );
     stack.redo(&mut scene, &mut world);
 
     // Reparenting to the current parent is a no-op.
@@ -220,7 +262,13 @@ fn set_position_rotation_scale_visibility_each_round_trip() {
     let pos0 = scene.position(node);
     scene_ops::set_position(&mut scene, &mut world, &mut stack, node, pos0);
     assert_eq!(stack.len(), 0, "an unchanged position pushes nothing");
-    scene_ops::set_position(&mut scene, &mut world, &mut stack, node, Vec3::new(4.0, 5.0, 6.0));
+    scene_ops::set_position(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        node,
+        Vec3::new(4.0, 5.0, 6.0),
+    );
     assert_eq!(scene.position(node), Vec3::new(4.0, 5.0, 6.0));
     stack.undo(&mut scene, &mut world);
     assert_eq!(scene.position(node), Vec3::ZERO);
@@ -228,7 +276,12 @@ fn set_position_rotation_scale_visibility_each_round_trip() {
     assert_eq!(scene.position(node), Vec3::new(4.0, 5.0, 6.0));
 
     // Rotation.
-    let rot = [0.0, 0.7071, 0.0, 0.7071];
+    let rot = [
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
     let rot0 = scene.rotation(node);
     scene_ops::set_rotation(&mut scene, &mut world, &mut stack, node, rot0);
     assert_eq!(stack.len(), 1, "an unchanged rotation pushes nothing");
@@ -240,7 +293,13 @@ fn set_position_rotation_scale_visibility_each_round_trip() {
     assert_eq!(scene.rotation(node), rot);
 
     // Scale.
-    scene_ops::set_scale(&mut scene, &mut world, &mut stack, node, Vec3::new(3.0, 3.0, 3.0));
+    scene_ops::set_scale(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        node,
+        Vec3::new(3.0, 3.0, 3.0),
+    );
     assert_eq!(scene.scale(node), Vec3::new(3.0, 3.0, 3.0));
     stack.undo(&mut scene, &mut world);
     assert_eq!(scene.scale(node), Vec3::ONE);
@@ -266,18 +325,38 @@ fn add_component_uses_the_registry_and_rejects_unknown_names() {
     stack.clear();
 
     // An unregistered component name is rejected.
-    assert!(!scene_ops::add_component(&mut scene, &mut world, &mut stack, &registry, node, "NoSuchComponent"));
+    assert!(!scene_ops::add_component(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        &registry,
+        node,
+        "NoSuchComponent"
+    ));
     assert_eq!(stack.len(), 0);
 
     // A registered component attaches with its default RON.
-    assert!(scene_ops::add_component(&mut scene, &mut world, &mut stack, &registry, node, "MeshHandle"));
-    assert_eq!(scene.component(node, "MeshHandle").unwrap(), "(mesh: 0, material: 0)");
+    assert!(scene_ops::add_component(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        &registry,
+        node,
+        "MeshHandle"
+    ));
+    assert_eq!(
+        scene.component(node, "MeshHandle").unwrap(),
+        "(mesh: 0, material: 0)"
+    );
     assert_eq!(stack.undo_label(), Some("Add MeshHandle"));
     // The component command's undo rebuilds to the after snapshot, so the
     // component survives the undo on a fresh entity.
     stack.undo(&mut scene, &mut world);
     let rebuilt = scene.nodes()[0];
-    assert!(scene.component(rebuilt, "MeshHandle").is_some(), "undo rebuilt the node");
+    assert!(
+        scene.component(rebuilt, "MeshHandle").is_some(),
+        "undo rebuilt the node"
+    );
     stack.redo(&mut scene, &mut world);
     assert!(scene.component(scene.nodes()[0], "MeshHandle").is_some());
 }
@@ -290,20 +369,43 @@ fn add_component_ron_and_set_component_ron_cover_success_and_failure() {
 
     // A valid RON write lands.
     assert!(scene_ops::add_component_ron(
-        &mut scene, &mut world, &mut stack, node, "MeshHandle", "(mesh: 3, material: 1)"
+        &mut scene,
+        &mut world,
+        &mut stack,
+        node,
+        "MeshHandle",
+        "(mesh: 3, material: 1)"
     ));
-    assert_eq!(scene.component(node, "MeshHandle").unwrap(), "(mesh: 3, material: 1)");
+    assert_eq!(
+        scene.component(node, "MeshHandle").unwrap(),
+        "(mesh: 3, material: 1)"
+    );
     assert_eq!(stack.undo_label(), Some("Add MeshHandle"));
 
     // A write to a node that no longer exists fails.
     let ghost = Entity::NULL;
-    assert!(!scene_ops::add_component_ron(&mut scene, &mut world, &mut stack, ghost, "MeshHandle", "(mesh: 0, material: 0)"));
+    assert!(!scene_ops::add_component_ron(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        ghost,
+        "MeshHandle",
+        "(mesh: 0, material: 0)"
+    ));
 
     // set_component_ron replaces an existing component's value.
     assert!(scene_ops::set_component_ron(
-        &mut scene, &mut world, &mut stack, node, "MeshHandle", "(mesh: 9, material: 2)"
+        &mut scene,
+        &mut world,
+        &mut stack,
+        node,
+        "MeshHandle",
+        "(mesh: 9, material: 2)"
     ));
-    assert_eq!(scene.component(node, "MeshHandle").unwrap(), "(mesh: 9, material: 2)");
+    assert_eq!(
+        scene.component(node, "MeshHandle").unwrap(),
+        "(mesh: 9, material: 2)"
+    );
     assert_eq!(stack.undo_label(), Some("Change MeshHandle"));
     stack.undo(&mut scene, &mut world);
     assert_eq!(
@@ -313,7 +415,14 @@ fn add_component_ron_and_set_component_ron_cover_success_and_failure() {
     );
 
     // set_component_ron on a missing node fails.
-    assert!(!scene_ops::set_component_ron(&mut scene, &mut world, &mut stack, ghost, "MeshHandle", "(mesh: 0, material: 0)"));
+    assert!(!scene_ops::set_component_ron(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        ghost,
+        "MeshHandle",
+        "(mesh: 0, material: 0)"
+    ));
 }
 
 #[test]
@@ -321,10 +430,18 @@ fn remove_component_rebuilds_the_node_and_round_trips() {
     let (mut scene, mut world, mut stack) = scene_world();
     let registry = builtin_registry();
     let node = scene_ops::add_node(&mut scene, &mut world, &mut stack, "n", None);
-    scene_ops::add_component(&mut scene, &mut world, &mut stack, &registry, node, "MeshHandle");
+    scene_ops::add_component(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        &registry,
+        node,
+        "MeshHandle",
+    );
     scene_ops::add_component(&mut scene, &mut world, &mut stack, &registry, node, "Light");
 
-    let new_entity = scene_ops::remove_component(&mut scene, &mut world, &mut stack, node, "MeshHandle");
+    let new_entity =
+        scene_ops::remove_component(&mut scene, &mut world, &mut stack, node, "MeshHandle");
     // The rebuild hands out a fresh entity; MeshHandle is gone, Light remains.
     assert!(scene.component(new_entity, "MeshHandle").is_none());
     assert!(scene.component(new_entity, "Light").is_some());
@@ -332,7 +449,10 @@ fn remove_component_rebuilds_the_node_and_round_trips() {
 
     stack.undo(&mut scene, &mut world);
     let after_undo = scene.nodes()[0];
-    assert!(scene.component(after_undo, "MeshHandle").is_none(), "undo rebuilt without the component");
+    assert!(
+        scene.component(after_undo, "MeshHandle").is_none(),
+        "undo rebuilt without the component"
+    );
     stack.redo(&mut scene, &mut world);
     assert!(scene.component(scene.nodes()[0], "MeshHandle").is_none());
 }
@@ -344,16 +464,30 @@ fn rebuild_keeps_children_and_survives_a_deleted_parent_snapshot() {
     let root = scene_ops::add_node(&mut scene, &mut world, &mut stack, "Root", None);
     let node = scene_ops::add_node(&mut scene, &mut world, &mut stack, "Node", Some(root));
     let kid = scene_ops::add_node(&mut scene, &mut world, &mut stack, "Kid", Some(node));
-    scene_ops::add_component(&mut scene, &mut world, &mut stack, &registry, node, "MeshHandle");
+    scene_ops::add_component(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        &registry,
+        node,
+        "MeshHandle",
+    );
 
     // Removing the component rebuilds `node`; its child must follow the new entity.
-    let new_entity = scene_ops::remove_component(&mut scene, &mut world, &mut stack, node, "MeshHandle");
-    assert_eq!(undo::find_parent(&scene, kid), Some(new_entity), "the child re-attached to the rebuilt node");
+    let new_entity =
+        scene_ops::remove_component(&mut scene, &mut world, &mut stack, node, "MeshHandle");
+    assert_eq!(
+        undo::find_parent(&scene, kid),
+        Some(new_entity),
+        "the child re-attached to the rebuilt node"
+    );
 
     // Undoing an add-component whose parent was deleted exercises `restore_node`
     // with a snapshot parent that is no longer in the scene. A separate stack
     // deletes the root so the main stack's undo hits that path.
-    scene_ops::add_component(&mut scene, &mut world, &mut stack, &registry, new_entity, "Light");
+    scene_ops::add_component(
+        &mut scene, &mut world, &mut stack, &registry, new_entity, "Light",
+    );
     let mut side = CommandStack::new();
     scene_ops::delete_node(&mut scene, &mut world, &mut side, root);
     stack.undo(&mut scene, &mut world);
@@ -367,7 +501,10 @@ fn despawn_handles_a_node_without_a_world_entity() {
     let orphan = scene.spawn("orphan");
     assert_eq!(scene.world_entity(orphan), None);
     scene_ops::delete_node(&mut scene, &mut world, &mut stack, orphan);
-    assert!(!scene.contains(orphan), "delete tolerates a missing world entity");
+    assert!(
+        !scene.contains(orphan),
+        "delete tolerates a missing world entity"
+    );
     stack.undo(&mut scene, &mut world);
     assert_eq!(count_named(&scene, "orphan"), 1, "undo restored the orphan");
 }
@@ -377,14 +514,38 @@ fn world_center_and_scale_read_the_world_transform() {
     let (mut scene, mut world, mut stack) = scene_world();
     let parent = scene_ops::add_node(&mut scene, &mut world, &mut stack, "p", None);
     let child = scene_ops::add_node(&mut scene, &mut world, &mut stack, "c", Some(parent));
-    scene_ops::set_position(&mut scene, &mut world, &mut stack, parent, Vec3::new(1.0, 0.0, 0.0));
-    scene_ops::set_position(&mut scene, &mut world, &mut stack, child, Vec3::new(0.0, 2.0, 0.0));
-    scene_ops::set_scale(&mut scene, &mut world, &mut stack, child, Vec3::new(2.0, 2.0, 2.0));
+    scene_ops::set_position(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        parent,
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    scene_ops::set_position(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        child,
+        Vec3::new(0.0, 2.0, 0.0),
+    );
+    scene_ops::set_scale(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        child,
+        Vec3::new(2.0, 2.0, 2.0),
+    );
 
     let center = scene_ops::world_center(&scene, child);
-    assert!((center - Vec3::new(1.0, 2.0, 0.0)).length() < 1e-4, "center is {:?}", center);
+    assert!(
+        (center - Vec3::new(1.0, 2.0, 0.0)).length() < 1e-4,
+        "center is {center:?}"
+    );
     let scale = scene_ops::world_scale(&scene, child);
-    assert!((scale - Vec3::new(2.0, 2.0, 2.0)).length() < 1e-3, "scale is {:?}", scale);
+    assert!(
+        (scale - Vec3::new(2.0, 2.0, 2.0)).length() < 1e-3,
+        "scale is {scale:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -405,7 +566,13 @@ fn command_stack_tracks_labels_redo_and_clear() {
     assert_eq!(stack.redo(&mut scene, &mut world), None);
 
     let node = scene_ops::add_node(&mut scene, &mut world, &mut stack, "a", None);
-    scene_ops::set_position(&mut scene, &mut world, &mut stack, node, Vec3::new(1.0, 0.0, 0.0));
+    scene_ops::set_position(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        node,
+        Vec3::new(1.0, 0.0, 0.0),
+    );
     assert_eq!(stack.undo_label(), Some("Move"));
 
     let label = stack.undo(&mut scene, &mut world).unwrap();
@@ -419,7 +586,13 @@ fn command_stack_tracks_labels_redo_and_clear() {
     // Pushing a new command clears the redo history.
     stack.undo(&mut scene, &mut world);
     assert_eq!(stack.redo_len(), 1);
-    scene_ops::set_position(&mut scene, &mut world, &mut stack, node, Vec3::new(0.0, 1.0, 0.0));
+    scene_ops::set_position(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        node,
+        Vec3::new(0.0, 1.0, 0.0),
+    );
     assert_eq!(stack.redo_len(), 0, "a push clears the redo stack");
 
     stack.clear();
@@ -451,11 +624,36 @@ fn node_snapshot_captures_every_field() {
     let registry = builtin_registry();
     let root = scene_ops::add_node(&mut scene, &mut world, &mut stack, "Root", None);
     let node = scene_ops::add_node(&mut scene, &mut world, &mut stack, "Node", Some(root));
-    scene_ops::set_position(&mut scene, &mut world, &mut stack, node, Vec3::new(1.0, 2.0, 3.0));
-    scene_ops::set_rotation(&mut scene, &mut world, &mut stack, node, [0.0, 1.0, 0.0, 0.0]);
-    scene_ops::set_scale(&mut scene, &mut world, &mut stack, node, Vec3::new(2.0, 2.0, 2.0));
+    scene_ops::set_position(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        node,
+        Vec3::new(1.0, 2.0, 3.0),
+    );
+    scene_ops::set_rotation(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        node,
+        [0.0, 1.0, 0.0, 0.0],
+    );
+    scene_ops::set_scale(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        node,
+        Vec3::new(2.0, 2.0, 2.0),
+    );
     scene_ops::set_visible(&mut scene, &mut world, &mut stack, node, false);
-    scene_ops::add_component(&mut scene, &mut world, &mut stack, &registry, node, "MeshHandle");
+    scene_ops::add_component(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        &registry,
+        node,
+        "MeshHandle",
+    );
 
     let snap = NodeSnapshot::capture(&scene, node);
     assert_eq!(snap.entity, node);
@@ -493,16 +691,35 @@ fn gizmo_mode_labels_and_axis_units() {
     assert_eq!(gizmo::GizmoAxis::X.unit(), Vec3::X);
     assert_eq!(gizmo::GizmoAxis::Y.unit(), Vec3::Y);
     assert_eq!(gizmo::GizmoAxis::Z.unit(), Vec3::Z);
-    assert_eq!(gizmo::GizmoAxis::ALL, [gizmo::GizmoAxis::X, gizmo::GizmoAxis::Y, gizmo::GizmoAxis::Z]);
+    assert_eq!(
+        gizmo::GizmoAxis::ALL,
+        [
+            gizmo::GizmoAxis::X,
+            gizmo::GizmoAxis::Y,
+            gizmo::GizmoAxis::Z
+        ]
+    );
 }
 
 #[test]
 fn gizmo_translate_delta_and_apply_drag_project_onto_the_axis() {
     // The delta keeps only the component along the axis.
     let drag = Vec3::new(4.0, -7.0, 9.0);
-    assert!((gizmo::gizmo_translate_delta(gizmo::GizmoAxis::X, drag) - Vec3::new(4.0, 0.0, 0.0)).length() < 1e-4);
-    assert!((gizmo::gizmo_translate_delta(gizmo::GizmoAxis::Y, drag) - Vec3::new(0.0, -7.0, 0.0)).length() < 1e-4);
-    assert!((gizmo::gizmo_translate_delta(gizmo::GizmoAxis::Z, drag) - Vec3::new(0.0, 0.0, 9.0)).length() < 1e-4);
+    assert!(
+        (gizmo::gizmo_translate_delta(gizmo::GizmoAxis::X, drag) - Vec3::new(4.0, 0.0, 0.0))
+            .length()
+            < 1e-4
+    );
+    assert!(
+        (gizmo::gizmo_translate_delta(gizmo::GizmoAxis::Y, drag) - Vec3::new(0.0, -7.0, 0.0))
+            .length()
+            < 1e-4
+    );
+    assert!(
+        (gizmo::gizmo_translate_delta(gizmo::GizmoAxis::Z, drag) - Vec3::new(0.0, 0.0, 9.0))
+            .length()
+            < 1e-4
+    );
 
     // apply_translate_drag moves the node on the axis only, for Y and Z too.
     let mut scene = SceneGraph::new();
@@ -536,14 +753,17 @@ fn quaternion_helpers_multiply_and_normalise() {
     // quat_normalize scales to unit length and falls back to identity when degenerate.
     let norm = gizmo::quat_normalize([0.0, 0.0, 2.0, 0.0]);
     assert!((norm[2] - 1.0).abs() < 1e-4);
-    assert_eq!(gizmo::quat_normalize([0.0, 0.0, 0.0, 0.0]), [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(
+        gizmo::quat_normalize([0.0, 0.0, 0.0, 0.0]),
+        [0.0, 0.0, 0.0, 1.0]
+    );
 }
 
 #[test]
 fn gizmo_mesh_builders_produce_geometry_and_tolerate_zero_length() {
     let translate = gizmo::translate_gizmo_mesh(1.5, 0.06);
     assert!(!translate.is_empty());
-    assert!(translate.index_count() % 3 == 0);
+    assert!(translate.index_count().is_multiple_of(3));
 
     let rotate = gizmo::rotate_gizmo_mesh(1.5, 0.06, 8);
     assert!(!rotate.is_empty());
@@ -572,10 +792,14 @@ fn gizmo_mesh_builders_produce_geometry_and_tolerate_zero_length() {
 
 #[test]
 fn console_view_filters_by_level_search_and_window() {
-    use engine::jobs::{Log, LogLevel};
+    use rusty::jobs::{Log, LogLevel};
     let log = Log::new(2048);
     for i in 0..60 {
-        let level = if i % 3 == 0 { LogLevel::Warn } else { LogLevel::Info };
+        let level = if i % 3 == 0 {
+            LogLevel::Warn
+        } else {
+            LogLevel::Info
+        };
         log.push(level, format!("line {i}"), i as f32);
     }
 
@@ -587,14 +811,19 @@ fn console_view_filters_by_level_search_and_window() {
 
     // A minimum level keeps only that level and above.
     let warned = console::console_view(&log, Some(LogLevel::Warn), "", false);
-    assert!(!warned.entries.is_empty());
+    assert_ne!(warned.entries, [] as [rusty::jobs::LogEntry; 0]);
     assert!(warned.entries.iter().all(|e| e.level >= LogLevel::Warn));
     assert!(!warned.autoscroll);
 
     // A search substring filters case-insensitively.
     let searched = console::console_view(&log, None, "LINE 5", true);
-    assert!(!searched.entries.is_empty());
-    assert!(searched.entries.iter().all(|e| e.message.to_lowercase().contains("line 5")));
+    assert_ne!(searched.entries, [] as [rusty::jobs::LogEntry; 0]);
+    assert!(
+        searched
+            .entries
+            .iter()
+            .all(|e| e.message.to_lowercase().contains("line 5"))
+    );
 
     // A log shorter than the window returns everything.
     let small = Log::new(16);
@@ -605,7 +834,7 @@ fn console_view_filters_by_level_search_and_window() {
 
 #[test]
 fn level_color_maps_every_level() {
-    use engine::jobs::LogLevel;
+    use rusty::jobs::LogLevel;
     assert_eq!(console::level_color(LogLevel::Trace)[3], 1.0);
     assert_eq!(console::level_color(LogLevel::Info)[3], 1.0);
     assert_eq!(console::level_color(LogLevel::Warn)[3], 1.0);
@@ -626,7 +855,7 @@ fn hierarchy_rows_walk_the_tree_and_filter_by_descendant() {
     let root = scene.spawn("Root");
     let child = scene.spawn("Child");
     let grandchild = scene.spawn("Grandchild");
-    let other = scene.spawn("Other");
+    let _other = scene.spawn("Other");
     scene.parent(child, root);
     scene.parent(grandchild, child);
     scene.set_visible(child, false);
@@ -649,7 +878,10 @@ fn hierarchy_rows_walk_the_tree_and_filter_by_descendant() {
     assert_eq!(names, vec!["Root", "Child", "Grandchild"]);
 
     // A filter matching nothing returns no rows.
-    assert!(hierarchy::hierarchy_rows(&scene, "zzz", None).is_empty());
+    assert_eq!(
+        hierarchy::hierarchy_rows(&scene, "zzz", None),
+        [] as [editor::hierarchy::HierarchyRow; 0]
+    );
 
     // matches is case-insensitive and empty matches everything.
     assert!(hierarchy::matches("Root", ""));
@@ -664,7 +896,10 @@ fn hierarchy_label_falls_back_to_the_entity_index() {
     let named = scene.spawn("Named");
     assert_eq!(hierarchy::label(&scene, named), "Named");
     let unnamed = scene.spawn("");
-    assert_eq!(hierarchy::label(&scene, unnamed), format!("Node #{}", unnamed.index));
+    assert_eq!(
+        hierarchy::label(&scene, unnamed),
+        format!("Node #{}", unnamed.index)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -678,13 +913,25 @@ fn profiler_history_caps_frames_and_aggregates_cpu_and_gpu() {
     let mut history = ProfilerHistory::new(3);
     assert_eq!(history.cap, 3);
     assert_eq!(history.len(), 0);
-    assert_eq!(history.peak_frame_ms(), 0.0, "an empty history peaks at zero");
+    assert_eq!(
+        history.peak_frame_ms(),
+        0.0,
+        "an empty history peaks at zero"
+    );
 
     for frame in 0..5 {
         let mut record = FrameRecord::new(frame, 8.0 + frame as f32);
-        record.cpu.push(Scope { name: "scene".into(), ms: 2.0, gpu: false });
+        record.cpu.push(Scope {
+            name: "scene".into(),
+            ms: 2.0,
+            gpu: false,
+        });
         if frame % 2 == 0 {
-            record.gpu.push(Scope { name: "shadow".into(), ms: 4.0, gpu: true });
+            record.gpu.push(Scope {
+                name: "shadow".into(),
+                ms: 4.0,
+                gpu: true,
+            });
         }
         history.push(record);
     }
@@ -693,7 +940,10 @@ fn profiler_history_caps_frames_and_aggregates_cpu_and_gpu() {
     assert_eq!(history.frames[0].frame, 2);
 
     // samples chains CPU then GPU.
-    let samples: Vec<&str> = history.frames[0].samples().map(|s| s.name.as_str()).collect();
+    let samples: Vec<&str> = history.frames[0]
+        .samples()
+        .map(|s| s.name.as_str())
+        .collect();
     assert!(samples.contains(&"scene"));
 
     // stats reports CPU and GPU of the same name separately, sorted by average.
@@ -725,9 +975,17 @@ fn profiler_history_new_clamps_the_cap_and_sorts_survives_nan() {
     // A NaN sample makes average_ms NaN, exercising the sort's unordered arm.
     let mut history = ProfilerHistory::new(4);
     let mut a = FrameRecord::new(0, 1.0);
-    a.cpu.push(Scope { name: "nan".into(), ms: f32::NAN, gpu: false });
+    a.cpu.push(Scope {
+        name: "nan".into(),
+        ms: f32::NAN,
+        gpu: false,
+    });
     let mut b = FrameRecord::new(1, 1.0);
-    b.cpu.push(Scope { name: "fine".into(), ms: 5.0, gpu: false });
+    b.cpu.push(Scope {
+        name: "fine".into(),
+        ms: 5.0,
+        gpu: false,
+    });
     history.push(a);
     history.push(b);
     let stats = history.stats();
@@ -743,24 +1001,39 @@ fn profiler_history_new_clamps_the_cap_and_sorts_survives_nan() {
 
 #[test]
 fn content_rows_list_every_asset_kind_and_filter() {
-    use engine::asset::server::AssetServer;
-    use engine::audio::Clip;
+    use rusty::asset::server::AssetServer;
+    use rusty::audio::Clip;
 
     let mut assets = AssetServer::new();
-    assets.add_procedural_texture("rust", engine::asset::texture::TexId::Rust, 32);
+    assets.add_procedural_texture("rust", rusty::asset::texture::TexId::Rust, 32);
     assets.add_mesh("cube", vec![], vec![], vec![], vec![]);
-    assets.add_clip("blaster", Clip { name: "blaster".into(), samples: vec![], seconds: 0.0 });
+    assets.add_clip(
+        "blaster",
+        Clip {
+            name: "blaster",
+            samples: vec![],
+            seconds: 0.0,
+        },
+    );
 
     let rows = content::content_rows(&assets, "");
     let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
     assert!(names.contains(&"rust"));
     assert!(names.contains(&"blaster"));
     assert!(rows.iter().any(|r| r.kind == content::AssetKind::Mesh));
-    assert_eq!(rows.iter().filter(|r| r.kind == content::AssetKind::Texture).count(), 1);
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.kind == content::AssetKind::Texture)
+            .count(),
+        1
+    );
 
     // The search box filters case-insensitively.
     assert_eq!(content::content_rows(&assets, "RUST").len(), 1);
-    assert!(content::content_rows(&assets, "zzz").is_empty());
+    assert_eq!(
+        content::content_rows(&assets, "zzz"),
+        [] as [editor::content::AssetRow; 0]
+    );
 
     // matches is case-insensitive and empty matches everything.
     assert!(content::matches("Anything", ""));
@@ -773,15 +1046,21 @@ fn content_rows_list_every_asset_kind_and_filter() {
     assert_eq!(content::AssetKind::Clip.label(), "clip");
 
     // A mesh row is keyed by its handle index; a clip by its own name.
-    let mesh_row = rows.iter().find(|r| r.kind == content::AssetKind::Mesh).unwrap();
+    let mesh_row = rows
+        .iter()
+        .find(|r| r.kind == content::AssetKind::Mesh)
+        .unwrap();
     assert!(mesh_row.name.starts_with("mesh_"));
-    let clip_row = rows.iter().find(|r| r.kind == content::AssetKind::Clip).unwrap();
+    let clip_row = rows
+        .iter()
+        .find(|r| r.kind == content::AssetKind::Clip)
+        .unwrap();
     assert_eq!(clip_row.name, "blaster");
 }
 
 #[test]
 fn content_import_png_and_gltf_succeed_and_report_errors() {
-    use engine::asset::server::AssetServer;
+    use rusty::asset::server::AssetServer;
 
     let dir = std::env::temp_dir().join("editor_content_import");
     let _ = std::fs::remove_dir_all(&dir);
@@ -793,7 +1072,7 @@ fn content_import_png_and_gltf_succeed_and_report_errors() {
     image::save_buffer(&png_path, &pixels, 2, 2, image::ExtendedColorType::Rgba8).unwrap();
     let mut assets = AssetServer::new();
     let handle = content::import_png(&mut assets, png_path.to_str().unwrap()).expect("png imports");
-    assert!(!assets.name_of(handle).is_empty());
+    assert_ne!(assets.name_of(handle), "");
 
     // A missing PNG reports an error.
     assert!(content::import_png(&mut assets, dir.join("missing.png").to_str().unwrap()).is_err());
@@ -804,12 +1083,25 @@ fn content_import_png_and_gltf_succeed_and_report_errors() {
     let node = scene.spawn("exported");
     let gltf_path = dir.join("node.gltf");
     std::fs::write(&gltf_path, gltf_export::export_gltf(&scene, node)).unwrap();
-    let imported = content::import_gltf(&mut assets, &mut scene, &mut world, gltf_path.to_str().unwrap())
-        .expect("gltf imports");
+    let imported = content::import_gltf(
+        &mut assets,
+        &mut scene,
+        &mut world,
+        gltf_path.to_str().unwrap(),
+    )
+    .expect("gltf imports");
     assert!(scene.contains(imported));
 
     // A missing glTF reports an error.
-    assert!(content::import_gltf(&mut assets, &mut scene, &mut world, dir.join("missing.gltf").to_str().unwrap()).is_err());
+    assert!(
+        content::import_gltf(
+            &mut assets,
+            &mut scene,
+            &mut world,
+            dir.join("missing.gltf").to_str().unwrap()
+        )
+        .is_err()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -825,13 +1117,20 @@ fn write_bmp_reports_short_buffers_and_unwritable_paths() {
     std::fs::create_dir_all(&dir).unwrap();
 
     // A buffer shorter than width * height * 4 is rejected.
-    let err = screenshot::write_bmp(dir.join("small.bmp").to_str().unwrap(), 4, 4, &[0u8; 8]).unwrap_err();
+    let err = screenshot::write_bmp(dir.join("small.bmp").to_str().unwrap(), 4, 4, &[0u8; 8])
+        .unwrap_err();
     assert!(err.contains("expected at least"), "{err}");
 
     // A path whose parent is a regular file cannot be created.
     let blocker = dir.join("blocker");
     std::fs::write(&blocker, b"x").unwrap();
-    let err = screenshot::write_bmp(blocker.join("nested.bmp").to_str().unwrap(), 1, 1, &[0u8; 4]).unwrap_err();
+    let err = screenshot::write_bmp(
+        blocker.join("nested.bmp").to_str().unwrap(),
+        1,
+        1,
+        &[0u8; 4],
+    )
+    .unwrap_err();
     assert!(err.contains("could not create screenshot"), "{err}");
 
     // A bare relative filename has an empty parent, skipping create_dir_all.
@@ -944,7 +1243,9 @@ fn content_watcher_tracks_create_modify_remove_and_unwatches() {
 
     // Watching a path that cannot be watched reports an error.
     let mut bad = watcher::ContentWatcher::new();
-    let missing = std::env::temp_dir().join("editor_watcher_missing_root_xyz").join("deep");
+    let missing = std::env::temp_dir()
+        .join("editor_watcher_missing_root_xyz")
+        .join("deep");
     let _ = std::fs::remove_dir_all(missing.parent().unwrap());
     assert!(bad.watch(missing.to_str().unwrap()).is_err());
 
@@ -963,7 +1264,10 @@ fn export_gltf_covers_mesh_handles_and_the_empty_name_fallback() {
     let plain = scene.spawn("plain");
     let json = gltf_export::export_gltf(&scene, plain);
     assert!(json.contains("\"name\": \"plain\""));
-    assert!(json.contains("\"byteLength\": 720"), "the unit cube buffer is 720 bytes");
+    assert!(
+        json.contains("\"byteLength\": 720"),
+        "the unit cube buffer is 720 bytes"
+    );
 
     // A node with a MeshHandle drives parse_mesh_handle and the scene mesh lookup.
     let meshed = scene.spawn("meshed");
@@ -1045,7 +1349,9 @@ fn orbit_camera_orbits_pans_zooms_and_flies() {
 fn project_returns_none_behind_the_eye_and_picks_gizmo_axes() {
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
     let cam = viewport::OrbitCamera::default();
-    let view_proj = cam.to_engine_camera(rect.width() / rect.height()).view_proj();
+    let view_proj = cam
+        .to_engine_camera(rect.width() / rect.height())
+        .view_proj();
 
     // A point at the origin projects to the centre of the screen.
     let centre = viewport::project(Vec3::ZERO, &view_proj, rect).expect("centre projects");
@@ -1056,7 +1362,8 @@ fn project_returns_none_behind_the_eye_and_picks_gizmo_axes() {
     assert!(viewport::project(behind, &view_proj, rect).is_none());
 
     // Picking near an arm's tip selects that axis.
-    let x_tip = viewport::project(Vec3::X * viewport::GIZMO_LENGTH, &view_proj, rect).expect("tip projects");
+    let x_tip = viewport::project(Vec3::X * viewport::GIZMO_LENGTH, &view_proj, rect)
+        .expect("tip projects");
     let axis = viewport::pick_gizmo_axis(x_tip, centre, &view_proj, rect, 24.0);
     assert_eq!(axis, Some(gizmo::GizmoAxis::X));
 
@@ -1071,11 +1378,13 @@ fn project_returns_none_behind_the_eye_and_picks_gizmo_axes() {
 
     // A camera positioned so every gizmo tip is behind the eye makes project
     // return None for each tip, exercising pick_gizmo_axis's continue arm.
-    let mut behind = viewport::OrbitCamera::default();
-    behind.target = Vec3::new(6.0, 0.0, 0.0);
-    behind.yaw = 0.0;
-    behind.pitch = 0.0;
-    behind.distance = 1.0;
+    let behind = viewport::OrbitCamera {
+        target: Vec3::new(6.0, 0.0, 0.0),
+        yaw: 0.0,
+        pitch: 0.0,
+        distance: 1.0,
+        ..viewport::OrbitCamera::default()
+    };
     let behind_vp = behind.to_engine_camera(1.0).view_proj();
     assert!(viewport::pick_gizmo_axis(centre, centre, &behind_vp, rect, 1000.0).is_none());
 }
@@ -1086,12 +1395,29 @@ fn screen_drag_to_world_scales_with_distance_and_fov() {
     let cam = viewport::OrbitCamera::default();
     let right = cam.right();
     let up = right.cross(cam.dir()).normalized();
-    let world = viewport::screen_drag_to_world(egui::vec2(10.0, 0.0), rect, cam.distance, right, up, cam.fov_y);
+    let world = viewport::screen_drag_to_world(
+        egui::vec2(10.0, 0.0),
+        rect,
+        cam.distance,
+        right,
+        up,
+        cam.fov_y,
+    );
     assert!(world.length() > 0.0);
-    assert!(world.dot(right) > 0.0, "dragging right moves along the camera right vector");
+    assert!(
+        world.dot(right) > 0.0,
+        "dragging right moves along the camera right vector"
+    );
     // A zero-height rect is clamped, not divided by zero.
     let flat = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 0.0));
-    let world = viewport::screen_drag_to_world(egui::vec2(0.0, 10.0), flat, cam.distance, right, up, cam.fov_y);
+    let world = viewport::screen_drag_to_world(
+        egui::vec2(0.0, 10.0),
+        flat,
+        cam.distance,
+        right,
+        up,
+        cam.fov_y,
+    );
     assert!(world.length().is_finite());
 }
 
@@ -1099,7 +1425,13 @@ fn screen_drag_to_world_scales_with_distance_and_fov() {
 fn commit_gizmo_drag_writes_back_for_every_mode() {
     let (mut scene, mut world, mut stack) = scene_world();
     let node = scene_ops::add_node(&mut scene, &mut world, &mut stack, "n", None);
-    scene_ops::set_position(&mut scene, &mut world, &mut stack, node, Vec3::new(1.0, 1.0, 1.0));
+    scene_ops::set_position(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        node,
+        Vec3::new(1.0, 1.0, 1.0),
+    );
     scene_ops::set_scale(&mut scene, &mut world, &mut stack, node, Vec3::ONE);
 
     let drag = |mode| gizmo::GizmoDrag {
@@ -1112,15 +1444,39 @@ fn commit_gizmo_drag_writes_back_for_every_mode() {
     };
 
     // Translate moves the node along the axis.
-    viewport::commit_gizmo_drag(&mut scene, &mut world, &mut stack, &drag(gizmo::GizmoMode::Translate), Vec3::new(2.0, 0.0, 0.0), 0.0, 1.0);
+    viewport::commit_gizmo_drag(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        &drag(gizmo::GizmoMode::Translate),
+        Vec3::new(2.0, 0.0, 0.0),
+        0.0,
+        1.0,
+    );
     assert!((scene.position(node).x - 3.0).abs() < 1e-4);
 
     // Rotate changes the node's rotation.
-    viewport::commit_gizmo_drag(&mut scene, &mut world, &mut stack, &drag(gizmo::GizmoMode::Rotate), Vec3::ZERO, 1.0, 1.0);
+    viewport::commit_gizmo_drag(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        &drag(gizmo::GizmoMode::Rotate),
+        Vec3::ZERO,
+        1.0,
+        1.0,
+    );
     assert_ne!(scene.rotation(node), [0.0, 0.0, 0.0, 1.0]);
 
     // Scale changes the node's scale along the axis.
-    viewport::commit_gizmo_drag(&mut scene, &mut world, &mut stack, &drag(gizmo::GizmoMode::Scale), Vec3::ZERO, 0.0, 2.0);
+    viewport::commit_gizmo_drag(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        &drag(gizmo::GizmoMode::Scale),
+        Vec3::ZERO,
+        0.0,
+        2.0,
+    );
     assert!((scene.scale(node).x - 2.0).abs() < 1e-4);
 }
 
@@ -1132,7 +1488,7 @@ fn build_scene_view_covers_grid_visibility_lights_and_selection() {
     // An empty scene with the grid on draws just the grid.
     let view = vp.build_scene_view(&mut engine, None);
     assert_eq!(view.draws.len(), 1, "only the grid");
-    assert!(view.lights.is_empty());
+    assert_eq!(view.lights, [] as [rusty::render::PointLightGpu; 0]);
 
     // Turning the grid off removes that draw.
     vp.show_grid = false;
@@ -1148,46 +1504,134 @@ fn build_scene_view_covers_grid_visibility_lights_and_selection() {
     assert_eq!(view.draws.len(), 1, "only the visible node");
 
     // A Light component contributes a point light.
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: (1, 0.5, 0.25), intensity: 3, radius: 8)");
+    engine.scene.set_component(
+        visible,
+        "Light",
+        "(kind: Point, color: (1, 0.5, 0.25), intensity: 3, radius: 8)",
+    );
     let view = vp.build_scene_view(&mut engine, None);
     assert_eq!(view.lights.len(), 1);
     assert!((view.lights[0].radius - 8.0).abs() < 1e-4);
 
     // Malformed Light RONs are skipped without panicking, covering the parser's
     // failure arms.
-    engine.scene.set_component(visible, "Light", "(kind: Point, intensity: 3, radius: 8)");
-    assert!(vp.build_scene_view(&mut engine, None).lights.is_empty());
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: (1, 0.5, 0.25), radius: 8)");
-    assert!(vp.build_scene_view(&mut engine, None).lights.is_empty());
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: (1, 0.5, 0.25), intensity: abc, radius: 8)");
-    assert!(vp.build_scene_view(&mut engine, None).lights.is_empty());
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: (1, 0.5), intensity: 3, radius: 8)");
-    assert!(vp.build_scene_view(&mut engine, None).lights.is_empty());
+    engine
+        .scene
+        .set_component(visible, "Light", "(kind: Point, intensity: 3, radius: 8)");
+    assert_eq!(
+        vp.build_scene_view(&mut engine, None).lights,
+        [] as [rusty::render::PointLightGpu; 0]
+    );
+    engine.scene.set_component(
+        visible,
+        "Light",
+        "(kind: Point, color: (1, 0.5, 0.25), radius: 8)",
+    );
+    assert_eq!(
+        vp.build_scene_view(&mut engine, None).lights,
+        [] as [rusty::render::PointLightGpu; 0]
+    );
+    engine.scene.set_component(
+        visible,
+        "Light",
+        "(kind: Point, color: (1, 0.5, 0.25), intensity: abc, radius: 8)",
+    );
+    assert_eq!(
+        vp.build_scene_view(&mut engine, None).lights,
+        [] as [rusty::render::PointLightGpu; 0]
+    );
+    engine.scene.set_component(
+        visible,
+        "Light",
+        "(kind: Point, color: (1, 0.5), intensity: 3, radius: 8)",
+    );
+    assert_eq!(
+        vp.build_scene_view(&mut engine, None).lights,
+        [] as [rusty::render::PointLightGpu; 0]
+    );
     // radius missing drives parse_f32_field's find-None arm.
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: (1, 0.5, 0.25), intensity: 3)");
-    assert!(vp.build_scene_view(&mut engine, None).lights.is_empty());
+    engine.scene.set_component(
+        visible,
+        "Light",
+        "(kind: Point, color: (1, 0.5, 0.25), intensity: 3)",
+    );
+    assert_eq!(
+        vp.build_scene_view(&mut engine, None).lights,
+        [] as [rusty::render::PointLightGpu; 0]
+    );
     // radius present but with no colon drives the colon-None arm.
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: (1, 0.5, 0.25), intensity: 3, radius)");
-    assert!(vp.build_scene_view(&mut engine, None).lights.is_empty());
+    engine.scene.set_component(
+        visible,
+        "Light",
+        "(kind: Point, color: (1, 0.5, 0.25), intensity: 3, radius)",
+    );
+    assert_eq!(
+        vp.build_scene_view(&mut engine, None).lights,
+        [] as [rusty::render::PointLightGpu; 0]
+    );
     // color without a paren drives parse_vec3_field's open-None arm.
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: 5, intensity: 3, radius: 8)");
-    assert!(vp.build_scene_view(&mut engine, None).lights.is_empty());
+    engine.scene.set_component(
+        visible,
+        "Light",
+        "(kind: Point, color: 5, intensity: 3, radius: 8)",
+    );
+    assert_eq!(
+        vp.build_scene_view(&mut engine, None).lights,
+        [] as [rusty::render::PointLightGpu; 0]
+    );
     // color with an open paren but no close drives the close-None arm.
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: (1, 0.5, 0.25");
-    assert!(vp.build_scene_view(&mut engine, None).lights.is_empty());
+    engine
+        .scene
+        .set_component(visible, "Light", "(kind: Point, color: (1, 0.5, 0.25");
+    assert_eq!(
+        vp.build_scene_view(&mut engine, None).lights,
+        [] as [rusty::render::PointLightGpu; 0]
+    );
     // color with a non-numeric x drives the x parse-fail arm.
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: (x, 0.5, 0.25), intensity: 3, radius: 8)");
-    assert!(vp.build_scene_view(&mut engine, None).lights.is_empty());
+    engine.scene.set_component(
+        visible,
+        "Light",
+        "(kind: Point, color: (x, 0.5, 0.25), intensity: 3, radius: 8)",
+    );
+    assert_eq!(
+        vp.build_scene_view(&mut engine, None).lights,
+        [] as [rusty::render::PointLightGpu; 0]
+    );
     // color with only one component drives the y None arm.
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: (1), intensity: 3, radius: 8)");
-    assert!(vp.build_scene_view(&mut engine, None).lights.is_empty());
+    engine.scene.set_component(
+        visible,
+        "Light",
+        "(kind: Point, color: (1), intensity: 3, radius: 8)",
+    );
+    assert_eq!(
+        vp.build_scene_view(&mut engine, None).lights,
+        [] as [rusty::render::PointLightGpu; 0]
+    );
     // color with a non-numeric y drives the y parse-fail arm.
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: (1, y), intensity: 3, radius: 8)");
-    assert!(vp.build_scene_view(&mut engine, None).lights.is_empty());
+    engine.scene.set_component(
+        visible,
+        "Light",
+        "(kind: Point, color: (1, y), intensity: 3, radius: 8)",
+    );
+    assert_eq!(
+        vp.build_scene_view(&mut engine, None).lights,
+        [] as [rusty::render::PointLightGpu; 0]
+    );
     // color with a non-numeric z drives the z parse-fail arm.
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: (1, 0.5, z), intensity: 3, radius: 8)");
-    assert!(vp.build_scene_view(&mut engine, None).lights.is_empty());
-    engine.scene.set_component(visible, "Light", "(kind: Point, color: (1, 0.5, 0.25), intensity: 3, radius: 8)");
+    engine.scene.set_component(
+        visible,
+        "Light",
+        "(kind: Point, color: (1, 0.5, z), intensity: 3, radius: 8)",
+    );
+    assert_eq!(
+        vp.build_scene_view(&mut engine, None).lights,
+        [] as [rusty::render::PointLightGpu; 0]
+    );
+    engine.scene.set_component(
+        visible,
+        "Light",
+        "(kind: Point, color: (1, 0.5, 0.25), intensity: 3, radius: 8)",
+    );
 
     // Selection with the wireframe and gizmos on draws the highlight and gizmo.
     vp.show_grid = true;
@@ -1223,29 +1667,48 @@ fn build_scene_view_covers_grid_visibility_lights_and_selection() {
 
 #[test]
 fn row_kind_maps_every_descriptor_kind() {
-    use engine::reflect::{PropertyDesc, TypeKind};
+    use rusty::reflect::{PropertyDesc, TypeKind};
     // Bool -> checkbox, enum -> combo, string -> text edit.
-    assert_eq!(inspector::row_kind(&PropertyDesc::new("b", TypeKind::Bool)), inspector::RowKind::Checkbox);
+    assert_eq!(
+        inspector::row_kind(&PropertyDesc::new("b", TypeKind::Bool)),
+        inspector::RowKind::Checkbox
+    );
     assert_eq!(
         inspector::row_kind(&PropertyDesc::new("e", TypeKind::Enum).variants(&["A", "B"])),
         inspector::RowKind::Combo
     );
-    assert_eq!(inspector::row_kind(&PropertyDesc::new("s", TypeKind::String)), inspector::RowKind::TextEdit);
+    assert_eq!(
+        inspector::row_kind(&PropertyDesc::new("s", TypeKind::String)),
+        inspector::RowKind::TextEdit
+    );
     // A bounded stepped numeric is a slider.
     assert_eq!(
-        inspector::row_kind(&PropertyDesc::new("h", TypeKind::F32).range(0.0, 100.0).step(0.5)),
+        inspector::row_kind(
+            &PropertyDesc::new("h", TypeKind::F32)
+                .range(0.0, 100.0)
+                .step(0.5)
+        ),
         inspector::RowKind::Slider
     );
     // An unbounded numeric is a drag.
-    assert_eq!(inspector::row_kind(&PropertyDesc::new("v", TypeKind::F32)), inspector::RowKind::Drag);
+    assert_eq!(
+        inspector::row_kind(&PropertyDesc::new("v", TypeKind::F32)),
+        inspector::RowKind::Drag
+    );
     // A non-numeric, non-bool/enum/string kind is a drag.
-    assert_eq!(inspector::row_kind(&PropertyDesc::new("c", TypeKind::Color)), inspector::RowKind::Drag);
-    assert_eq!(inspector::row_kind(&PropertyDesc::new("o", TypeKind::Other)), inspector::RowKind::Drag);
+    assert_eq!(
+        inspector::row_kind(&PropertyDesc::new("c", TypeKind::Color)),
+        inspector::RowKind::Drag
+    );
+    assert_eq!(
+        inspector::row_kind(&PropertyDesc::new("o", TypeKind::Other)),
+        inspector::RowKind::Drag
+    );
 }
 
 #[test]
 fn build_rows_skips_hidden_properties() {
-    use engine::reflect::{ComponentDesc, PropertyDesc, TypeKind};
+    use rusty::reflect::{ComponentDesc, PropertyDesc, TypeKind};
     let desc = ComponentDesc {
         name: "Test",
         type_id: std::any::TypeId::of::<u8>(),
@@ -1282,16 +1745,34 @@ fn inspector_live_values_and_property_accessors() {
     scene.set_component(node, "MeshHandle", "(mesh: 4, material: 1)");
     let live = inspector::live_value(&scene, &registry, node, "MeshHandle").expect("live value");
     assert_eq!(live.get_float(0), 4.0);
-    assert_eq!(inspector::get_float_prop(&scene, &registry, node, "MeshHandle", 0), 4.0);
-    assert_eq!(inspector::get_string_prop(&scene, &registry, node, "MeshHandle", 0), "4");
+    assert_eq!(
+        inspector::get_float_prop(&scene, &registry, node, "MeshHandle", 0),
+        4.0
+    );
+    assert_eq!(
+        inspector::get_string_prop(&scene, &registry, node, "MeshHandle", 0),
+        "4"
+    );
 
     // Missing components read back as defaults.
-    assert_eq!(inspector::get_float_prop(&scene, &registry, node, "Light", 0), 0.0);
-    assert_eq!(inspector::get_string_prop(&scene, &registry, node, "Light", 0), "");
-    assert!(!inspector::get_bool_prop(&scene, &registry, node, "Light", 0));
+    assert_eq!(
+        inspector::get_float_prop(&scene, &registry, node, "Light", 0),
+        0.0
+    );
+    assert_eq!(
+        inspector::get_string_prop(&scene, &registry, node, "Light", 0),
+        ""
+    );
+    assert!(!inspector::get_bool_prop(
+        &scene, &registry, node, "Light", 0
+    ));
 
     // component_names lists the attached components in order.
-    scene.set_component(node, "Light", "(kind: Point, color: (1, 1, 1), intensity: 1, radius: 1)");
+    scene.set_component(
+        node,
+        "Light",
+        "(kind: Point, color: (1, 1, 1), intensity: 1, radius: 1)",
+    );
     let names = inspector::component_names(&scene, node);
     assert_eq!(names, vec!["MeshHandle".to_string(), "Light".to_string()]);
 }
@@ -1304,30 +1785,67 @@ fn inspector_property_writers_cover_success_and_failure() {
     let registry = builtin_registry();
     let node = scene.spawn("n");
     scene.set_component(node, "MeshHandle", "(mesh: 1, material: 0)");
-    scene.set_component(node, "Camera", "(fov_y: 1.0, near: 0.1, far: 100.0, active: false)");
+    scene.set_component(
+        node,
+        "Camera",
+        "(fov_y: 1.0, near: 0.1, far: 100.0, active: false)",
+    );
     scene.set_component(node, "Name", "(value: \"old\")");
 
     // set_float_prop on a missing component fails.
-    assert!(!inspector::set_float_prop(&mut scene, &mut world, &mut stack, &registry, node, "Light", 0, 5.0));
+    assert!(!inspector::set_float_prop(
+        &mut scene, &mut world, &mut stack, &registry, node, "Light", 0, 5.0
+    ));
     // set_float_prop on a present component lands.
-    assert!(inspector::set_float_prop(&mut scene, &mut world, &mut stack, &registry, node, "MeshHandle", 0, 7.0));
-    assert_eq!(inspector::get_float_prop(&scene, &registry, node, "MeshHandle", 0), 7.0);
+    assert!(inspector::set_float_prop(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        &registry,
+        node,
+        "MeshHandle",
+        0,
+        7.0
+    ));
+    assert_eq!(
+        inspector::get_float_prop(&scene, &registry, node, "MeshHandle", 0),
+        7.0
+    );
 
     // set_bool_prop on the Camera's active flag, and on a missing component.
-    assert!(inspector::set_bool_prop(&mut scene, &mut world, &mut stack, &registry, node, "Camera", 3, true));
-    assert!(inspector::get_bool_prop(&scene, &registry, node, "Camera", 3));
-    assert!(!inspector::set_bool_prop(&mut scene, &mut world, &mut stack, &registry, node, "Light", 0, true));
+    assert!(inspector::set_bool_prop(
+        &mut scene, &mut world, &mut stack, &registry, node, "Camera", 3, true
+    ));
+    assert!(inspector::get_bool_prop(
+        &scene, &registry, node, "Camera", 3
+    ));
+    assert!(!inspector::set_bool_prop(
+        &mut scene, &mut world, &mut stack, &registry, node, "Light", 0, true
+    ));
 
     // set_string_prop on the Name's value, and on a missing component.
-    assert!(inspector::set_string_prop(&mut scene, &mut world, &mut stack, &registry, node, "Name", 0, "new"));
-    assert_eq!(inspector::get_string_prop(&scene, &registry, node, "Name", 0), "new");
-    assert!(!inspector::set_string_prop(&mut scene, &mut world, &mut stack, &registry, node, "Light", 0, "x"));
+    assert!(inspector::set_string_prop(
+        &mut scene, &mut world, &mut stack, &registry, node, "Name", 0, "new"
+    ));
+    assert_eq!(
+        inspector::get_string_prop(&scene, &registry, node, "Name", 0),
+        "new"
+    );
+    assert!(!inspector::set_string_prop(
+        &mut scene, &mut world, &mut stack, &registry, node, "Light", 0, "x"
+    ));
 }
 
 #[test]
 fn inspector_add_default_attaches_a_component_through_the_app() {
     let mut app = offscreen_app();
-    let node = scene_ops::add_node(&mut app.engine.scene, &mut app.engine.world, &mut app.undo, "n", None);
+    let node = scene_ops::add_node(
+        &mut app.engine.scene,
+        &mut app.engine.world,
+        &mut app.undo,
+        "n",
+        None,
+    );
     assert!(inspector::add_default(&mut app, node, "MeshHandle"));
     assert!(app.engine.scene.component(node, "MeshHandle").is_some());
     // An unregistered component is rejected.

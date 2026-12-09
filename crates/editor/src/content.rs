@@ -5,7 +5,7 @@
 //! or glTF registers a new asset; double-clicking a texture opens a preview. The
 //! listing and filtering are pure functions so they can be tested without a GPU.
 
-use engine::asset::server::{AssetServer, MeshHandle, SoundHandle, TextureHandle};
+use rusty::asset::server::{AssetServer, MeshHandle, SoundHandle, TextureHandle};
 
 /// What kind of asset a row represents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,17 +20,18 @@ pub enum AssetKind {
 
 impl AssetKind {
     /// The label shown beside the asset name.
-    pub fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
-            AssetKind::Texture => "texture",
-            AssetKind::Mesh => "mesh",
-            AssetKind::Clip => "clip",
+            Self::Texture => "texture",
+            Self::Mesh => "mesh",
+            Self::Clip => "clip",
         }
     }
 }
 
 /// One asset row in the content browser.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetRow {
     /// The asset's registered name.
     pub name: String,
@@ -46,12 +47,14 @@ pub struct AssetRow {
 
 /// True when `name` matches the search box (case-insensitive substring; empty
 /// matches everything).
+#[must_use]
 pub fn matches(name: &str, search: &str) -> bool {
     search.is_empty() || name.to_lowercase().contains(&search.to_lowercase())
 }
 
 /// Build the content browser's rows: every registered texture, mesh and clip,
 /// filtered by `search`.
+#[must_use]
 pub fn content_rows(assets: &AssetServer, search: &str) -> Vec<AssetRow> {
     let mut rows = Vec::new();
     for handle in assets.handles() {
@@ -109,10 +112,10 @@ fn mesh_name(assets: &AssetServer, handle: MeshHandle) -> String {
 
 /// The registered name of a clip handle, read from the clip's own name field.
 fn clip_name(assets: &AssetServer, handle: SoundHandle) -> String {
-    assets
-        .clip(handle)
-        .map(|clip| clip.name.to_string())
-        .unwrap_or_else(|| format!("clip_{}", handle.0))
+    assets.clip(handle).map_or_else(
+        || format!("clip_{}", handle.0),
+        |clip| clip.name.to_string(),
+    )
 }
 
 /// Import a PNG file as a texture, returning its handle.
@@ -123,9 +126,9 @@ pub fn import_png(assets: &mut AssetServer, path: &str) -> Result<TextureHandle,
 /// Import a glTF file, returning the root scene node it produced.
 pub fn import_gltf(
     assets: &mut AssetServer,
-    scene: &mut engine::scene::SceneGraph,
-    world: &mut engine::ecs::World,
+    scene: &mut rusty::scene::SceneGraph,
+    world: &mut rusty::ecs::World,
     path: &str,
-) -> Result<engine::ecs::Entity, String> {
+) -> Result<rusty::ecs::Entity, String> {
     scene.import_gltf(path, world, assets)
 }

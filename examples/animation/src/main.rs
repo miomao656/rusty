@@ -4,18 +4,18 @@
 //! are authored (idle and wave) and cross-faded every two seconds. A simple
 //! box mesh is skinned to the bones: every vertex is weighted to one bone, and
 //! each frame the animator's blended pose is composed into world matrices and
-//! [`engine::render::anim::skin`] transforms the vertices.
+//! [`rusty::render::anim::skin`] transforms the vertices.
 //!
 //! The clip name and the cross-fade blend factor are printed each simulated
 //! second.
 
-use engine::asset::texture::TexId;
-use engine::ecs::World;
-use engine::jobs::Scheduler;
-use engine::render::anim::{AnimClip, Animator, Keyframe, Skeleton, skin};
-use engine::render::mesh::{GpuMesh, Vertex};
-use engine::render::{Camera, Draw, Material, SceneView};
-use engine::{Engine, Mat4, Vec3};
+use rusty::asset::texture::TexId;
+use rusty::ecs::World;
+use rusty::jobs::Scheduler;
+use rusty::render::anim::{AnimClip, Animator, Keyframe, Skeleton, skin};
+use rusty::render::mesh::{GpuMesh, Vertex};
+use rusty::render::{Camera, Draw, Material, SceneView};
+use rusty::{Engine, Mat4, Vec3};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -40,8 +40,8 @@ struct Args {
 }
 
 impl Args {
-    fn parse() -> Args {
-        let mut a = Args {
+    fn parse() -> Self {
+        let mut a = Self {
             offscreen: false,
             frames: 200,
             width: 960,
@@ -75,7 +75,7 @@ fn fail(msg: &str) -> ! {
 }
 
 fn deg(d: f32) -> f32 {
-    engine::math::deg(d)
+    rusty::math::deg(d)
 }
 
 /// A rotation quaternion about X by `a` radians.
@@ -93,23 +93,47 @@ fn quat_z(a: f32) -> [f32; 4] {
 /// Hamilton product `a * b`, used to compose rotations.
 fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [
-        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+        a[2].mul_add(-b[1], a[1].mul_add(b[2], a[0].mul_add(b[3], a[3] * b[0]))),
+        a[2].mul_add(b[0], a[1].mul_add(b[3], a[0].mul_add(-b[2], a[3] * b[1]))),
+        a[2].mul_add(b[3], a[1].mul_add(-b[0], a[0].mul_add(b[1], a[3] * b[2]))),
+        a[2].mul_add(-b[2], a[1].mul_add(-b[1], a[0].mul_add(-b[0], a[3] * b[3]))),
     ]
 }
 
-/// Build the seven-bone skeleton: a five-bone spine plus two arms off spine_3.
+/// Build the seven-bone skeleton: a five-bone spine plus two arms off `spine_3`.
 fn build_skeleton() -> Skeleton {
     let mut sk = Skeleton::new();
     let s0 = sk.add_bone("spine_0", -1, Mat4::translation(Vec3::ZERO));
-    let s1 = sk.add_bone("spine_1", s0 as i32, Mat4::translation(Vec3::new(0.0, 0.0, SPINE_STEP)));
-    let s2 = sk.add_bone("spine_2", s1 as i32, Mat4::translation(Vec3::new(0.0, 0.0, SPINE_STEP)));
-    let s3 = sk.add_bone("spine_3", s2 as i32, Mat4::translation(Vec3::new(0.0, 0.0, SPINE_STEP)));
-    sk.add_bone("spine_4", s3 as i32, Mat4::translation(Vec3::new(0.0, 0.0, SPINE_STEP)));
-    sk.add_bone("arm_l", s3 as i32, Mat4::translation(Vec3::new(0.0, 20.0, 0.0)));
-    sk.add_bone("arm_r", s3 as i32, Mat4::translation(Vec3::new(0.0, -20.0, 0.0)));
+    let s1 = sk.add_bone(
+        "spine_1",
+        s0 as i32,
+        Mat4::translation(Vec3::new(0.0, 0.0, SPINE_STEP)),
+    );
+    let s2 = sk.add_bone(
+        "spine_2",
+        s1 as i32,
+        Mat4::translation(Vec3::new(0.0, 0.0, SPINE_STEP)),
+    );
+    let s3 = sk.add_bone(
+        "spine_3",
+        s2 as i32,
+        Mat4::translation(Vec3::new(0.0, 0.0, SPINE_STEP)),
+    );
+    sk.add_bone(
+        "spine_4",
+        s3 as i32,
+        Mat4::translation(Vec3::new(0.0, 0.0, SPINE_STEP)),
+    );
+    sk.add_bone(
+        "arm_l",
+        s3 as i32,
+        Mat4::translation(Vec3::new(0.0, 20.0, 0.0)),
+    );
+    sk.add_bone(
+        "arm_r",
+        s3 as i32,
+        Mat4::translation(Vec3::new(0.0, -20.0, 0.0)),
+    );
     sk
 }
 
@@ -118,15 +142,40 @@ fn idle_clip() -> AnimClip {
     let mut clip = AnimClip::new("idle", 4.0);
     // Each spine bone sways around Y with a little less amplitude up the spine.
     for bone in 0..5 {
-        let amp = deg(5.0) * (1.0 - bone as f32 * 0.15);
+        let amp = deg(5.0) * (bone as f32).mul_add(-0.15, 1.0);
         clip.add_track(
             bone,
             vec![
-                Keyframe { time: 0.0, translation: Vec3::ZERO, rotation: quat_y(0.0), scale: Vec3::ONE },
-                Keyframe { time: 1.0, translation: Vec3::ZERO, rotation: quat_y(amp), scale: Vec3::ONE },
-                Keyframe { time: 2.0, translation: Vec3::ZERO, rotation: quat_y(0.0), scale: Vec3::ONE },
-                Keyframe { time: 3.0, translation: Vec3::ZERO, rotation: quat_y(-amp), scale: Vec3::ONE },
-                Keyframe { time: 4.0, translation: Vec3::ZERO, rotation: quat_y(0.0), scale: Vec3::ONE },
+                Keyframe {
+                    time: 0.0,
+                    translation: Vec3::ZERO,
+                    rotation: quat_y(0.0),
+                    scale: Vec3::ONE,
+                },
+                Keyframe {
+                    time: 1.0,
+                    translation: Vec3::ZERO,
+                    rotation: quat_y(amp),
+                    scale: Vec3::ONE,
+                },
+                Keyframe {
+                    time: 2.0,
+                    translation: Vec3::ZERO,
+                    rotation: quat_y(0.0),
+                    scale: Vec3::ONE,
+                },
+                Keyframe {
+                    time: 3.0,
+                    translation: Vec3::ZERO,
+                    rotation: quat_y(-amp),
+                    scale: Vec3::ONE,
+                },
+                Keyframe {
+                    time: 4.0,
+                    translation: Vec3::ZERO,
+                    rotation: quat_y(0.0),
+                    scale: Vec3::ONE,
+                },
             ],
         );
     }
@@ -134,17 +183,47 @@ fn idle_clip() -> AnimClip {
     clip.add_track(
         5,
         vec![
-            Keyframe { time: 0.0, translation: Vec3::ZERO, rotation: quat_x(0.0), scale: Vec3::ONE },
-            Keyframe { time: 2.0, translation: Vec3::ZERO, rotation: quat_x(deg(4.0)), scale: Vec3::ONE },
-            Keyframe { time: 4.0, translation: Vec3::ZERO, rotation: quat_x(0.0), scale: Vec3::ONE },
+            Keyframe {
+                time: 0.0,
+                translation: Vec3::ZERO,
+                rotation: quat_x(0.0),
+                scale: Vec3::ONE,
+            },
+            Keyframe {
+                time: 2.0,
+                translation: Vec3::ZERO,
+                rotation: quat_x(deg(4.0)),
+                scale: Vec3::ONE,
+            },
+            Keyframe {
+                time: 4.0,
+                translation: Vec3::ZERO,
+                rotation: quat_x(0.0),
+                scale: Vec3::ONE,
+            },
         ],
     );
     clip.add_track(
         6,
         vec![
-            Keyframe { time: 0.0, translation: Vec3::ZERO, rotation: quat_x(0.0), scale: Vec3::ONE },
-            Keyframe { time: 2.0, translation: Vec3::ZERO, rotation: quat_x(deg(-4.0)), scale: Vec3::ONE },
-            Keyframe { time: 4.0, translation: Vec3::ZERO, rotation: quat_x(0.0), scale: Vec3::ONE },
+            Keyframe {
+                time: 0.0,
+                translation: Vec3::ZERO,
+                rotation: quat_x(0.0),
+                scale: Vec3::ONE,
+            },
+            Keyframe {
+                time: 2.0,
+                translation: Vec3::ZERO,
+                rotation: quat_x(deg(-4.0)),
+                scale: Vec3::ONE,
+            },
+            Keyframe {
+                time: 4.0,
+                translation: Vec3::ZERO,
+                rotation: quat_x(0.0),
+                scale: Vec3::ONE,
+            },
         ],
     );
     clip
@@ -157,21 +236,66 @@ fn wave_clip() -> AnimClip {
     clip.add_track(
         6,
         vec![
-            Keyframe { time: 0.0, translation: Vec3::ZERO, rotation: quat_x(0.0), scale: Vec3::ONE },
-            Keyframe { time: 0.4, translation: Vec3::ZERO, rotation: up, scale: Vec3::ONE },
-            Keyframe { time: 0.8, translation: Vec3::ZERO, rotation: quat_mul(up, quat_z(deg(28.0))), scale: Vec3::ONE },
-            Keyframe { time: 1.2, translation: Vec3::ZERO, rotation: quat_mul(up, quat_z(deg(-28.0))), scale: Vec3::ONE },
-            Keyframe { time: 1.6, translation: Vec3::ZERO, rotation: quat_mul(up, quat_z(deg(28.0))), scale: Vec3::ONE },
-            Keyframe { time: 2.0, translation: Vec3::ZERO, rotation: up, scale: Vec3::ONE },
+            Keyframe {
+                time: 0.0,
+                translation: Vec3::ZERO,
+                rotation: quat_x(0.0),
+                scale: Vec3::ONE,
+            },
+            Keyframe {
+                time: 0.4,
+                translation: Vec3::ZERO,
+                rotation: up,
+                scale: Vec3::ONE,
+            },
+            Keyframe {
+                time: 0.8,
+                translation: Vec3::ZERO,
+                rotation: quat_mul(up, quat_z(deg(28.0))),
+                scale: Vec3::ONE,
+            },
+            Keyframe {
+                time: 1.2,
+                translation: Vec3::ZERO,
+                rotation: quat_mul(up, quat_z(deg(-28.0))),
+                scale: Vec3::ONE,
+            },
+            Keyframe {
+                time: 1.6,
+                translation: Vec3::ZERO,
+                rotation: quat_mul(up, quat_z(deg(28.0))),
+                scale: Vec3::ONE,
+            },
+            Keyframe {
+                time: 2.0,
+                translation: Vec3::ZERO,
+                rotation: up,
+                scale: Vec3::ONE,
+            },
         ],
     );
     // The top spine twists a little while the arm waves.
     clip.add_track(
         4,
         vec![
-            Keyframe { time: 0.0, translation: Vec3::ZERO, rotation: quat_z(0.0), scale: Vec3::ONE },
-            Keyframe { time: 1.0, translation: Vec3::ZERO, rotation: quat_z(deg(6.0)), scale: Vec3::ONE },
-            Keyframe { time: 2.0, translation: Vec3::ZERO, rotation: quat_z(0.0), scale: Vec3::ONE },
+            Keyframe {
+                time: 0.0,
+                translation: Vec3::ZERO,
+                rotation: quat_z(0.0),
+                scale: Vec3::ONE,
+            },
+            Keyframe {
+                time: 1.0,
+                translation: Vec3::ZERO,
+                rotation: quat_z(deg(6.0)),
+                scale: Vec3::ONE,
+            },
+            Keyframe {
+                time: 2.0,
+                translation: Vec3::ZERO,
+                rotation: quat_z(0.0),
+                scale: Vec3::ONE,
+            },
         ],
     );
     clip
@@ -205,19 +329,19 @@ struct State {
 }
 
 impl State {
-    fn new(engine: &mut Engine) -> State {
+    fn new(engine: &mut Engine) -> Self {
         let sk = build_skeleton();
         let bind = sk.world_matrices();
         let device = &engine.gpu.device;
 
         // Build the box mesh in rest world space, one box per bone region.
-        let mut mb = engine::render::mesh::MeshBuilder::new();
+        let mut mb = rusty::render::mesh::MeshBuilder::new();
         let mut vert_bone: Vec<usize> = Vec::new();
-        let add_box = |mb: &mut engine::render::mesh::MeshBuilder,
-                           vert_bone: &mut Vec<usize>,
-                           center: Vec3,
-                           half: Vec3,
-                           bone: usize| {
+        let add_box = |mb: &mut rusty::render::mesh::MeshBuilder,
+                       vert_bone: &mut Vec<usize>,
+                       center: Vec3,
+                       half: Vec3,
+                       bone: usize| {
             let before = mb.vertices.len();
             mb.box_at(center, half);
             for _ in before..mb.vertices.len() {
@@ -227,12 +351,36 @@ impl State {
         // Torso: one box per spine bone, plus a head above the top bone.
         for i in 0..5 {
             let z = i as f32 * SPINE_STEP;
-            add_box(&mut mb, &mut vert_bone, Vec3::new(0.0, 0.0, z), Vec3::new(14.0, 14.0, 18.0), i);
+            add_box(
+                &mut mb,
+                &mut vert_bone,
+                Vec3::new(0.0, 0.0, z),
+                Vec3::new(14.0, 14.0, 18.0),
+                i,
+            );
         }
-        add_box(&mut mb, &mut vert_bone, Vec3::new(0.0, 0.0, 4.0 * SPINE_STEP + 22.0), Vec3::new(15.0, 15.0, 15.0), 4);
+        add_box(
+            &mut mb,
+            &mut vert_bone,
+            Vec3::new(0.0, 0.0, 4.0f32.mul_add(SPINE_STEP, 22.0)),
+            Vec3::new(15.0, 15.0, 15.0),
+            4,
+        );
         // Arms: one box per arm, extending sideways from the shoulder.
-        add_box(&mut mb, &mut vert_bone, Vec3::new(0.0, 44.0, 3.0 * SPINE_STEP), Vec3::new(9.0, 9.0, 26.0), 5);
-        add_box(&mut mb, &mut vert_bone, Vec3::new(0.0, -44.0, 3.0 * SPINE_STEP), Vec3::new(9.0, 9.0, 26.0), 6);
+        add_box(
+            &mut mb,
+            &mut vert_bone,
+            Vec3::new(0.0, 44.0, 3.0 * SPINE_STEP),
+            Vec3::new(9.0, 9.0, 26.0),
+            5,
+        );
+        add_box(
+            &mut mb,
+            &mut vert_bone,
+            Vec3::new(0.0, -44.0, 3.0 * SPINE_STEP),
+            Vec3::new(9.0, 9.0, 26.0),
+            6,
+        );
 
         let indices = mb.indices.clone();
         let n = mb.vertices.len();
@@ -248,7 +396,11 @@ impl State {
             // The bind matrices are pure translations, so the bind-local
             // position is just the world position minus the bone's rest offset.
             let bone_offset = bind[bone].col(3).xyz();
-            positions.push([world.x - bone_offset.x, world.y - bone_offset.y, world.z - bone_offset.z]);
+            positions.push([
+                world.x - bone_offset.x,
+                world.y - bone_offset.y,
+                world.z - bone_offset.z,
+            ]);
             normals.push([v.normal[0], v.normal[1], v.normal[2]]);
             weights.push([bone as u32, 0, 0, 0]);
             values.push([1.0, 0.0, 0.0, 0.0]);
@@ -256,11 +408,17 @@ impl State {
             tangents.push(Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2]));
         }
 
-        let mesh = engine.renderer.add_mesh(GpuMesh::dynamic(device, n as u64, indices.len() as u64));
+        let mesh =
+            engine
+                .renderer
+                .add_mesh(GpuMesh::dynamic(device, n as u64, indices.len() as u64));
         engine.renderer.meshes[mesh as usize].update_indices(&engine.gpu.queue, &indices);
-        let mat = engine
-            .renderer
-            .add_material(Material::new(TexId::MetalPlate).tinted([1.4, 1.5, 1.7, 1.0]).rough(0.4).metal(0.7));
+        let mat = engine.renderer.add_material(
+            Material::new(TexId::MetalPlate)
+                .tinted([1.4, 1.5, 1.7, 1.0])
+                .rough(0.4)
+                .metal(0.7),
+        );
 
         let mut anim = Animator::new();
         let idle = anim.add_clip(idle_clip());
@@ -268,7 +426,7 @@ impl State {
         anim.play(idle);
 
         let nbones = sk.bones.len();
-        State {
+        Self {
             sk,
             anim,
             idle,
@@ -300,14 +458,21 @@ impl State {
             sun_dir: Vec3::new(-0.5, -0.4, -0.75).normalized(),
             fog_color: [0.10, 0.11, 0.14],
             fog_density: 0.00006,
-            draws: vec![Draw { mesh: self.mesh, material: self.mat, model: Mat4::IDENTITY }],
-            shadow_draws: vec![Draw { mesh: self.mesh, material: self.mat, model: Mat4::IDENTITY }],
+            draws: vec![Draw {
+                mesh: self.mesh,
+                material: self.mat,
+                model: Mat4::IDENTITY,
+            }],
+            shadow_draws: vec![Draw {
+                mesh: self.mesh,
+                material: self.mat,
+                model: Mat4::IDENTITY,
+            }],
             lights: vec![],
             time: self.sim_time,
         }
     }
 }
-
 
 /// Compose the blended pose, skin the mesh and upload it. Takes a direct
 /// `&mut State` so the per-field borrows inside are disjoint-field borrows
@@ -316,7 +481,11 @@ fn pose_skin_upload(s: &mut State, engine: &mut Engine) {
     s.anim.pose(&mut s.locals);
     for i in 0..s.sk.bones.len() {
         let parent = s.sk.bones[i].parent;
-        s.posed[i] = if parent >= 0 { s.posed[parent as usize] * s.locals[i] } else { s.locals[i] };
+        s.posed[i] = if parent >= 0 {
+            s.posed[parent as usize] * s.locals[i]
+        } else {
+            s.locals[i]
+        };
     }
     skin(
         &s.positions,
@@ -353,7 +522,11 @@ fn anim_system(state: Arc<Mutex<State>>) -> impl Fn(&mut World, f32, &mut Schedu
         s.anim.step(dt);
         s.sim_time += dt;
         if s.sim_time >= s.next_switch {
-            let next = if s.anim.current == s.idle { s.wave } else { s.idle };
+            let next = if s.anim.current == s.idle {
+                s.wave
+            } else {
+                s.idle
+            };
             s.anim.play(next);
             s.next_switch += SWITCH_EVERY;
         }
@@ -361,7 +534,10 @@ fn anim_system(state: Arc<Mutex<State>>) -> impl Fn(&mut World, f32, &mut Schedu
 }
 
 fn print_anim(state: &State, second: f32) {
-    println!("animation: t={second:.0}s clip={} blend={:.3}", state.last_clip, state.last_blend);
+    println!(
+        "animation: t={second:.0}s clip={} blend={:.3}",
+        state.last_clip, state.last_blend
+    );
 }
 
 fn camera_for(engine: &mut Engine) {
@@ -375,7 +551,9 @@ fn run_offscreen(args: &Args) {
     let mut engine = Engine::new(None, None, args.width, args.height, STEP, 2);
     engine.renderer.ensure_offscreen();
     let state = Arc::new(Mutex::new(State::new(&mut engine)));
-    engine.world.schedule_system("animation", vec![], anim_system(Arc::clone(&state)));
+    engine
+        .world
+        .schedule_system("animation", vec![], anim_system(Arc::clone(&state)));
     camera_for(&mut engine);
 
     let mut total_ms = 0.0f64;
@@ -403,23 +581,25 @@ fn run_offscreen(args: &Args) {
 
     if let Some(path) = &args.screenshot {
         ensure_parent(path);
-        engine.write_screenshot(path).unwrap_or_else(|e| fail(&format!("screenshot: {e}")));
+        engine
+            .write_screenshot(path)
+            .unwrap_or_else(|e| fail(&format!("screenshot: {e}")));
     }
     let s = state.lock().unwrap();
     println!(
         "{NAME}: frames={frames} simulated={:.2}s avg_tick={:.3}ms worst_tick={worst_ms:.3}ms clip={} blend={:.3}",
         s.sim_time,
-        total_ms / frames as f64,
+        total_ms / f64::from(frames),
         s.last_clip,
         s.last_blend
     );
 }
 
 fn ensure_parent(path: &str) {
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+    if let Some(parent) = std::path::Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
     }
 }
 
@@ -439,23 +619,32 @@ impl ApplicationHandler for App {
             .create_window(WindowAttributes::default().with_title(NAME))
             .unwrap_or_else(|e| fail(&format!("window: {e}")));
         let display = el.owned_display_handle();
-        let mut engine =
-            Engine::new(Some(window), Some(display), self.args.width, self.args.height, STEP, 2);
-        let size = engine
-            .window
-            .as_ref()
-            .map(|w| w.inner_size())
-            .unwrap_or(winit::dpi::PhysicalSize::new(self.args.width, self.args.height));
+        let mut engine = Engine::new(
+            Some(window),
+            Some(display),
+            self.args.width,
+            self.args.height,
+            STEP,
+            2,
+        );
+        let size = engine.window.as_ref().map_or(
+            winit::dpi::PhysicalSize::new(self.args.width, self.args.height),
+            winit::window::Window::inner_size,
+        );
         engine.resize(size.width.max(1), size.height.max(1));
         let state = Arc::new(Mutex::new(State::new(&mut engine)));
-        engine.world.schedule_system("animation", vec![], anim_system(Arc::clone(&state)));
+        engine
+            .world
+            .schedule_system("animation", vec![], anim_system(Arc::clone(&state)));
         camera_for(&mut engine);
         self.engine = Some(engine);
         self.state = Some(state);
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let Some(engine) = self.engine.as_mut() else { return };
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(size) => engine.resize(size.width.max(1), size.height.max(1)),
@@ -464,7 +653,9 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-        let Some(engine) = self.engine.as_mut() else { return };
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
         let state = self.state.as_ref().unwrap();
         engine.simulate(STEP);
         {
@@ -496,8 +687,15 @@ fn copy_args(args: &Args) -> Args {
 
 fn run_windowed(args: &Args) {
     let event_loop = EventLoop::new().unwrap_or_else(|e| fail(&format!("event loop: {e}")));
-    let mut app = App { engine: None, state: None, args: copy_args(args), next_evidence: 1.0 };
-    event_loop.run_app(&mut app).unwrap_or_else(|e| fail(&format!("run: {e}")));
+    let mut app = App {
+        engine: None,
+        state: None,
+        args: copy_args(args),
+        next_evidence: 1.0,
+    };
+    event_loop
+        .run_app(&mut app)
+        .unwrap_or_else(|e| fail(&format!("run: {e}")));
 }
 
 fn main() {

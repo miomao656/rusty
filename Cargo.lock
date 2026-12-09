@@ -113,7 +113,7 @@ dependencies = [
 name = "animation"
 version = "0.1.0"
 dependencies = [
- "engine",
+ "rusty",
  "winit",
 ]
 
@@ -495,7 +495,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 name = "cube"
 version = "0.1.0"
 dependencies = [
- "engine",
+ "rusty",
  "winit",
 ]
 
@@ -515,7 +515,7 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 name = "demo"
 version = "0.1.0"
 dependencies = [
- "engine",
+ "rusty",
  "winit",
 ]
 
@@ -601,11 +601,11 @@ dependencies = [
  "egui-wgpu",
  "egui_dock",
  "egui_extras",
- "engine",
  "image",
  "notify",
  "pollster",
  "ron",
+ "rusty",
  "serde",
  "wgpu 31.0.1",
  "winit",
@@ -697,24 +697,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eabffdaee24bd1bf95c5ef7cec31260444317e72ea56c4c91750e8b7ee58d5f1"
 dependencies = [
  "log",
-]
-
-[[package]]
-name = "engine"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "cpal",
- "gltf",
- "image",
- "notify",
- "pollster",
- "rapier3d",
- "rayon",
- "ron",
- "serde",
- "wgpu 31.0.1",
- "winit",
 ]
 
 [[package]]
@@ -2238,7 +2220,7 @@ dependencies = [
 name = "particles"
 version = "0.1.0"
 dependencies = [
- "engine",
+ "rusty",
  "winit",
 ]
 
@@ -2588,7 +2570,7 @@ dependencies = [
 name = "raytracing"
 version = "0.1.0"
 dependencies = [
- "engine",
+ "rusty",
  "winit",
 ]
 
@@ -2721,6 +2703,24 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "cpal",
+ "gltf",
+ "image",
+ "notify",
+ "pollster",
+ "rapier3d",
+ "rayon",
+ "ron",
+ "serde",
+ "wgpu 31.0.1",
+ "winit",
+]
 
 [[package]]
 name = "safe_arch"

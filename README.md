@@ -98,7 +98,7 @@ stack, play/pause/step with a time scale, and scene save/load plus glTF import.
 
 ```sh
 cargo test            # the whole workspace
-cargo test -p engine  # the engine alone
+cargo test -p rusty  # the engine alone
 ```
 
 Every subsystem carries unit tests: the math, the ECS (generational identity,
@@ -113,7 +113,7 @@ gizmo maths.
 ## Layout of the engine crate
 
 ```
-crates/engine/src/
+crates/rusty/src/
   lib.rs        module tree and the crate contract
   engine.rs     Engine, Capabilities, the frame loop
   math/         vec, mat, quat, plane, ray, aabb, frustum, colour, curves

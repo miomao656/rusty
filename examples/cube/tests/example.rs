@@ -25,7 +25,15 @@ fn stdout_of(out: &std::process::Output) -> String {
 /// The example builds an engine offscreen and runs N frames without panicking.
 #[test]
 fn runs_offscreen_without_panicking() {
-    let out = run(&["--offscreen", "--frames", "40", "--width", "160", "--height", "120"]);
+    let out = run(&[
+        "--offscreen",
+        "--frames",
+        "40",
+        "--width",
+        "160",
+        "--height",
+        "120",
+    ]);
     assert!(
         out.status.success(),
         "cube exited {:?}\nstderr:\n{}",
@@ -33,7 +41,10 @@ fn runs_offscreen_without_panicking() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = stdout_of(&out);
-    assert!(stdout.contains("frames=40"), "missing frame count in:\n{stdout}");
+    assert!(
+        stdout.contains("frames=40"),
+        "missing frame count in:\n{stdout}"
+    );
 }
 
 /// The screenshot path writes a non-empty BMP of the expected size.
@@ -54,15 +65,25 @@ fn screenshot_is_a_bmp_of_the_expected_size() {
         "--screenshot",
         path_str,
     ]);
-    assert!(out.status.success(), "stderr:\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let bytes = fs::read(&path).expect("screenshot was not written");
     assert!(bytes.len() > 54, "bmp is only {} bytes", bytes.len());
     assert_eq!(&bytes[0..2], b"BM", "not a BMP");
     let width = u32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]);
     let height = u32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]);
-    assert_eq!((width, height), (64, 48), "bmp dimensions {}x{}", width, height);
+    assert_eq!((width, height), (64, 48), "bmp dimensions {width}x{height}");
     let header_size = u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as usize;
-    assert_eq!(header_size, bytes.len(), "header size {} vs file {}", header_size, bytes.len());
+    assert_eq!(
+        header_size,
+        bytes.len(),
+        "header size {} vs file {}",
+        header_size,
+        bytes.len()
+    );
     let _ = fs::remove_file(&path);
 }
 
@@ -70,12 +91,40 @@ fn screenshot_is_a_bmp_of_the_expected_size() {
 #[test]
 fn evidence_line_reports_a_rotating_matrix() {
     // 130 frames at 1/60 s is 2.17 s, so the matrix is printed at t=1s and t=2s.
-    let out = run(&["--offscreen", "--frames", "130", "--width", "64", "--height", "48"]);
-    assert!(out.status.success(), "stderr:\n{}", String::from_utf8_lossy(&out.stderr));
+    let out = run(&[
+        "--offscreen",
+        "--frames",
+        "130",
+        "--width",
+        "64",
+        "--height",
+        "48",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = stdout_of(&out);
-    let mats: Vec<&str> = stdout.lines().filter(|l| l.contains("world_matrix")).collect();
-    assert!(mats.len() >= 2, "expected at least two matrix lines, got {}:\n{stdout}", mats.len());
-    assert_ne!(mats[0], mats[1], "the world matrix did not change between seconds");
-    assert!(stdout.contains("avg_tick="), "missing tick timing in:\n{stdout}");
-    assert!(stdout.contains("rotation="), "missing rotation measurement in:\n{stdout}");
+    let mats: Vec<&str> = stdout
+        .lines()
+        .filter(|l| l.contains("world_matrix"))
+        .collect();
+    assert!(
+        mats.len() >= 2,
+        "expected at least two matrix lines, got {}:\n{stdout}",
+        mats.len()
+    );
+    assert_ne!(
+        mats[0], mats[1],
+        "the world matrix did not change between seconds"
+    );
+    assert!(
+        stdout.contains("avg_tick="),
+        "missing tick timing in:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("rotation="),
+        "missing rotation measurement in:\n{stdout}"
+    );
 }

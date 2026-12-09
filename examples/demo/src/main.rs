@@ -18,42 +18,42 @@
 //!
 //! # What each technology is doing here
 //!
-//! - [`engine::render::meshlet`] clusters every column into meshlets of at most
-//!   eight triangles and [`engine::render::meshlet::cull_clusters`] drops the
+//! - [`rusty::render::meshlet`] clusters every column into meshlets of at most
+//!   eight triangles and [`rusty::render::meshlet::cull_clusters`] drops the
 //!   ones outside the frustum each frame, so the columns are drawn from surviving
 //!   clusters rather than from whole meshes.
-//! - [`engine::render::cluster`] builds the tiled cluster grid and
-//!   [`engine::render::cluster::ClusterGrid::cull_lights`] marks every light into
+//! - [`rusty::render::cluster`] builds the tiled cluster grid and
+//!   [`rusty::render::cluster::ClusterGrid::cull_lights`] marks every light into
 //!   the clusters its sphere overlaps; the scene shader then lights the floor
 //!   from those, which is what makes the light pools read as pools.
-//! - [`engine::render::sky`] is the twilight atmosphere: a low sun, a drifting
+//! - [`rusty::render::sky`] is the twilight atmosphere: a low sun, a drifting
 //!   cloud band, and the irradiance and prefiltered-specular cubemaps built at
 //!   startup. The scene shader has no IBL sampler, so the sky feeds every
 //!   material through the fog colour and the ambient tint the demo derives from
-//!   [`engine::render::sky::sample_sky`] and
-//!   [`engine::render::sky::build_irradiance`].
-//! - [`engine::render::particles`] runs four ember emitters and one dust field on
+//!   [`rusty::render::sky::sample_sky`] and
+//!   [`rusty::render::sky::build_irradiance`].
+//! - [`rusty::render::particles`] runs four ember emitters and one dust field on
 //!   the CPU mirror of the GPU sim, with colour-over-life and size-over-life
 //!   expressed by age buckets, each bucket drawn with its own tinted material.
-//! - [`engine::render::anim`] skins two banners: an [`Animator`] cross-fades
-//!   between the idle and gust clips and [`engine::render::anim::skin`] writes
+//! - [`rusty::render::anim`] skins two banners: an [`Animator`] cross-fades
+//!   between the idle and gust clips and [`rusty::render::anim::skin`] writes
 //!   the posed vertices every frame.
-//! - [`engine::physics`] settles the crates and spheres in rapier and drives the
+//! - [`rusty::physics`] settles the crates and spheres in rapier and drives the
 //!   kinematic platform, so the physics boundary runs every frame.
-//! - [`engine::render::raytrace`] builds one BLAS per distinct mesh and one TLAS
+//! - [`rusty::render::raytrace`] builds one BLAS per distinct mesh and one TLAS
 //!   of instances; the pool's reflectivity is measured by reflecting the view
 //!   direction off the water against that structure when
-//!   [`engine::engine::Capabilities::ray_traced`] holds, and against AABB ray
+//!   [`rusty::engine::Capabilities::ray_traced`] holds, and against AABB ray
 //!   casts otherwise, exactly as `examples/raytracing` does. The measured
 //!   coverage drives the water's roughness, so the two paths give different water.
-//! - [`engine::render::post`] is the full stack: TAA with jitter, SSAO, bloom on
+//! - [`rusty::render::post`] is the full stack: TAA with jitter, SSAO, bloom on
 //!   the embers and the sun, depth of field focused on the pool, FXAA and the
 //!   ACES tonemap. The renderer's composite pass is fixed, so the demo drives it
 //!   through the renderer's exposure, bloom and vignette knobs and reports the
-//!   [`engine::render::post::PostChain`] it built.
-//! - [`engine::render::overlay`] draws the diagnostic overlay: the cluster grid,
+//!   [`rusty::render::post::PostChain`] it built.
+//! - [`rusty::render::overlay`] draws the diagnostic overlay: the cluster grid,
 //!   the cascade splits, the light radii and the camera frustum.
-//! - [`engine::render::profiler`] times the simulate, upload, render and overlay
+//! - [`rusty::render::profiler`] times the simulate, upload, render and overlay
 //!   halves of the frame.
 //!
 //! # Headless evidence
@@ -72,25 +72,25 @@
 //! atlas size, the frame count, the simulated seconds, the average and worst tick
 //! milliseconds, and the profiler's average and peak per scope.
 
-use engine::asset::texture::TexId;
-use engine::ecs::{Entity, Transform, World};
-use engine::input::{Button, Key};
-use engine::jobs::Scheduler;
-use engine::math::{Aabb, Mat4, Ray, Vec2, Vec3, Vec4};
-use engine::render::anim::{AnimClip, Animator, Keyframe, Skeleton, skin};
-use engine::render::camera::Cascades;
-use engine::render::cluster::{ClusterGrid, ClusterSettings};
-use engine::render::mesh::{GpuMesh, MeshBuilder, Vertex};
-use engine::render::meshlet::{self, MeshletData};
-use engine::render::overlay::{Overlay, OverlayCmds};
-use engine::render::particles::{ParticleSettings, ParticleSim};
-use engine::render::post::{PostChain, PostSettings, Tonemap};
-use engine::render::profiler::{ProfileScope, Profiler};
-use engine::render::raytrace::{self, TlasData};
-use engine::render::shadow::{ShadowAtlas, ShadowSettings};
-use engine::render::sky::{self, SkySettings};
-use engine::render::{Camera, Draw, Material, PointLightGpu, SceneView};
-use engine::Engine;
+use rusty::Engine;
+use rusty::asset::texture::TexId;
+use rusty::ecs::{Entity, Transform, World};
+use rusty::input::{Button, Key};
+use rusty::jobs::Scheduler;
+use rusty::math::{Aabb, Mat4, Ray, Vec2, Vec3, Vec4};
+use rusty::render::anim::{AnimClip, Animator, Keyframe, Skeleton, skin};
+use rusty::render::camera::Cascades;
+use rusty::render::cluster::{ClusterGrid, ClusterSettings};
+use rusty::render::mesh::{GpuMesh, MeshBuilder, Vertex};
+use rusty::render::meshlet::{self, MeshletData};
+use rusty::render::overlay::{Overlay, OverlayCmds};
+use rusty::render::particles::{ParticleSettings, ParticleSim};
+use rusty::render::post::{PostChain, PostSettings, Tonemap};
+use rusty::render::profiler::{ProfileScope, Profiler};
+use rusty::render::raytrace::{self, TlasData};
+use rusty::render::shadow::{ShadowAtlas, ShadowSettings};
+use rusty::render::sky::{self, SkySettings};
+use rusty::render::{Camera, Draw, Material, PointLightGpu, SceneView};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -113,7 +113,7 @@ const POOL_HALF: Vec2 = Vec2::new(330.0, 230.0);
 const WATER_Z: f32 = 20.0;
 /// X positions of the four columns in each colonnade row.
 const COLUMN_X: [f32; 4] = [-660.0, -220.0, 220.0, 660.0];
-/// Y of each colonnade row; the two rows sit at +-COLUMN_ROW.
+/// Y of each colonnade row; the two rows sit at +-`COLUMN_ROW`.
 const COLUMN_ROW: f32 = 430.0;
 /// Triangles per meshlet cluster. Eight turns a 36-triangle column into five
 /// clusters, which is enough granularity for the frustum cull to be visible.
@@ -190,29 +190,38 @@ enum Preset {
 }
 
 impl Preset {
-    fn parse(name: &str) -> Preset {
+    fn parse(name: &str) -> Self {
         match name {
-            "wide" => Preset::Wide,
-            "pool" => Preset::Pool,
-            "colonnade" => Preset::Colonnade,
-            "overlay" => Preset::Overlay,
+            "wide" => Self::Wide,
+            "pool" => Self::Pool,
+            "colonnade" => Self::Colonnade,
+            "overlay" => Self::Overlay,
             other => fail(&format!("unknown preset {other}")),
         }
     }
 
     /// The eye and the look-at target of this preset.
-    fn pose(self) -> (Vec3, Vec3) {
+    const fn pose(self) -> (Vec3, Vec3) {
         match self {
-            Preset::Wide | Preset::Overlay => (Vec3::new(1150.0, -1250.0, 620.0), Vec3::new(0.0, 60.0, 90.0)),
-            Preset::Pool => (Vec3::new(60.0, -640.0, 120.0), Vec3::new(-40.0, 140.0, 60.0)),
-            Preset::Colonnade => (Vec3::new(-760.0, -240.0, 260.0), Vec3::new(360.0, 140.0, 190.0)),
+            Self::Wide | Self::Overlay => (
+                Vec3::new(1150.0, -1250.0, 620.0),
+                Vec3::new(0.0, 60.0, 90.0),
+            ),
+            Self::Pool => (
+                Vec3::new(60.0, -640.0, 120.0),
+                Vec3::new(-40.0, 140.0, 60.0),
+            ),
+            Self::Colonnade => (
+                Vec3::new(-760.0, -240.0, 260.0),
+                Vec3::new(360.0, 140.0, 190.0),
+            ),
         }
     }
 }
 
 impl Args {
-    fn parse() -> Args {
-        let mut a = Args {
+    fn parse() -> Self {
+        let mut a = Self {
             offscreen: false,
             frames: 200,
             width: 960,
@@ -254,10 +263,10 @@ fn fail(msg: &str) -> ! {
 }
 
 fn ensure_parent(path: &str) {
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+    if let Some(parent) = std::path::Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
     }
 }
 
@@ -274,10 +283,10 @@ fn quat_axis(angle: f32, axis: Vec3) -> [f32; 4] {
 /// Hamilton product `a * b`, used to compose the banner's two-axis rotations.
 fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [
-        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+        a[2].mul_add(-b[1], a[1].mul_add(b[2], a[0].mul_add(b[3], a[3] * b[0]))),
+        a[2].mul_add(b[0], a[1].mul_add(b[3], a[0].mul_add(-b[2], a[3] * b[1]))),
+        a[2].mul_add(b[3], a[1].mul_add(-b[0], a[0].mul_add(b[1], a[3] * b[2]))),
+        a[2].mul_add(-b[2], a[1].mul_add(-b[1], a[0].mul_add(-b[0], a[3] * b[3]))),
     ]
 }
 
@@ -285,9 +294,24 @@ fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 fn quat_to_mat4(q: [f32; 4]) -> Mat4 {
     let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
     Mat4::new_cols(
-        Vec4::new(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w), 0.0),
-        Vec4::new(2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w), 0.0),
-        Vec4::new(2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y), 0.0),
+        Vec4::new(
+            2.0f32.mul_add(-f32::mul_add(z, z, y * y), 1.0),
+            2.0 * f32::mul_add(z, w, x * y),
+            2.0 * f32::mul_add(y, -w, x * z),
+            0.0,
+        ),
+        Vec4::new(
+            2.0 * f32::mul_add(z, -w, x * y),
+            2.0f32.mul_add(-f32::mul_add(z, z, x * x), 1.0),
+            2.0 * f32::mul_add(x, w, y * z),
+            0.0,
+        ),
+        Vec4::new(
+            2.0 * f32::mul_add(y, w, x * z),
+            2.0 * f32::mul_add(x, -w, y * z),
+            2.0f32.mul_add(-f32::mul_add(y, y, x * x), 1.0),
+            0.0,
+        ),
         Vec4::new(0.0, 0.0, 0.0, 1.0),
     )
 }
@@ -458,16 +482,32 @@ fn column_builder(cx: f32, cy: f32) -> MeshBuilder {
     let add = |mb: &mut MeshBuilder, center: Vec3, half: Vec3| {
         let before = mb.vertices.len();
         mb.box_at(center, half);
-        for v in mb.vertices[before..].iter_mut() {
+        for v in &mut mb.vertices[before..] {
             let p = Vec3::new(v.pos[0], v.pos[1], v.pos[2]);
             v.uv = [p.x / tile, (p.y + p.z) / tile];
         }
     };
-    add(&mut mb, Vec3::new(cx, cy, 16.0), Vec3::new(56.0, 56.0, 16.0));
+    add(
+        &mut mb,
+        Vec3::new(cx, cy, 16.0),
+        Vec3::new(56.0, 56.0, 16.0),
+    );
     add(&mut mb, Vec3::new(cx, cy, 60.0), Vec3::new(44.0, 44.0, 8.0));
-    add(&mut mb, Vec3::new(cx, cy, 180.0), Vec3::new(34.0, 34.0, 112.0));
-    add(&mut mb, Vec3::new(cx, cy, 300.0), Vec3::new(40.0, 40.0, 8.0));
-    add(&mut mb, Vec3::new(cx, cy, 340.0), Vec3::new(52.0, 52.0, 12.0));
+    add(
+        &mut mb,
+        Vec3::new(cx, cy, 180.0),
+        Vec3::new(34.0, 34.0, 112.0),
+    );
+    add(
+        &mut mb,
+        Vec3::new(cx, cy, 300.0),
+        Vec3::new(40.0, 40.0, 8.0),
+    );
+    add(
+        &mut mb,
+        Vec3::new(cx, cy, 340.0),
+        Vec3::new(52.0, 52.0, 12.0),
+    );
     mb
 }
 
@@ -537,7 +577,7 @@ fn banner_builder() -> (MeshBuilder, Vec<[u32; 4]>, Vec<[f32; 4]>) {
 fn idle_clip() -> AnimClip {
     let mut clip = AnimClip::new("idle", 4.0);
     for bone in 0..BANNER_BONES {
-        let amplitude = (3.0 + bone as f32 * 2.5).to_radians();
+        let amplitude = (bone as f32).mul_add(2.5, 3.0).to_radians();
         let phase = bone as f32 * 0.6;
         let keyframes = (0..=4u32)
             .map(|k| {
@@ -561,7 +601,7 @@ fn idle_clip() -> AnimClip {
 fn gust_clip() -> AnimClip {
     let mut clip = AnimClip::new("gust", 2.0);
     for bone in 0..BANNER_BONES {
-        let amplitude = (9.0 + bone as f32 * 6.0).to_radians();
+        let amplitude = (bone as f32).mul_add(6.0, 9.0).to_radians();
         let phase = bone as f32 * 0.22;
         let keyframes = (0..=4u32)
             .map(|k| {
@@ -637,45 +677,57 @@ fn dust_settings() -> ParticleSettings {
 
 impl Demo {
     /// Build the whole courtyard.
-    fn new(engine: &mut Engine, args: &Args) -> Demo {
+    fn new(engine: &mut Engine, args: &Args) -> Self {
         let device = engine.gpu.device.clone();
         let sky = twilight_sky();
 
         // ---- static geometry -------------------------------------------
-        let floor_mesh = engine.renderer.add_mesh(GpuMesh::new(&device, &floor_builder()));
+        let floor_mesh = engine
+            .renderer
+            .add_mesh(GpuMesh::new(&device, &floor_builder()));
         let floor_mat = engine.renderer.add_material(
             Material::new(TexId::ConcreteFloor)
                 .tinted([1.15, 1.16, 1.22, 1.0])
                 .rough(0.88),
         );
-        let wet_mesh = engine.renderer.add_mesh(GpuMesh::new(&device, &wet_builder()));
+        let wet_mesh = engine
+            .renderer
+            .add_mesh(GpuMesh::new(&device, &wet_builder()));
         let wet_mat = engine.renderer.add_material(
             Material::new(TexId::ConcreteFloor)
                 .tinted([0.55, 0.60, 0.78, 1.0])
                 .rough(0.08)
                 .metal(0.35),
         );
-        let pool_bed_mesh = engine.renderer.add_mesh(GpuMesh::new(&device, &pool_bed_builder()));
+        let pool_bed_mesh = engine
+            .renderer
+            .add_mesh(GpuMesh::new(&device, &pool_bed_builder()));
         let pool_bed_mat = engine.renderer.add_material(
             Material::new(TexId::Tile)
                 .tinted([0.06, 0.07, 0.10, 1.0])
                 .rough(0.55),
         );
-        let water_mesh = engine.renderer.add_mesh(GpuMesh::new(&device, &water_builder()));
+        let water_mesh = engine
+            .renderer
+            .add_mesh(GpuMesh::new(&device, &water_builder()));
         let water_mat = engine.renderer.add_material(
             Material::new(TexId::Tile)
                 .tinted([0.10, 0.15, 0.24, 1.0])
                 .rough(0.05)
                 .metal(1.0),
         );
-        let coping_mesh = engine.renderer.add_mesh(GpuMesh::new(&device, &coping_builder()));
+        let coping_mesh = engine
+            .renderer
+            .add_mesh(GpuMesh::new(&device, &coping_builder()));
         let coping_mat = engine.renderer.add_material(
             Material::new(TexId::MetalPlate)
                 .tinted([0.22, 0.22, 0.26, 1.0])
                 .rough(0.25)
                 .metal(0.9),
         );
-        let brazier_mesh = engine.renderer.add_mesh(GpuMesh::new(&device, &brazier_builder()));
+        let brazier_mesh = engine
+            .renderer
+            .add_mesh(GpuMesh::new(&device, &brazier_builder()));
         let brazier_mat = engine.renderer.add_material(
             Material::new(TexId::Rust)
                 .tinted([1.10, 0.62, 0.30, 1.0])
@@ -734,13 +786,18 @@ impl Demo {
         ];
         let mut banners = Vec::new();
         for (i, &(cx, cy, yaw)) in mounts.iter().enumerate() {
-            let model = Mat4::translation(Vec3::new(cx, cy, COLUMN_TOP - 12.0)) * Mat4::rotation_z(yaw);
+            let model =
+                Mat4::translation(Vec3::new(cx, cy, COLUMN_TOP - 12.0)) * Mat4::rotation_z(yaw);
             let mesh = engine.renderer.add_mesh(GpuMesh::dynamic(
                 &device,
-                banner_mb.vertex_count() as u64,
-                banner_mb.index_count() as u64,
+                u64::from(banner_mb.vertex_count()),
+                u64::from(banner_mb.index_count()),
             ));
-            spawn_node(engine, &format!("banner_{i}"), Vec3::new(cx, cy, COLUMN_TOP - 12.0));
+            spawn_node(
+                engine,
+                &format!("banner_{i}"),
+                Vec3::new(cx, cy, COLUMN_TOP - 12.0),
+            );
             banners.push(Banner {
                 model,
                 base: banner_mb.vertices.clone(),
@@ -786,7 +843,7 @@ impl Demo {
             // Colour over life: interpolate the bucket tint between the birth
             // and death colours and give it enough emissive to read as fire.
             let t = (b as f32 + 0.5) / PARTICLE_BUCKETS as f32;
-            let mixc = |a: f32, b: f32| a + (b - a) * t;
+            let mixc = |a: f32, b: f32| (b - a).mul_add(t, a);
             let mat = engine.renderer.add_material(
                 Material::new(TexId::Sand)
                     .tinted([mixc(1.0, 0.70), mixc(0.86, 0.30), mixc(0.48, 0.10), 1.0])
@@ -801,7 +858,11 @@ impl Demo {
         // ---- physics ----------------------------------------------------
         // A static floor collider under everything, so the props settle on the
         // courtyard instead of falling forever.
-        engine.physics.add_box(Vec3::new(0.0, 0.0, -60.0), Vec3::new(2000.0, 2000.0, 60.0), 0.0);
+        engine.physics.add_box(
+            Vec3::new(0.0, 0.0, -60.0),
+            Vec3::new(2000.0, 2000.0, 60.0),
+            0.0,
+        );
         spawn_node(engine, "floor", Vec3::ZERO);
         spawn_node(engine, "pool", Vec3::new(0.0, 0.0, WATER_Z));
         spawn_node(engine, "braziers", Vec3::new(0.0, -COLUMN_ROW, COLUMN_TOP));
@@ -813,13 +874,28 @@ impl Demo {
             Vec3::new(372.0, 362.0, CRATE_DROP + 60.0),
         ];
         for (i, pos) in crate_spots.iter().enumerate() {
-            props.push(add_prop(engine, *pos, PropShape::Crate, false, &format!("crate_{i}")));
+            props.push(add_prop(
+                engine,
+                *pos,
+                PropShape::Crate,
+                false,
+                &format!("crate_{i}"),
+            ));
         }
-        for (i, pos) in [Vec3::new(-470.0, 340.0, SPHERE_DROP), Vec3::new(470.0, -340.0, SPHERE_DROP)]
-            .into_iter()
-            .enumerate()
+        for (i, pos) in [
+            Vec3::new(-470.0, 340.0, SPHERE_DROP),
+            Vec3::new(470.0, -340.0, SPHERE_DROP),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            props.push(add_prop(engine, pos, PropShape::Sphere, false, &format!("sphere_{i}")));
+            props.push(add_prop(
+                engine,
+                pos,
+                PropShape::Sphere,
+                false,
+                &format!("sphere_{i}"),
+            ));
         }
         let platform = add_prop(
             engine,
@@ -873,11 +949,18 @@ impl Demo {
 
         // ---- ray tracing ------------------------------------------------
         let tlas = build_tlas(&columns, &props, &platform);
-        let reflection_path = if engine.caps.ray_traced() { "ray-traced" } else { "screen-space" };
+        let reflection_path = if engine.caps.ray_traced() {
+            "ray-traced"
+        } else {
+            "screen-space"
+        };
         let prop_aabbs: Vec<Aabb> = props
             .iter()
             .map(|p| Aabb::from_center_extents(p.rest, p.half))
-            .chain(std::iter::once(Aabb::from_center_extents(platform.rest, platform.half)))
+            .chain(std::iter::once(Aabb::from_center_extents(
+                platform.rest,
+                platform.half,
+            )))
             .collect();
 
         // ---- post -------------------------------------------------------
@@ -926,7 +1009,7 @@ impl Demo {
         let _irradiance = sky::build_irradiance(&sky, 16, 0.0);
         let _prefiltered = sky::build_prefiltered(&sky, 16, 4, 0.0);
 
-        Demo {
+        Self {
             floor_mesh,
             floor_mat,
             wet_mesh,
@@ -995,10 +1078,10 @@ impl Demo {
         if self.clip_epoch >= CLIP_SWITCH_SECS {
             self.clip_epoch -= CLIP_SWITCH_SECS;
             // Alternate between the idle sway and the gust.
-            let next = if self.animator.current == 0 { 1 } else { 0 };
+            let next = usize::from(self.animator.current == 0);
             self.animator.play(next);
         }
-        for sim in self.sims.iter_mut() {
+        for sim in &mut self.sims {
             sim.step(dt);
         }
         // The dust field is a burst: re-arm it every DUST_PERIOD so the
@@ -1009,13 +1092,13 @@ impl Demo {
             let origin = Vec3::new(
                 (epoch * 137.0).sin() * 600.0,
                 (epoch * 91.0).cos() * 480.0,
-                150.0 + (epoch * 53.0).sin() * 90.0,
+                (epoch * 53.0).sin().mul_add(90.0, 150.0),
             );
             self.sims[self.dust_index].emit(origin, Vec3::Z, DUST_BURST);
         }
-        self.platform_phase += dt * 0.5;
-        let x = 620.0 + self.platform_phase.cos() * 260.0;
-        let z = 44.0 + self.platform_phase.sin() * 26.0;
+        self.platform_phase = dt.mul_add(0.5, self.platform_phase);
+        let x = self.platform_phase.cos().mul_add(260.0, 620.0);
+        let z = self.platform_phase.sin().mul_add(26.0, 44.0);
         self.platform.motion = Vec3::new(x, -620.0, z);
     }
 
@@ -1037,8 +1120,9 @@ impl Demo {
         let screen = Vec2::new(engine.width as f32, engine.height as f32);
         let queue = engine.gpu.queue.clone();
         let mut total_visible = 0;
-        for column in self.columns.iter_mut() {
-            let visible = meshlet::cull_clusters(&column.data.clusters, vp, engine.camera.eye, screen);
+        for column in &mut self.columns {
+            let visible =
+                meshlet::cull_clusters(&column.data.clusters, vp, engine.camera.eye, screen);
             column.visible = visible.len();
             total_visible += visible.len();
             column.scratch_verts.clear();
@@ -1049,7 +1133,9 @@ impl Demo {
                 };
                 let v0 = cluster.vertex_start as usize;
                 let v1 = v0 + cluster.vertex_count as usize;
-                column.scratch_verts.extend_from_slice(&column.data.vertex_buffer[v0..v1]);
+                column
+                    .scratch_verts
+                    .extend_from_slice(&column.data.vertex_buffer[v0..v1]);
                 let i0 = cluster.index_start as usize;
                 let i1 = i0 + cluster.index_count as usize;
                 let base = column.scratch_verts.len() as u32 - cluster.vertex_count;
@@ -1074,9 +1160,8 @@ impl Demo {
             .animator
             .clips
             .get(self.animator.current)
-            .map(|c| c.name.clone())
-            .unwrap_or_default();
-        for banner in self.banners.iter_mut() {
+            .map_or_default(|c| c.name.clone());
+        for banner in &mut self.banners {
             for (i, local) in locals.iter().enumerate() {
                 let parent = self.skeleton.bones[i].parent;
                 banner.posed[i] = if parent < 0 {
@@ -1125,14 +1210,14 @@ impl Demo {
     fn upload_particles(&mut self, engine: &mut Engine) {
         let right = engine.camera.right();
         let up = engine.camera.up();
-        for v in self.particle_verts.iter_mut() {
+        for v in &mut self.particle_verts {
             v.clear();
         }
         let mut alive = 0;
         let mut dust = 0;
         for (s, sim) in self.sims.iter().enumerate() {
             let is_dust = s == self.dust_index;
-            for p in sim.particles.iter() {
+            for p in &sim.particles {
                 if !p.alive() {
                     continue;
                 }
@@ -1190,7 +1275,10 @@ impl Demo {
             let rotation = if prop.kinematic {
                 [0.0, 0.0, 0.0, 1.0]
             } else {
-                engine.physics.rotation(prop.handle).unwrap_or([0.0, 0.0, 0.0, 1.0])
+                engine
+                    .physics
+                    .rotation(prop.handle)
+                    .unwrap_or([0.0, 0.0, 0.0, 1.0])
             };
             if !prop.kinematic {
                 settled.push(position.z);
@@ -1218,8 +1306,11 @@ impl Demo {
     fn cull_and_measure(&mut self, engine: &mut Engine) {
         let vp = engine.camera.view_proj();
         let inv_vp = vp.inverse();
-        let spheres: Vec<(Vec3, f32)> = self.lights.iter().map(|l| (l.position, l.radius)).collect();
-        let pairs = self.grid.cull_lights(&spheres, vp, inv_vp, engine.camera.eye);
+        let spheres: Vec<(Vec3, f32)> =
+            self.lights.iter().map(|l| (l.position, l.radius)).collect();
+        let pairs = self
+            .grid
+            .cull_lights(&spheres, vp, inv_vp, engine.camera.eye);
         let mut clusters = std::collections::HashSet::new();
         for &(cluster, _) in &pairs {
             clusters.insert(cluster);
@@ -1262,12 +1353,16 @@ impl Demo {
         // The coverage drives the water's roughness, so the two paths give the
         // pool a different look: a mirror when the colonnade fills the
         // reflection, a rougher sheen when it does not.
-        let coverage = if samples > 0 { hits as f32 / samples as f32 } else { 0.0 };
+        let coverage = if samples > 0 {
+            hits as f32 / samples as f32
+        } else {
+            0.0
+        };
         engine.renderer.update_material(
             self.water_mat,
             Material::new(TexId::Tile)
                 .tinted([0.10, 0.15, 0.24, 1.0])
-                .rough(0.11 - coverage * 0.09)
+                .rough(f32::mul_add(coverage, -0.09, 0.11))
                 .metal(1.0),
         );
     }
@@ -1316,7 +1411,11 @@ impl Demo {
 
         // The sky feeds the fog: the horizon colour the atmosphere actually puts
         // behind the colonnade.
-        let horizon = sky::sample_sky(&self.sky, Vec3::new(0.7, -0.7, 0.06).normalized(), self.sim_time);
+        let horizon = sky::sample_sky(
+            &self.sky,
+            Vec3::new(0.7, -0.7, 0.06).normalized(),
+            self.sim_time,
+        );
         SceneView {
             camera: engine.camera,
             sun_dir: sun_direction(),
@@ -1345,7 +1444,7 @@ fn add_prop(engine: &mut Engine, pos: Vec3, shape: PropShape, kinematic: bool, n
     engine.world.insert(entity, Transform::default());
     engine.world.insert(
         entity,
-        engine::ecs::RigidBody {
+        rusty::ecs::RigidBody {
             mass: match shape {
                 PropShape::Crate => 40.0,
                 PropShape::Sphere => 25.0,
@@ -1381,20 +1480,28 @@ fn add_prop(engine: &mut Engine, pos: Vec3, shape: PropShape, kinematic: bool, n
         PropShape::Crate => mb.box_at(Vec3::ZERO, half),
         PropShape::Sphere => mb.ico(Vec3::ZERO, SPHERE_RADIUS, 1),
         PropShape::Platform => mb.box_at(Vec3::ZERO, half),
-    };
-    for v in mb.vertices.iter_mut() {
+    }
+    for v in &mut mb.vertices {
         let p = Vec3::new(v.pos[0], v.pos[1], v.pos[2]);
         v.uv = [p.x / tile + 0.5, (p.y + p.z) / tile];
     }
     let material = engine.renderer.add_material(match shape {
-        PropShape::Crate => Material::new(TexId::Wood).tinted([0.55, 0.38, 0.22, 1.0]).rough(0.72),
-        PropShape::Sphere => Material::new(TexId::HexPanel).tinted([0.70, 0.52, 0.20, 1.0]).rough(0.22).metal(0.9),
-        PropShape::Platform => Material::new(TexId::HexPanel).tinted([0.35, 0.42, 0.58, 1.0]).rough(0.28).metal(0.9),
+        PropShape::Crate => Material::new(TexId::Wood)
+            .tinted([0.55, 0.38, 0.22, 1.0])
+            .rough(0.72),
+        PropShape::Sphere => Material::new(TexId::HexPanel)
+            .tinted([0.70, 0.52, 0.20, 1.0])
+            .rough(0.22)
+            .metal(0.9),
+        PropShape::Platform => Material::new(TexId::HexPanel)
+            .tinted([0.35, 0.42, 0.58, 1.0])
+            .rough(0.28)
+            .metal(0.9),
     });
     let mesh = engine.renderer.add_mesh(GpuMesh::dynamic(
         &device,
-        mb.vertex_count() as u64,
-        mb.index_count() as u64,
+        u64::from(mb.vertex_count()),
+        u64::from(mb.index_count()),
     ));
     Prop {
         entity,
@@ -1418,7 +1525,9 @@ fn aabb_occluded(boxes: &[Aabb], origin: Vec3, target: Vec3) -> bool {
         return false;
     }
     let ray = Ray::new(origin, to_target / length);
-    boxes.iter().any(|b| b.ray_cast(&ray, length - 1e-3).is_some())
+    boxes
+        .iter()
+        .any(|b| b.ray_cast(&ray, length - 1e-3).is_some())
 }
 
 // ---- the static geometry builders ----------------------------------------
@@ -1438,12 +1547,22 @@ fn tiled_quad(hx: f32, hy: f32, z: f32, tile: f32) -> MeshBuilder {
 
 /// The concrete floor.
 fn floor_builder() -> MeshBuilder {
-    tiled_quad(FLOOR_HALF, FLOOR_HALF, 0.0, TexId::ConcreteFloor.world_tile())
+    tiled_quad(
+        FLOOR_HALF,
+        FLOOR_HALF,
+        0.0,
+        TexId::ConcreteFloor.world_tile(),
+    )
 }
 
 /// The wet patch: the same concrete, but smooth enough to reflect.
 fn wet_builder() -> MeshBuilder {
-    tiled_quad(WET_HALF.x, WET_HALF.y, 0.8, TexId::ConcreteFloor.world_tile())
+    tiled_quad(
+        WET_HALF.x,
+        WET_HALF.y,
+        0.8,
+        TexId::ConcreteFloor.world_tile(),
+    )
 }
 
 /// The dark tile bed under the water.
@@ -1464,16 +1583,28 @@ fn coping_builder() -> MeshBuilder {
     let mut add = |center: Vec3, half: Vec3| {
         let before = mb.vertices.len();
         mb.box_at(center, half);
-        for v in mb.vertices[before..].iter_mut() {
+        for v in &mut mb.vertices[before..] {
             let p = Vec3::new(v.pos[0], v.pos[1], v.pos[2]);
             v.uv = [p.x / tile, (p.y + p.z) / tile];
         }
     };
     let (hx, hy) = (POOL_HALF.x, POOL_HALF.y);
-    add(Vec3::new(0.0, hy + thickness * 0.5, 13.0), Vec3::new(hx + thickness, thickness * 0.5, 13.0));
-    add(Vec3::new(0.0, -hy - thickness * 0.5, 13.0), Vec3::new(hx + thickness, thickness * 0.5, 13.0));
-    add(Vec3::new(hx + thickness * 0.5, 0.0, 13.0), Vec3::new(thickness * 0.5, hy, 13.0));
-    add(Vec3::new(-hx - thickness * 0.5, 0.0, 13.0), Vec3::new(thickness * 0.5, hy, 13.0));
+    add(
+        Vec3::new(0.0, f32::mul_add(thickness, 0.5, hy), 13.0),
+        Vec3::new(hx + thickness, thickness * 0.5, 13.0),
+    );
+    add(
+        Vec3::new(0.0, f32::mul_add(thickness, -0.5, -hy), 13.0),
+        Vec3::new(hx + thickness, thickness * 0.5, 13.0),
+    );
+    add(
+        Vec3::new(f32::mul_add(thickness, 0.5, hx), 0.0, 13.0),
+        Vec3::new(thickness * 0.5, hy, 13.0),
+    );
+    add(
+        Vec3::new(f32::mul_add(thickness, -0.5, -hx), 0.0, 13.0),
+        Vec3::new(thickness * 0.5, hy, 13.0),
+    );
     mb
 }
 
@@ -1484,7 +1615,7 @@ fn brazier_builder() -> MeshBuilder {
     for &cx in &COLUMN_X {
         let before = mb.vertices.len();
         mb.ico(Vec3::new(cx, -COLUMN_ROW, COLUMN_TOP + 20.0), 34.0, 1);
-        for v in mb.vertices[before..].iter_mut() {
+        for v in &mut mb.vertices[before..] {
             let p = Vec3::new(v.pos[0], v.pos[1], v.pos[2]);
             v.uv = [p.x / tile, (p.y + p.z) / tile];
         }
@@ -1521,7 +1652,12 @@ fn build_tlas(columns: &[Column], props: &[Prop], platform: &Prop) -> TlasData {
         instances.push((blas, Mat4::translation(prop.rest)));
     }
     instances.push((3, Mat4::translation(platform.rest)));
-    raytrace::build_tlas(&instances).with_blas(vec![column_blas, crate_blas, sphere_blas, platform_blas])
+    raytrace::build_tlas(&instances).with_blas(vec![
+        column_blas,
+        crate_blas,
+        sphere_blas,
+        platform_blas,
+    ])
 }
 
 /// The shape a prop was built from, recovered from its half extents.
@@ -1543,14 +1679,28 @@ fn positions(mb: &MeshBuilder) -> Vec<[f32; 3]> {
 // ---- the diagnostic overlay ----------------------------------------------
 
 /// A thin rectangle along a segment, stamped in steps so it works at any angle.
-fn overlay_line(cmds: &mut OverlayCmds, x0: f32, y0: f32, x1: f32, y1: f32, t: f32, color: [f32; 4]) {
+fn overlay_line(
+    cmds: &mut OverlayCmds,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    t: f32,
+    color: [f32; 4],
+) {
     let dx = x1 - x0;
     let dy = y1 - y0;
-    let len = (dx * dx + dy * dy).sqrt();
+    let len = dx.hypot(dy);
     let steps = ((len / (t * 0.5)).ceil().max(1.0)) as usize;
     for i in 0..=steps {
         let u = i as f32 / steps as f32;
-        cmds.rect(x0 + dx * u - t * 0.5, y0 + dy * u - t * 0.5, t, t, color);
+        cmds.rect(
+            t.mul_add(-0.5, dx.mul_add(u, x0)),
+            t.mul_add(-0.5, dy.mul_add(u, y0)),
+            t,
+            t,
+            color,
+        );
     }
 }
 
@@ -1560,7 +1710,7 @@ fn overlay_circle(cmds: &mut OverlayCmds, cx: f32, cy: f32, r: f32, t: f32, colo
     let mut previous = (cx + r, cy);
     for i in 1..=segments {
         let a = i as f32 / segments as f32 * std::f32::consts::TAU;
-        let point = (cx + r * a.cos(), cy + r * a.sin());
+        let point = (r.mul_add(a.cos(), cx), r.mul_add(a.sin(), cy));
         overlay_line(cmds, previous.0, previous.1, point.0, point.1, t, color);
         previous = point;
     }
@@ -1573,8 +1723,8 @@ fn project(vp: Mat4, width: f32, height: f32, p: Vec3) -> Option<(f32, f32)> {
         return None;
     }
     Some((
-        (clip.x / clip.w * 0.5 + 0.5) * width,
-        (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * height,
+        (clip.x / clip.w).mul_add(0.5, 0.5) * width,
+        (1.0 - (clip.y / clip.w).mul_add(0.5, 0.5)) * height,
     ))
 }
 
@@ -1604,8 +1754,19 @@ fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
     for i in 0..bands {
         let top = height * i as f32 / bands as f32;
         let bottom = height * (i + 1) as f32 / bands as f32;
-        cmds.rect_outline(4.0, top + 2.0, width - 8.0, bottom - top - 4.0, 1.0, cascade_color);
-        let near = if i == 0 { engine.camera.near } else { demo.cascades.splits[i - 1] };
+        cmds.rect_outline(
+            4.0,
+            top + 2.0,
+            width - 8.0,
+            bottom - top - 4.0,
+            1.0,
+            cascade_color,
+        );
+        let near = if i == 0 {
+            engine.camera.near
+        } else {
+            demo.cascades.splits[i - 1]
+        };
         cmds.text_shadowed(
             10.0,
             top + 4.0,
@@ -1639,7 +1800,10 @@ fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
     let right = engine.camera.right();
     let up = engine.camera.up();
     let corner = |d: f32, sx: f32, sy: f32| {
-        engine.camera.eye + dir * d + right * (sx * d * tan * engine.camera.aspect) + up * (sy * d * tan)
+        engine.camera.eye
+            + dir * d
+            + right * (sx * d * tan * engine.camera.aspect)
+            + up * (sy * d * tan)
     };
     let near = [
         corner(engine.camera.near, -1.0, -1.0),
@@ -1657,7 +1821,9 @@ fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
         for i in 0..4 {
             let a = ring[i];
             let b = ring[(i + 1) % 4];
-            if let (Some(p), Some(q)) = (project(vp, width, height, a), project(vp, width, height, b)) {
+            if let (Some(p), Some(q)) =
+                (project(vp, width, height, a), project(vp, width, height, b))
+            {
                 overlay_line(cmds, p.0, p.1, q.0, q.1, 1.5, frustum_color);
             }
         }
@@ -1690,12 +1856,13 @@ fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
         cmds,
         y,
         &format!(
-            "reflections={} shadows={}x{} cascades={} atlas={}",
+            "reflections={} shadows={}x{} cascades={} atlas={}x{}",
             demo.reflection_path,
             RENDERER_SHADOW_MAP,
             RENDERER_SHADOW_MAP,
             bands,
-            format!("{}x{}", demo.atlas.width, demo.atlas.height)
+            demo.atlas.width,
+            demo.atlas.height
         ),
     );
     y = line(
@@ -1720,7 +1887,14 @@ fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
             demo.animator.blend
         ),
     );
-    let _ = line(cmds, y, &format!("physics bodies={} colliders={}", demo.body_count, demo.collider_count));
+    let _ = line(
+        cmds,
+        y,
+        &format!(
+            "physics bodies={} colliders={}",
+            demo.body_count, demo.collider_count
+        ),
+    );
 }
 
 // ---- evidence printing ---------------------------------------------------
@@ -1729,18 +1903,25 @@ fn print_capabilities(engine: &Engine) {
     let c = &engine.caps;
     println!(
         "demo: caps ray_tracing={} ray_query={} mesh_shaders={} compute={} adapter={} device={} backend={}",
-        c.ray_tracing_pipelines, c.ray_query, c.mesh_shaders, c.compute, c.adapter_name, c.device_type, c.backend
+        c.ray_tracing_pipelines,
+        c.ray_query,
+        c.mesh_shaders,
+        c.compute,
+        c.adapter_name,
+        c.device_type,
+        c.backend
     );
 }
 
 fn print_paths(demo: &Demo) {
     println!(
-        "demo: reflections={} shadows=shadow_map({}x{} cascaded) cascades={} atlas={}",
+        "demo: reflections={} shadows=shadow_map({}x{} cascaded) cascades={} atlas={}x{}",
         demo.reflection_path,
         RENDERER_SHADOW_MAP,
         RENDERER_SHADOW_MAP,
         demo.cascades.views.len(),
-        format!("{}x{}", demo.atlas.width, demo.atlas.height),
+        demo.atlas.width,
+        demo.atlas.height,
     );
 }
 
@@ -1749,7 +1930,7 @@ fn print_scene_nodes(engine: &Engine, args: &Args) {
         return;
     }
     let mut nodes = engine.scene.nodes();
-    nodes.sort_by(|a, b| engine.scene.name(*a).cmp(&engine.scene.name(*b)));
+    nodes.sort_by_key(|a| engine.scene.name(*a));
     for node in nodes {
         let p = engine.scene.position(node);
         println!(
@@ -1765,12 +1946,13 @@ fn print_scene_nodes(engine: &Engine, args: &Args) {
 /// The per-second and final evidence line.
 fn print_evidence(demo: &Demo, frames: u32, sim_time: f32, avg_ms: f64, worst_ms: f32, tag: &str) {
     println!(
-        "demo: {tag}={}s reflections={} shadows=cascaded({}x{} atlas {}) particles=embers={} dust={} anim=banner {} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} cluster_grid={} clusters_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
+        "demo: {tag}={}s reflections={} shadows=cascaded({}x{} atlas {}x{}) particles=embers={} dust={} anim=banner {} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} cluster_grid={} clusters_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
         sim_time,
         demo.reflection_path,
         demo.cascades.views.len(),
         demo.shadow_resolution,
-        format!("{}x{}", demo.atlas.width, demo.atlas.height),
+        demo.atlas.width,
+        demo.atlas.height,
         demo.embers_alive(),
         demo.last_dust,
         demo.clip_name,
@@ -1845,7 +2027,12 @@ fn apply_preset(engine: &mut Engine, preset: Preset) {
 }
 
 /// Run one frame's simulation, upload and draw, timing each half.
-fn run_frame(engine: &mut Engine, state: &Arc<Mutex<Demo>>, overlay: Option<&mut Overlay>, with_overlay: bool) {
+fn run_frame(
+    engine: &mut Engine,
+    state: &Arc<Mutex<Demo>>,
+    overlay: Option<&mut Overlay>,
+    with_overlay: bool,
+) {
     let mut s = state.lock().unwrap();
     let mut profiler = std::mem::replace(&mut s.profiler, Profiler::new());
     profiler.begin(s.frame);
@@ -1865,14 +2052,12 @@ fn run_frame(engine: &mut Engine, state: &Arc<Mutex<Demo>>, overlay: Option<&mut
         t.elapsed().as_secs_f32() * 1000.0
     };
     profiler.scope("render", render_ms);
-    if with_overlay {
-        if let Some(overlay) = overlay {
-            let _o = ProfileScope::new(&mut profiler, "overlay");
-            overlay.begin(engine.width as f32, engine.height as f32);
-            draw_overlay_commands(overlay, engine, &s);
-            let target = engine.renderer.offscreen_view();
-            overlay.draw(&mut engine.renderer, &target);
-        }
+    if with_overlay && let Some(overlay) = overlay {
+        let _o = ProfileScope::new(&mut profiler, "overlay");
+        overlay.begin(engine.width as f32, engine.height as f32);
+        draw_overlay_commands(overlay, engine, &s);
+        let target = engine.renderer.offscreen_view();
+        overlay.draw(&mut engine.renderer, &target);
     }
     profiler.end();
     s.frame += 1;
@@ -1887,13 +2072,19 @@ fn run_offscreen(args: &Args) {
     apply_preset(&mut engine, args.preset);
     if let Some(path) = &args.load_scene {
         match engine.load_scene(path) {
-            Ok(()) => println!("demo: scene_loaded nodes={} path={path}", engine.scene.nodes().len()),
+            Ok(()) => println!(
+                "demo: scene_loaded nodes={} path={path}",
+                engine.scene.nodes().len()
+            ),
             Err(e) => fail(&format!("load-scene: {e}")),
         }
     }
     if let Some(path) = &args.save_scene {
         match engine.save_scene(path) {
-            Ok(()) => println!("demo: scene_saved nodes={} path={path}", engine.scene.nodes().len()),
+            Ok(()) => println!(
+                "demo: scene_saved nodes={} path={path}",
+                engine.scene.nodes().len()
+            ),
             Err(e) => fail(&format!("save-scene: {e}")),
         }
     }
@@ -1902,7 +2093,9 @@ fn run_offscreen(args: &Args) {
     print_paths(&demo);
 
     let state = Arc::new(Mutex::new(demo));
-    engine.world.schedule_system("demo", vec![], demo_system(Arc::clone(&state)));
+    engine
+        .world
+        .schedule_system("demo", vec![], demo_system(Arc::clone(&state)));
     let mut overlay = (args.preset == Preset::Overlay).then(|| Overlay::new(&engine.renderer));
 
     let mut sim_time = 0.0f32;
@@ -1915,12 +2108,24 @@ fn run_offscreen(args: &Args) {
         let t0 = Instant::now();
         engine.simulate(STEP);
         sim_time += STEP;
-        run_frame(&mut engine, &state, overlay.as_mut(), args.preset == Preset::Overlay);
+        run_frame(
+            &mut engine,
+            &state,
+            overlay.as_mut(),
+            args.preset == Preset::Overlay,
+        );
         done += 1;
         {
             let s = state.lock().unwrap();
             if sim_time >= next_evidence {
-                print_evidence(&s, done, sim_time, total_ms / done as f64, worst_ms, "t");
+                print_evidence(
+                    &s,
+                    done,
+                    sim_time,
+                    total_ms / f64::from(done),
+                    worst_ms,
+                    "t",
+                );
                 next_evidence += 1.0;
             }
         }
@@ -1931,10 +2136,19 @@ fn run_offscreen(args: &Args) {
 
     if let Some(path) = &args.screenshot {
         ensure_parent(path);
-        engine.write_screenshot(path).unwrap_or_else(|e| fail(&format!("screenshot: {e}")));
+        engine
+            .write_screenshot(path)
+            .unwrap_or_else(|e| fail(&format!("screenshot: {e}")));
     }
     let s = state.lock().unwrap();
-    print_evidence(&s, frames, sim_time, total_ms / frames as f64, worst_ms, "final");
+    print_evidence(
+        &s,
+        frames,
+        sim_time,
+        total_ms / f64::from(frames),
+        worst_ms,
+        "final",
+    );
     print_profiler(&s.profiler);
     print_final(&s);
 }
@@ -1965,7 +2179,9 @@ struct App {
 impl App {
     /// Orbit, pan, zoom, fly and the toggles, read from one frame of input.
     fn frame_input(&mut self) {
-        let Some(engine) = self.engine.as_mut() else { return };
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
         let input = engine.input_state().clone();
         if input.button_down(Button::Middle) {
             let (dx, dy) = input.mouse_delta;
@@ -1973,14 +2189,15 @@ impl App {
                 // Pan: move the orbit target along the camera's right and up.
                 let scale = self.orbit_dist * 0.0016;
                 self.orbit_target = self.orbit_target - engine.camera.right() * dx * scale;
-                self.orbit_target = self.orbit_target + engine.camera.up() * dy * scale;
+                self.orbit_target += engine.camera.up() * dy * scale;
             } else {
-                self.orbit_yaw -= dx * 0.005;
-                self.orbit_pitch = (self.orbit_pitch - dy * 0.005).clamp(-1.4, 1.4);
+                self.orbit_yaw = f32::mul_add(dx, -0.005, self.orbit_yaw);
+                self.orbit_pitch = f32::mul_add(dy, -0.005, self.orbit_pitch).clamp(-1.4, 1.4);
             }
         }
         if input.scroll != 0.0 {
-            self.orbit_dist = (self.orbit_dist * (1.0 - input.scroll * 0.1)).clamp(120.0, 6000.0);
+            self.orbit_dist =
+                (self.orbit_dist * f32::mul_add(input.scroll, -0.1, 1.0)).clamp(120.0, 6000.0);
         }
         if input.was_pressed(Key::G) {
             self.grid_on = !self.grid_on;
@@ -2012,7 +2229,7 @@ impl App {
             let speed = 620.0 * STEP;
             let mut move_vec = Vec3::ZERO;
             if input.is_down(Key::W) {
-                move_vec = move_vec + engine.camera.dir();
+                move_vec += engine.camera.dir();
             }
             if input.is_down(Key::S) {
                 move_vec = move_vec - engine.camera.dir();
@@ -2021,10 +2238,10 @@ impl App {
                 move_vec = move_vec - engine.camera.right();
             }
             if input.is_down(Key::D) {
-                move_vec = move_vec + engine.camera.right();
+                move_vec += engine.camera.right();
             }
             if move_vec.length_sq() > 0.0 {
-                engine.camera.eye = engine.camera.eye + move_vec.normalized() * speed;
+                engine.camera.eye += move_vec.normalized() * speed;
                 self.orbit_target = engine.camera.eye + engine.camera.dir() * self.orbit_dist;
             }
         }
@@ -2036,8 +2253,12 @@ impl App {
 
     /// `.` steps exactly one frame while paused.
     fn step_one_frame(&mut self) {
-        let Some(engine) = self.engine.as_mut() else { return };
-        let Some(state) = self.state.as_ref() else { return };
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
         engine.simulate(STEP);
         self.sim_time += STEP;
         run_frame(engine, state, None, false);
@@ -2053,12 +2274,18 @@ impl ApplicationHandler for App {
             .create_window(WindowAttributes::default().with_title(NAME))
             .unwrap_or_else(|e| fail(&format!("window: {e}")));
         let display = el.owned_display_handle();
-        let mut engine = Engine::new(Some(window), Some(display), self.args.width, self.args.height, STEP, 2);
-        let size = engine
-            .window
-            .as_ref()
-            .map(|w| w.inner_size())
-            .unwrap_or(winit::dpi::PhysicalSize::new(self.args.width, self.args.height));
+        let mut engine = Engine::new(
+            Some(window),
+            Some(display),
+            self.args.width,
+            self.args.height,
+            STEP,
+            2,
+        );
+        let size = engine.window.as_ref().map_or(
+            winit::dpi::PhysicalSize::new(self.args.width, self.args.height),
+            winit::window::Window::inner_size,
+        );
         engine.resize(size.width.max(1), size.height.max(1));
         let demo = Demo::new(&mut engine, &self.args);
         apply_preset(&mut engine, self.preset);
@@ -2070,7 +2297,9 @@ impl ApplicationHandler for App {
         self.orbit_pitch = pitch;
         let overlay = Overlay::new(&engine.renderer);
         let state = Arc::new(Mutex::new(demo));
-        engine.world.schedule_system("demo", vec![], demo_system(Arc::clone(&state)));
+        engine
+            .world
+            .schedule_system("demo", vec![], demo_system(Arc::clone(&state)));
         print_capabilities(&engine);
         print_paths(&state.lock().unwrap());
         self.engine = Some(engine);
@@ -2081,15 +2310,17 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         // The period key is the engine's "step one frame", and the engine's key
         // mapper folds it into `Key::Unknown`, so it is caught here first.
-        if let WindowEvent::KeyboardInput { event, .. } = &event {
-            if let winit::keyboard::Key::Character(c) = &event.logical_key {
-                if c == "." && event.state == winit::event::ElementState::Pressed {
-                    self.step_one_frame();
-                    return;
-                }
-            }
+        if let WindowEvent::KeyboardInput { event, .. } = &event
+            && let winit::keyboard::Key::Character(c) = &event.logical_key
+            && c == "."
+            && event.state == winit::event::ElementState::Pressed
+        {
+            self.step_one_frame();
+            return;
         }
-        let Some(engine) = self.engine.as_mut() else { return };
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(size) => engine.resize(size.width.max(1), size.height.max(1)),
@@ -2100,9 +2331,15 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
         let tick_start = Instant::now();
         self.frame_input();
-        let Some(engine) = self.engine.as_mut() else { return };
-        let Some(state) = self.state.as_ref() else { return };
-        let Some(overlay) = self.overlay.as_mut() else { return };
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        let Some(overlay) = self.overlay.as_mut() else {
+            return;
+        };
         if !self.paused {
             engine.simulate(STEP);
             self.sim_time += STEP;
@@ -2120,7 +2357,11 @@ impl ApplicationHandler for App {
                 s.cull_and_measure(engine);
             }
             if self.sim_time >= self.next_evidence {
-                let avg = if self.frames > 0 { self.total_ms / self.frames as f64 } else { 0.0 };
+                let avg = if self.frames > 0 {
+                    self.total_ms / f64::from(self.frames)
+                } else {
+                    0.0
+                };
                 print_evidence(&s, self.frames, self.sim_time, avg, self.worst_ms, "t");
                 self.next_evidence += 1.0;
             }
@@ -2183,7 +2424,9 @@ fn run_windowed(args: &Args) {
         orbit_dist: 2000.0,
         orbit_target: Vec3::ZERO,
     };
-    event_loop.run_app(&mut app).unwrap_or_else(|e| fail(&format!("run: {e}")));
+    event_loop
+        .run_app(&mut app)
+        .unwrap_or_else(|e| fail(&format!("run: {e}")));
 }
 
 fn main() {

@@ -1,0 +1,452 @@
+//! wgpu backend: device, queue, surface, swapchain and the camera.
+
+use crate::math::{Mat4, Vec3};
+use wgpu::util::DeviceExt;
+
+/// A first person camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub eye: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fov_y: f32,
+    pub aspect: f32,
+    pub near: f32,
+    pub far: f32,
+    /// View bob offset applied to the eye, in world units.
+    pub bob: Vec3,
+}
+
+impl Camera {
+    pub fn new(eye: Vec3, yaw: f32, pitch: f32, aspect: f32) -> Camera {
+        Camera {
+            eye,
+            yaw,
+            pitch,
+            fov_y: 90.0f32.to_radians(),
+            aspect,
+            near: 0.5,
+            far: 8192.0,
+            bob: Vec3::ZERO,
+        }
+    }
+
+    /// View direction unit vector.
+    pub fn dir(&self) -> Vec3 {
+        Vec3::from_angles(self.yaw, self.pitch)
+    }
+
+    /// Right vector on the horizontal plane.
+    pub fn right(&self) -> Vec3 {
+        let (s, c) = self.yaw.sin_cos();
+        Vec3::new(-s, c, 0.0)
+    }
+
+    /// Up vector.
+    pub fn up(&self) -> Vec3 {
+        self.right().cross(self.dir()).normalized()
+    }
+
+    /// View-projection matrix.
+    pub fn view_proj(&self) -> Mat4 {
+        let eye = self.eye + self.bob;
+        let target = eye + self.dir();
+        Mat4::perspective(self.fov_y, self.aspect, self.near, self.far)
+            * Mat4::look_at(eye, target, Vec3::Z)
+    }
+
+    /// View matrix only.
+    pub fn view(&self) -> Mat4 {
+        let eye = self.eye + self.bob;
+        Mat4::look_at(eye, eye + self.dir(), Vec3::Z)
+    }
+}
+
+/// The GPU side of the engine: device, queue and the swapchain.
+pub struct Gpu {
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub surface: Option<wgpu::Surface<'static>>,
+    pub surface_format: wgpu::TextureFormat,
+    pub depth_format: wgpu::TextureFormat,
+    pub size: wgpu::Extent3d,
+    pub msaa_samples: u32,
+}
+
+impl Gpu {
+    /// Create the backend. With `window` it makes a presentable surface; with
+    /// `None` it renders offscreen, which is what the bench mode uses.
+    /// `display` is the winit owned display handle, which wgpu needs in order
+    /// to create a surface on some platforms.
+    pub fn new(
+        window: Option<&winit::window::Window>,
+        display: Option<winit::event_loop::OwnedDisplayHandle>,
+        width: u32,
+        height: u32,
+    ) -> Gpu {
+        let mut descriptor = match display {
+            Some(d) => wgpu::InstanceDescriptor::new_with_display_handle(Box::new(d)),
+            None => wgpu::InstanceDescriptor::new_without_display_handle(),
+        };
+        descriptor.backends = wgpu::Backends::all();
+        let instance = wgpu::Instance::new(descriptor);
+
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .expect("no wgpu adapter");
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("quake3rs device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            ..Default::default()
+        }))
+        .expect("no device");
+
+        // SAFETY: the caller keeps the window alive for as long as the surface
+        // is used; App holds an `Rc<Window>` for the whole run.
+        let surface = window.and_then(|w| {
+            let target = match unsafe { wgpu::SurfaceTargetUnsafe::from_window(w) } {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("quake3rs: no window handle for the surface: {e:?}");
+                    return None;
+                }
+            };
+            match unsafe { instance.create_surface_unsafe(target) } {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("quake3rs: surface creation failed: {e:?}");
+                    None
+                }
+            }
+        });
+
+        let surface_format = surface
+            .as_ref()
+            .map(|s| s.get_capabilities(&adapter).formats[0])
+            .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
+
+        let depth_format = wgpu::TextureFormat::Depth32Float;
+
+        let size = wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        };
+
+        Gpu {
+            instance,
+            adapter,
+            device,
+            queue,
+            surface,
+            surface_format,
+            depth_format,
+            size,
+            msaa_samples: 4,
+        }
+    }
+
+    /// Configure (or reconfigure) the swapchain for the current size.
+    pub fn configure(&mut self, width: u32, height: u32) {
+        self.size = wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        };
+        if let Some(surface) = &self.surface {
+            let caps = surface.get_capabilities(&self.adapter);
+            surface.configure(
+                &self.device,
+                &wgpu::SurfaceConfiguration {
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    format: caps.formats[0],
+                    color_space: wgpu::SurfaceColorSpace::Auto,
+                    width: self.size.width,
+                    height: self.size.height,
+                    present_mode: wgpu::PresentMode::Fifo,
+                    desired_maximum_frame_latency: 2,
+                    alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                    view_formats: vec![],
+                },
+            );
+        }
+    }
+
+    /// Create a depth texture of the given size.
+    pub fn depth_texture(&self, width: u32, height: u32, samples: u32) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("depth"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.depth_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    }
+
+    /// Create a colour render target.
+    pub fn color_texture(
+        &self,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        samples: u32,
+    ) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("color target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    }
+
+    pub fn texture_view(texture: &wgpu::Texture) -> wgpu::TextureView {
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// Upload CPU RGBA8 texels as a texture with a generated mip chain and
+    /// repeat sampling. `wgpu` expects every mip level in the upload, so the
+    /// chain is built here.
+    pub fn upload_texture(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        name: &str,
+    ) -> (wgpu::Texture, wgpu::Sampler, wgpu::TextureView) {
+        let data = build_mip_chain(width, height, rgba);
+        let mip_count = data.levels as u32;
+        let texture = self.device.create_texture_with_data(
+            &self.queue,
+            &wgpu::TextureDescriptor {
+                label: Some(name),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: mip_count,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(&data.bytes),
+        );
+        let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some(name),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        (texture, sampler, view)
+    }
+
+    /// Read the current swapchain texture.
+    pub fn current_frame(&self) -> wgpu::CurrentSurfaceTexture {
+        let surface = self.surface.as_ref().expect("no surface for current_frame");
+        surface.get_current_texture()
+    }
+}
+
+/// A generated mip chain: level 0 plus every halving level down to 1x1.
+pub struct MipChain {
+    pub bytes: Vec<u8>,
+    pub levels: usize,
+}
+
+/// Build a full mip chain from RGBA8 texels by box-averaging each 2x2 block.
+/// `wgpu` requires every level to be present in the upload, so this is done on
+/// the CPU once, at startup.
+pub fn build_mip_chain(width: u32, height: u32, rgba: &[u8]) -> MipChain {
+    let mut bytes = rgba.to_vec();
+    let mut levels = 1;
+    let (mut w, mut h) = (width as usize, height as usize);
+    while w > 1 || h > 1 {
+        let nw = (w / 2).max(1);
+        let nh = (h / 2).max(1);
+        let mut next = vec![0u8; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut sum = [0u32; 4];
+                let mut count = 0u32;
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        let sx = (x * 2 + dx).min(w - 1);
+                        let sy = (y * 2 + dy).min(h - 1);
+                        let i = (sy * w + sx) * 4;
+                        if i + 3 < bytes.len() {
+                            for c in 0..4 {
+                                sum[c] += bytes[i + c] as u32;
+                            }
+                            count += 1;
+                        }
+                    }
+                }
+                let o = (y * nw + x) * 4;
+                for c in 0..4 {
+                    // `count` is zero only when no source texel fell inside the
+                    // image, so the division is guarded rather than checked.
+                    next[o + c] = (sum[c] / count.max(1)) as u8;
+                }
+            }
+        }
+        bytes.extend_from_slice(&next);
+        w = nw;
+        h = nh;
+        levels += 1;
+    }
+    MipChain { bytes, levels }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mip chain built from a 4x4 checkerboard.
+    fn checker(w: u32, h: u32) -> Vec<u8> {
+        let mut v = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let on = (x + y) % 2 == 0;
+                let c = if on { 255 } else { 0 };
+                v.extend_from_slice(&[c, c, c, 255]);
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn mip_chain_has_the_right_level_count() {
+        let d = build_mip_chain(256, 256, &checker(256, 256));
+        assert_eq!(d.levels, 9, "256 -> 9 levels");
+        let d2 = build_mip_chain(4, 4, &checker(4, 4));
+        assert_eq!(d2.levels, 3, "4 -> 3 levels");
+        let d3 = build_mip_chain(1, 1, &checker(1, 1));
+        assert_eq!(d3.levels, 1);
+    }
+
+    #[test]
+    fn mip_chain_bytes_match_the_descriptor() {
+        let d = build_mip_chain(64, 32, &checker(64, 32));
+        // level 0: 64*32*4, level 1: 32*16*4, level 2: 16*8*4, ... down to 1x1.
+        let mut expected = 0usize;
+        let (mut w, mut h) = (64usize, 32usize);
+        loop {
+            expected += w * h * 4;
+            if w == 1 && h == 1 {
+                break;
+            }
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        assert_eq!(d.bytes.len(), expected, "{} vs {}", d.bytes.len(), expected);
+    }
+
+    #[test]
+    fn mip_chain_averages_down() {
+        // A solid white level 0 stays white all the way down.
+        let mut white = vec![0u8; 8 * 8 * 4];
+        for p in white.chunks_mut(4) {
+            p.copy_from_slice(&[255, 255, 255, 255]);
+        }
+        let d = build_mip_chain(8, 8, &white);
+        assert_eq!(d.levels, 4);
+        assert!(d.bytes.iter().all(|b| *b == 255));
+
+        // A checkerboard averages to grey in every 2x2 block.
+        let mut half = vec![0u8; 8 * 8 * 4];
+        for (i, p) in half.chunks_mut(4).enumerate() {
+            let x = (i % 8) as u32;
+            let y = (i / 8) as u32;
+            let c = if (x + y).is_multiple_of(2) { 255 } else { 0 };
+            p.copy_from_slice(&[c, c, c, 255]);
+        }
+        let d2 = build_mip_chain(8, 8, &half);
+        // Level 1 is 4x4 and every one of its texels averages a checkerboard.
+        let l1 = 8 * 8 * 4;
+        assert!((d2.bytes[l1] as i32 - 128).abs() <= 1, "averaged grey");
+        assert_eq!(d2.bytes[l1 + 3], 255, "alpha stays opaque");
+    }
+
+    #[test]
+    fn camera_basis_is_orthonormal() {
+        let c = Camera::new(Vec3::ZERO, 0.7, 0.3, 1.5);
+        let d = c.dir();
+        let r = c.right();
+        let u = c.up();
+        assert!((d.length() - 1.0).abs() < 1e-4);
+        assert!(d.dot(r).abs() < 1e-4);
+        assert!(d.dot(u).abs() < 1e-4);
+        assert!(r.dot(u).abs() < 1e-4);
+        assert!((r.length() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn camera_looks_along_its_direction() {
+        let c = Camera::new(Vec3::new(0.0, 0.0, 50.0), 0.0, 0.0, 1.0);
+        let vp = c.view_proj();
+        // A point far along the view direction projects near the centre.
+        let far = c.eye + c.dir() * 1000.0;
+        let ndc = vp.transform_point4(far);
+        assert!(ndc.x.abs() < 0.01 && ndc.y.abs() < 0.01, "{ndc:?}");
+        // The eye itself is at the near plane.
+        let near = vp.transform_point4(c.eye + c.dir() * c.near);
+        assert!((near.z / near.w + 1.0).abs() < 0.01, "{near:?}");
+    }
+
+    #[test]
+    fn camera_bob_moves_the_eye_only() {
+        let mut c = Camera::new(Vec3::ZERO, 0.0, 0.0, 1.0);
+        let still = c.view();
+        c.bob = Vec3::new(0.0, 0.0, 4.0);
+        let moved = c.view();
+        assert_ne!(still.m, moved.m);
+        // The eye position itself is untouched.
+        assert_eq!(c.eye, Vec3::ZERO);
+    }
+
+    #[test]
+    fn yaw_and_pitch_map_to_the_expected_directions() {
+        let c = Camera::new(Vec3::ZERO, 0.0, 0.0, 1.0);
+        assert!((c.dir() - Vec3::X).length() < 1e-4);
+        let c2 = Camera::new(Vec3::ZERO, std::f32::consts::FRAC_PI_2, 0.0, 1.0);
+        assert!((c2.dir() - Vec3::Y).length() < 1e-4);
+        let c3 = Camera::new(Vec3::ZERO, 0.0, std::f32::consts::FRAC_PI_2, 1.0);
+        assert!((c3.dir() - Vec3::Z).length() < 1e-4);
+    }
+}

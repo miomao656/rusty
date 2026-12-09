@@ -4,14 +4,14 @@ You own the whole `crates/editor` crate: `Cargo.toml` (already written),
 `src/main.rs` and whatever modules you add under `src/`.
 Do not touch anything outside `crates/editor/`.
 
-Read first: `crates/engine/src/lib.rs`, `crates/engine/src/engine.rs` (the API
-you drive), `crates/engine/src/ecs/mod.rs`, `crates/engine/src/scene/mod.rs`,
-`crates/engine/src/asset/mod.rs`, `crates/engine/src/render/mod.rs`,
-`crates/engine/src/reflect.rs`, `crates/engine/src/input.rs`,
-`crates/engine/src/jobs.rs` (the `Log` the console reads),
-`crates/engine/src/render/overlay.rs`.
+Read first: `crates/rusty/src/lib.rs`, `crates/rusty/src/engine.rs` (the API
+you drive), `crates/rusty/src/ecs/mod.rs`, `crates/rusty/src/scene/mod.rs`,
+`crates/rusty/src/asset/mod.rs`, `crates/rusty/src/render/mod.rs`,
+`crates/rusty/src/reflect.rs`, `crates/rusty/src/input.rs`,
+`crates/rusty/src/jobs.rs` (the `Log` the console reads),
+`crates/rusty/src/render/overlay.rs`.
 
-Dependencies are already declared: `engine`, `egui` 0.38, `egui_dock` 0.23,
+Dependencies are already declared: `rusty`, `egui` 0.38, `egui_dock` 0.23,
 `egui-wgpu` 0.38, `egui_extras` 0.38, `wgpu`, `winit`, `bytemuck`, `pollster`,
 `ron`, `serde`, `image`, `notify`.
 

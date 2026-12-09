@@ -28,26 +28,28 @@ pub enum Tab {
 
 impl Tab {
     /// The window title shown on the tab.
-    pub fn title(self) -> &'static str {
+    #[must_use]
+    pub const fn title(self) -> &'static str {
         match self {
-            Tab::Hierarchy => "Hierarchy",
-            Tab::Viewport => "Viewport",
-            Tab::Inspector => "Inspector",
-            Tab::Content => "Content",
-            Tab::Console => "Console",
-            Tab::Profiler => "Profiler",
+            Self::Hierarchy => "Hierarchy",
+            Self::Viewport => "Viewport",
+            Self::Inspector => "Inspector",
+            Self::Content => "Content",
+            Self::Console => "Console",
+            Self::Profiler => "Profiler",
         }
     }
 
     /// A stable sort key, used to assert a deterministic tab order in tests.
-    pub fn order(self) -> u8 {
+    #[must_use]
+    pub const fn order(self) -> u8 {
         match self {
-            Tab::Hierarchy => 0,
-            Tab::Viewport => 1,
-            Tab::Inspector => 2,
-            Tab::Content => 3,
-            Tab::Console => 4,
-            Tab::Profiler => 5,
+            Self::Hierarchy => 0,
+            Self::Viewport => 1,
+            Self::Inspector => 2,
+            Self::Content => 3,
+            Self::Console => 4,
+            Self::Profiler => 5,
         }
     }
 }
@@ -56,11 +58,13 @@ impl Tab {
 ///
 /// The bottom strip (Console and Profiler) is split off from this seed by
 /// [`build_dock_state`], so the main area starts with exactly these four.
+#[must_use]
 pub fn seed_tabs() -> Vec<Tab> {
     vec![Tab::Hierarchy, Tab::Viewport, Tab::Inspector, Tab::Content]
 }
 
 /// Every panel tab, in layout order.
+#[must_use]
 pub fn all_tabs() -> Vec<Tab> {
     vec![
         Tab::Hierarchy,
@@ -84,6 +88,7 @@ pub fn all_tabs() -> Vec<Tab> {
 /// │  Content  │       Console        │ Profiler  │
 /// └───────────┴──────────────────────┴───────────┘
 /// ```
+#[must_use]
 pub fn build_dock_state() -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::Hierarchy]);
     layout(&mut dock);
@@ -112,6 +117,7 @@ fn layout(dock: &mut DockState<Tab>) {
 }
 
 /// Collect every tab in the main surface, in tree traversal order.
+#[must_use]
 pub fn surface_tabs(dock: &DockState<Tab>) -> Vec<Tab> {
     dock.main_surface().tabs().copied().collect()
 }

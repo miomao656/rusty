@@ -4,11 +4,11 @@
 
 - **FPS fate**: deleted. The engine material inside it (math, brush collision,
   wgpu backend, mesh builder, overlay, bitmap font, procedural textures, sfx
-  synth, cpal mixer) is *promoted* into `crates/engine`; the gameplay layer
+  synth, cpal mixer) is *promoted* into `crates/rusty`; the gameplay layer
   (weapons, bots, match, map, HUD, tuning) is deleted.
 - **Editor**: egui 0.38 + egui_dock 0.23, with the 3D viewport rendered by the
   engine and embedded in the egui panel.
-- **Shape**: Cargo workspace — `crates/engine` (lib), `crates/editor` (bin),
+- **Shape**: Cargo workspace — `crates/rusty` (lib), `crates/editor` (bin),
   `examples/*` (bins).
 - **Technology**: all four lanes, ordered foundation-first.
 

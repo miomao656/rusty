@@ -1,46 +1,10 @@
 # Clippy configuration.
 #
-# The engine is held to `clippy::all` plus the pedantic and nursery groups, with
-# a short list of exemptions where the lint fights the design rather than the
-# code. Everything not listed here is a warning that fails the build.
-
-[lints.rust]
-unsafe_code = "deny"
-missing_docs = "warn"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-pedantic = { level = "warn", priority = -1 }
-nursery = { level = "warn", priority = -1 }
-cargo = { level = "warn", priority = -1 }
-
-# The engine deliberately returns owned vectors in hot paths where a slice would
-# force a lifetime through the whole render call.
-needless_pass_by_value = "allow"
-# Property descriptor tables and WGSL mirrors are long match arms by nature.
-wildcard_imports = "allow"
-# Some subsystems are trait objects by design.
-missing_errors_doc = "allow"
-missing_panics_doc = "allow"
-module_name_repetitions = "allow"
-# The math module mirrors a C-shaped API on purpose.
-# Coverage tests assert on counts and sizes, not on messages.
-expect_fun_call = "allow"
-# Integration tests build whole engines; the setup is legitimately verbose.
-too_many_lines = "allow"
-# Uniform mirrors are laid out to match WGSL, not to please the formatter.
-cast_possible_truncation = "allow"
-cast_precision_loss = "allow"
-cast_sign_loss = "allow"
-# GPU handles and indices are u32 by construction.
-cast_possible_wrap = "allow"
-# The engine's own error type is a String; a dedicated type is deferred.
-single_match_else = "allow"
-# Property accessors are a flat dispatch table.
-match_same_arms = "allow"
-# Vec allocation in the scene builder is deliberate.
-vec_init_then_push = "allow"
-# Trait objects are the seam; clippy prefers generics.
-ptr_as_ptr = "allow"
-# Debug output in the profiler and console is intentional.
-print_stderr = "allow"
+# Only clippy's own configuration keys belong here; lint *levels* live in the
+# workspace's `[workspace.lints.*]` tables in the root Cargo.toml, because
+# clippy.toml rejects a `[lints.*]` table outright.
+#
+# The engine is held to `clippy::all` plus the pedantic, nursery and cargo
+# groups, with a short list of exemptions where the lint fights the design
+# rather than the code. Everything not listed there is a warning that fails the
+# build.

@@ -1,0 +1,250 @@
+info: cargo-llvm-cov currently setting cfg(coverage); you can opt-out it by passing --no-cfg-coverage
+   Compiling rusty v0.1.0 (/Users/miomao/projects/engine/crates/rusty)
+   Compiling editor v0.1.0 (/Users/miomao/projects/engine/crates/editor)
+    Finished `test` profile [optimized + debuginfo] target(s) in 8.96s
+     Running unittests src/lib.rs (target/llvm-cov-target/debug/build/editor/b2fe7acd5d38b374/out/editor-b2fe7acd5d38b374)
+
+running 4 tests
+test gltf_export::tests::base64_matches_known_vectors ... ok
+test gltf_export::tests::unit_cube_has_24_vertices_and_36_indices ... ok
+test gltf_export::tests::export_produces_a_gltf_document ... ok
+test screenshot::tests::writes_a_valid_24bit_bmp ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/llvm-cov-target/debug/build/editor/b4ab3ce98ce666e8/out/editor-b4ab3ce98ce666e8)
+
+running 12 tests
+test tests::profiler_timeline_holds_n_frames_and_table_matches ... ok
+test tests::viewport_gizmo_helpers_agree ... ok
+test tests::inspector_rows_match_descriptor_kinds ... ok
+test tests::dock_state_starts_with_the_four_expected_tabs_in_order ... ok
+test tests::gizmo_drag_x_moves_only_x ... ok
+test tests::console_renders_the_last_fifty_and_filters_by_level ... ok
+test tests::bmp_writer_matches_the_screenshot_module ... ok
+test tests::content_browser_lists_every_asset_and_search_filters ... ok
+test tests::undo_redo_add_node_and_cap_at_two_hundred ... ok
+test tests::offscreen_path_runs_n_frames_and_writes_a_nonempty_bmp ... ok
+test tests::renaming_a_node_updates_the_hierarchy_label_and_the_scene ... ok
+test tests::selecting_a_node_sets_the_inspector_selection ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.66s
+
+     Running tests/coverage_app.rs (target/llvm-cov-target/debug/build/editor/6e04b2665b5f128b/out/coverage_app-6e04b2665b5f128b)
+
+running 22 tests
+test args_ignore_a_flag_with_no_value_after_it ... ok
+test args_parse_every_flag ... ok
+test egui_key_maps_every_named_and_character_key_it_cares_about ... ok
+test args_fall_back_to_defaults_when_everything_is_absent_or_malformed ... ok
+test open_scene_loads_a_saved_scene_and_reports_a_missing_file ... ok
+test tick_honours_play_pause_and_the_time_scale ... ok
+test wgpu30_screen_descriptor_carries_the_size_and_scale ... ok
+test select_inspector_selection_and_selected_center_agree ... ok
+test new_scene_clears_everything ... ok
+test run_windowed_frame_feeds_collected_winit_events_into_egui ... ok
+test winit_to_egui_converts_every_event_it_cares_about ... ok
+test a_full_offscreen_frame_runs_every_stage ... ok
+test save_scene_reports_a_missing_path_and_writes_when_given_one ... ok
+test render_readback_upload_and_profiler_produce_real_frames ... ok
+test undo_and_redo_mark_the_scene_dirty ... ok
+test run_windowed_frame_returns_early_on_a_zero_sized_target ... ok
+test resize_ui_rebuilds_the_scene_target_and_clamps_to_one_pixel ... ok
+test render_egui_paints_a_frame_into_an_offscreen_target ... ok
+test validate_selection_clears_a_dangling_selection_and_keeps_a_live_one ... ok
+test windowed_event_closes_on_close_requested ... ok
+test windowed_event_forwards_every_other_event_to_the_engine ... ok
+test windowed_event_resizes_and_clamps_a_zero_sized_window ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 44.67s
+
+     Running tests/coverage_panels.rs (target/llvm-cov-target/debug/build/editor/4ae506fbf19ec610/out/coverage_panels-4ae506fbf19ec610)
+
+running 41 tests
+test build_rows_skips_hidden_properties ... ok
+test command_stack_drops_the_oldest_entry_at_the_cap ... ok
+test command_stack_tracks_labels_redo_and_clear ... ok
+test add_component_ron_and_set_component_ron_cover_success_and_failure ... ok
+test add_node_makes_a_root_and_a_child_and_round_trips_through_undo ... ok
+test console_view_filters_by_level_search_and_window ... ok
+test commit_gizmo_drag_writes_back_for_every_mode ... ok
+test add_component_uses_the_registry_and_rejects_unknown_names ... ok
+test delete_node_detaches_children_and_round_trips ... ok
+test despawn_handles_a_node_without_a_world_entity ... ok
+test content_rows_list_every_asset_kind_and_filter ... ok
+test duplicate_node_copies_transform_components_and_parent ... ok
+test export_gltf_covers_mesh_handles_and_the_empty_name_fallback ... ok
+test find_parent_returns_none_for_a_root ... ok
+test gizmo_mode_labels_and_axis_units ... ok
+test gizmo_translate_delta_and_apply_drag_project_onto_the_axis ... ok
+test hierarchy_label_falls_back_to_the_entity_index ... ok
+test gizmo_mesh_builders_produce_geometry_and_tolerate_zero_length ... ok
+test hierarchy_rows_walk_the_tree_and_filter_by_descendant ... ok
+test inspector_live_values_and_property_accessors ... ok
+test level_color_maps_every_level ... ok
+test inspector_property_writers_cover_success_and_failure ... ok
+test orbit_camera_orbits_pans_zooms_and_flies ... ok
+test node_snapshot_captures_every_field ... ok
+test profiler_history_caps_frames_and_aggregates_cpu_and_gpu ... ok
+test profiler_history_new_clamps_the_cap_and_sorts_survives_nan ... ok
+test project_returns_none_behind_the_eye_and_picks_gizmo_axes ... ok
+test quaternion_helpers_multiply_and_normalise ... ok
+test content_import_png_and_gltf_succeed_and_report_errors ... ok
+test rebuild_keeps_children_and_survives_a_deleted_parent_snapshot ... ok
+test rename_node_is_a_noop_when_unchanged_and_updates_the_world_name ... ok
+test row_kind_maps_every_descriptor_kind ... ok
+test remove_component_rebuilds_the_node_and_round_trips ... ok
+test reparent_node_covers_every_parent_branch ... ok
+test screen_drag_to_world_scales_with_distance_and_fov ... ok
+test set_position_rotation_scale_visibility_each_round_trip ... ok
+test world_center_and_scale_read_the_world_transform ... ok
+test write_bmp_reports_short_buffers_and_unwritable_paths ... ok
+test build_scene_view_covers_grid_visibility_lights_and_selection ... ok
+test inspector_add_default_attaches_a_component_through_the_app ... ok
+test content_watcher_tracks_create_modify_remove_and_unwatches ... ok
+
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.99s
+
+     Running tests/coverage_ui.rs (target/llvm-cov-target/debug/build/editor/5178c1bb346a285f/out/coverage_ui-5178c1bb346a285f)
+
+running 23 tests
+test parse_every_flag ... ok
+test parse_rejects_a_bad_value ... ok
+test parse_ignores_an_unknown_flag ... ok
+test parse_rejects_a_missing_value ... ok
+test egui_key_maps_the_keys_the_editor_cares_about ... ok
+test parse_defaults ... ok
+test run_ui_builds_every_panel ... ok
+test open_scene_reports_a_missing_file ... ok
+test screen_descriptor_matches_the_size ... ok
+test panels_survive_an_empty_scene ... ok
+test panels_survive_a_selection_of_a_despawned_node ... ok
+test winit_events_convert_to_egui_events ... ok
+test save_scene_without_a_path_uses_the_current_one ... ok
+test resize_ui_updates_the_viewport ... ok
+test menu_bar_builds_every_menu ... ok
+test app_constructs_offscreen_and_ticks ... ok
+test run_windowed_frame_survives_a_zero_size ... ok
+test every_panel_entry_point_runs ... ok
+test scene_new_save_open_round_trip ... ok
+test render_egui_paints_into_a_target ... ok
+test undo_and_redo_are_no_ops_on_an_empty_stack ... ok
+test undo_and_redo_labels_reflect_the_stack ... ok
+test selection_round_trips_and_validates ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 45.24s
+
+     Running tests/coverage_ui_deep.rs (target/llvm-cov-target/debug/build/editor/607ea1f8d09dce62/out/coverage_ui_deep-607ea1f8d09dce62)
+
+running 41 tests
+test hierarchy_rename_editor_cancels_on_escape ... ok
+test hierarchy_drag_onto_its_own_row_is_a_no_op ... ok
+test hierarchy_context_menu_deletes_the_row ... ok
+test hierarchy_context_menu_duplicates_the_row ... ok
+test hierarchy_context_menu_adds_a_child ... ok
+test hierarchy_context_menu_closes_on_escape ... ok
+test hierarchy_context_menu_renames_and_closes ... ok
+test hierarchy_eye_button_toggles_visibility ... ok
+test hierarchy_double_click_opens_the_rename_editor_and_ok_commits ... ok
+test hierarchy_click_selects_a_row ... ok
+test hierarchy_drag_reparents_a_row ... ok
+test hierarchy_empty_scene_shows_the_empty_state ... ok
+test hierarchy_right_click_selects_the_row ... ok
+test inspector_combo_property_picks_a_variant ... ok
+test hierarchy_search_filters_the_tree_to_an_empty_state ... ok
+test hierarchy_search_keeps_the_parent_chain ... ok
+test inspector_text_edit_property_commits_on_lost_focus ... ok
+test inspector_slider_property_moves_a_stepped_float ... ok
+test inspector_labels_an_unregistered_component ... ok
+test inspector_drag_property_moves_a_float ... ok
+test inspector_add_component_menu_attaches_every_entry ... ok
+test inspector_checkbox_property_toggles ... ok
+test inspector_remove_button_detaches_a_component ... ok
+test inspector_reports_a_selection_that_no_longer_exists ... ok
+test menu_bar_edit_menu_runs_every_command ... ok
+test menu_bar_keyboard_undo_and_redo ... ok
+test menu_bar_play_menu_runs_every_command ... ok
+test menu_bar_file_menu_runs_every_command ... ok
+test viewport_click_away_from_the_gizmo_picks_no_axis ... ok
+test menu_bar_view_menu_toggles_every_flag ... ok
+test viewport_fly_mode_moves_the_camera_on_every_key ... ok
+test viewport_paints_the_rendered_texture_once_uploaded ... ok
+test viewport_middle_drag_orbits_and_shift_pans ... ok
+test viewport_click_on_a_gizmo_arm_starts_a_drag ... ok
+test viewport_play_pause_and_step_buttons ... ok
+test viewport_shows_the_warming_up_label_without_a_texture ... ok
+test viewport_time_scale_slider_drag ... ok
+test viewport_toolbar_checkboxes_toggle_every_flag ... ok
+test viewport_toolbar_selects_every_gizmo_mode ... ok
+test viewport_wheel_zooms_in_and_out ... ok
+test viewport_drag_commits_a_gizmo_move_in_every_mode ... ok
+
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 132.46s
+
+     Running tests/coverage_ui_input.rs (target/llvm-cov-target/debug/build/editor/db22f1da96b9c4b5/out/coverage_ui_input-db22f1da96b9c4b5)
+
+running 19 tests
+test console_filters_and_clears ... ok
+test inspector_edits_a_text_property ... ok
+test content_browses_and_searches ... ok
+test inspector_edits_a_numeric_property ... ok
+test inspector_adds_and_removes_a_component ... ok
+test content_opens_the_preview ... ok
+test hierarchy_toggles_visibility ... ok
+test inspector_toggles_a_bool_property ... ok
+test console_search_filters ... ok
+test hierarchy_search_filters_the_tree ... ok
+test hierarchy_selects_a_node_on_click ... ok
+test hierarchy_right_click_opens_the_context_menu ... ok
+test menu_bar_runs_a_file_command ... ok
+test menu_bar_opens_every_menu ... ok
+test profiler_records_and_renders ... ok
+test viewport_drags_a_gizmo_axis ... ok
+test run_ui_survives_real_input ... ok
+test viewport_orbits_pans_and_zooms ... ok
+test viewport_toggles_its_overlays ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 59.48s
+
+     Running tests/coverage_widgets.rs (target/llvm-cov-target/debug/build/editor/724569263dcc61f7/out/coverage_widgets-724569263dcc61f7)
+
+running 16 tests
+test inspector_drags_a_numeric_field ... ok
+test profiler_renders_its_timeline_and_table ... ok
+test content_browser_reports_no_assets_and_imports ... ok
+test content_browser_import_button_on_a_real_path ... ok
+test the_preview_window_shows_a_resolved_texture ... ok
+test console_level_filter_search_clear_and_autoscroll ... ok
+test inspector_removes_and_adds_a_component ... ok
+test run_ui_lays_out_the_menu_bar_and_every_dock_tab ... ok
+test inspector_reports_both_empty_states ... ok
+test the_preview_window_reports_an_unresolved_texture ... ok
+test inspector_toggles_a_boolean_component_field ... ok
+test inspector_picks_a_combo_variant_and_edits_a_text_field ... ok
+test viewport_fly_moves_the_camera_on_wasd_when_focused ... ok
+test viewport_toolbar_drives_the_time_scale_slider ... ok
+test viewport_toolbar_toggles_play_pause_and_steps ... ok
+test viewport_toolbar_toggles_every_overlay_checkbox ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 45.83s
+
+Filename                      Regions    Missed Regions     Cover   Functions  Missed Functions  Executed       Lines      Missed Lines     Cover    Branches   Missed Branches     Cover
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+app.rs                            480                57    88.12%          29                 3    89.66%         540                65    87.96%           0                 0         -
+console.rs                         29                 0   100.00%           4                 0   100.00%          29                 0   100.00%           0                 0         -
+content.rs                         65                 2    96.92%           9                 1    88.89%          66                 1    98.48%           0                 0         -
+gizmo.rs                          308                 0   100.00%          14                 0   100.00%         189                 0   100.00%           0                 0         -
+gltf_export.rs                    347                 3    99.14%          13                 0   100.00%         208                 3    98.56%           0                 0         -
+hierarchy.rs                       57                 0   100.00%           5                 0   100.00%          55                 0   100.00%           0                 0         -
+inspector.rs                      117                 1    99.15%          16                 0   100.00%         126                 0   100.00%           0                 0         -
+main.rs                           214                72    66.36%           9                 5    44.44%         220                62    71.82%           0                 0         -
+profiler_model.rs                  75                 4    94.67%          14                 1    92.86%          79                 4    94.94%           0                 0         -
+scene_ops.rs                      408                 1    99.75%          43                 0   100.00%         409                 1    99.76%           0                 0         -
+screenshot.rs                     158                 0   100.00%           4                 0   100.00%          83                 0   100.00%           0                 0         -
+tab.rs                             72                 0   100.00%           7                 0   100.00%          47                 0   100.00%           0                 0         -
+ui.rs                            1097                28    97.45%          61                 0   100.00%         996                26    97.39%           0                 0         -
+undo.rs                            79                 0   100.00%          19                 0   100.00%          83                 0   100.00%           0                 0         -
+viewport.rs                       403                 1    99.75%          22                 0   100.00%         312                 0   100.00%           0                 0         -
+watcher.rs                         60                 5    91.67%          12                 1    91.67%          59                 4    93.22%           0                 0         -
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+TOTAL                            3969               174    95.62%         281                11    96.09%        3501               166    95.26%           0                 0         -

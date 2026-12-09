@@ -6,10 +6,10 @@
 //! an egui `Context` headlessly and running the panel functions against it inside
 //! `ctx.run(...)`, exactly as `coverage_panels.rs` does.
 
-use editor::app::{self, Args, EditorApp};
 use editor::app::ui;
-use engine::Engine;
+use editor::app::{self, Args, EditorApp};
 use egui_dock::DockState;
+use rusty::Engine;
 
 /// Build an offscreen editor app with no window.
 fn app() -> EditorApp {
@@ -77,16 +77,18 @@ fn parse_rejects_a_missing_value() {
 #[test]
 fn parse_rejects_a_bad_value() {
     // A non-numeric frame count falls back to the default rather than panicking.
-    let a = Args::parse_from(
-        ["--frames".to_string(), "not-a-number".to_string()]
-            .into_iter(),
-    );
+    let a = Args::parse_from(["--frames".to_string(), "not-a-number".to_string()].into_iter());
     assert!(a.frames > 0);
     // A zero or non-numeric size is clamped to a valid window rather than
     // producing a zero-sized target.
     let b = Args::parse_from(
-        ["--width".to_string(), "zero".to_string(), "--height".to_string(), "0".to_string()]
-            .into_iter(),
+        [
+            "--width".to_string(),
+            "zero".to_string(),
+            "--height".to_string(),
+            "0".to_string(),
+        ]
+        .into_iter(),
     );
     assert!(b.width > 0, "width {}", b.width);
     assert!(b.height > 0, "height {}", b.height);
@@ -95,7 +97,12 @@ fn parse_rejects_a_bad_value() {
 #[test]
 fn parse_ignores_an_unknown_flag() {
     let a = Args::parse_from(
-        ["--nonsense".to_string(), "--frames".to_string(), "7".to_string()].into_iter(),
+        [
+            "--nonsense".to_string(),
+            "--frames".to_string(),
+            "7".to_string(),
+        ]
+        .into_iter(),
     );
     assert_eq!(a.frames, 7);
 }
@@ -149,7 +156,9 @@ fn undo_and_redo_are_no_ops_on_an_empty_stack() {
 fn scene_new_save_open_round_trip() {
     let mut a = app();
     let node = a.engine.scene.spawn("cube");
-    a.engine.scene.set_position(node, engine::math::Vec3::new(1.0, 2.0, 3.0));
+    a.engine
+        .scene
+        .set_position(node, rusty::math::Vec3::new(1.0, 2.0, 3.0));
     let path = std::env::temp_dir().join("editor_cov_scene.ron");
     let s = path.to_str().unwrap().to_string();
     a.save_scene(Some(&s)).expect("save");
@@ -188,36 +197,44 @@ fn screen_descriptor_matches_the_size() {
 #[test]
 fn winit_events_convert_to_egui_events() {
     use winit::dpi::PhysicalPosition;
-    use winit::event::{DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
+    use winit::event::{
+        DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+    };
 
-    assert!(app::winit_to_egui(
-        &WindowEvent::MouseInput {
-            device_id: DeviceId::dummy(),
-            state: ElementState::Pressed,
-            button: MouseButton::Left,
-        },
-        1.0,
-    )
-    .is_some());
+    assert!(
+        app::winit_to_egui(
+            &WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+            },
+            1.0,
+        )
+        .is_some()
+    );
 
-    assert!(app::winit_to_egui(
-        &WindowEvent::CursorMoved {
-            device_id: DeviceId::dummy(),
-            position: PhysicalPosition::new(10.0, 20.0),
-        },
-        1.0,
-    )
-    .is_some());
+    assert!(
+        app::winit_to_egui(
+            &WindowEvent::CursorMoved {
+                device_id: DeviceId::dummy(),
+                position: PhysicalPosition::new(10.0, 20.0),
+            },
+            1.0,
+        )
+        .is_some()
+    );
 
-    assert!(app::winit_to_egui(
-        &WindowEvent::MouseWheel {
-            device_id: DeviceId::dummy(),
-            delta: MouseScrollDelta::LineDelta(0.0, 1.0),
-            phase: TouchPhase::Started,
-        },
-        1.0,
-    )
-    .is_some());
+    assert!(
+        app::winit_to_egui(
+            &WindowEvent::MouseWheel {
+                device_id: DeviceId::dummy(),
+                delta: MouseScrollDelta::LineDelta(0.0, 1.0),
+                phase: TouchPhase::Started,
+            },
+            1.0,
+        )
+        .is_some()
+    );
 
     // A key press converts. winit's KeyEvent has a crate-private field, so it
     // cannot be built outside the crate; the conversion is covered by the
@@ -230,16 +247,46 @@ fn winit_events_convert_to_egui_events() {
 #[test]
 fn egui_key_maps_the_keys_the_editor_cares_about() {
     use winit::keyboard::{Key as WinitKey, NamedKey};
-    assert_eq!(app::egui_key(&WinitKey::Named(NamedKey::Escape)), Some(egui::Key::Escape));
-    assert_eq!(app::egui_key(&WinitKey::Named(NamedKey::Tab)), Some(egui::Key::Tab));
-    assert_eq!(app::egui_key(&WinitKey::Named(NamedKey::Enter)), Some(egui::Key::Enter));
-    assert_eq!(app::egui_key(&WinitKey::Named(NamedKey::Backspace)), Some(egui::Key::Backspace));
-    assert_eq!(app::egui_key(&WinitKey::Named(NamedKey::ArrowUp)), Some(egui::Key::ArrowUp));
-    assert_eq!(app::egui_key(&WinitKey::Named(NamedKey::ArrowDown)), Some(egui::Key::ArrowDown));
-    assert_eq!(app::egui_key(&WinitKey::Named(NamedKey::ArrowLeft)), Some(egui::Key::ArrowLeft));
-    assert_eq!(app::egui_key(&WinitKey::Named(NamedKey::ArrowRight)), Some(egui::Key::ArrowRight));
-    assert_eq!(app::egui_key(&WinitKey::Character("a".into())), Some(egui::Key::A));
-    assert_eq!(app::egui_key(&WinitKey::Character("z".into())), Some(egui::Key::Z));
+    assert_eq!(
+        app::egui_key(&WinitKey::Named(NamedKey::Escape)),
+        Some(egui::Key::Escape)
+    );
+    assert_eq!(
+        app::egui_key(&WinitKey::Named(NamedKey::Tab)),
+        Some(egui::Key::Tab)
+    );
+    assert_eq!(
+        app::egui_key(&WinitKey::Named(NamedKey::Enter)),
+        Some(egui::Key::Enter)
+    );
+    assert_eq!(
+        app::egui_key(&WinitKey::Named(NamedKey::Backspace)),
+        Some(egui::Key::Backspace)
+    );
+    assert_eq!(
+        app::egui_key(&WinitKey::Named(NamedKey::ArrowUp)),
+        Some(egui::Key::ArrowUp)
+    );
+    assert_eq!(
+        app::egui_key(&WinitKey::Named(NamedKey::ArrowDown)),
+        Some(egui::Key::ArrowDown)
+    );
+    assert_eq!(
+        app::egui_key(&WinitKey::Named(NamedKey::ArrowLeft)),
+        Some(egui::Key::ArrowLeft)
+    );
+    assert_eq!(
+        app::egui_key(&WinitKey::Named(NamedKey::ArrowRight)),
+        Some(egui::Key::ArrowRight)
+    );
+    assert_eq!(
+        app::egui_key(&WinitKey::Character("a".into())),
+        Some(egui::Key::A)
+    );
+    assert_eq!(
+        app::egui_key(&WinitKey::Character("z".into())),
+        Some(egui::Key::Z)
+    );
     assert_eq!(app::egui_key(&WinitKey::Named(NamedKey::F13)), None);
 }
 
@@ -253,7 +300,7 @@ fn resize_ui_updates_the_viewport() {
     app::resize_ui(&mut a, 640, 480);
     a.render_scene();
     let pixels = a.readback_scene();
-    assert!(!pixels.is_empty());
+    assert_ne!(pixels, [] as [u8; 0]);
 }
 
 #[test]
@@ -269,7 +316,10 @@ fn run_windowed_frame_survives_a_zero_size() {
 /// A raw input with a screen rect, which is how egui 0.38 carries the size.
 fn raw_input(w: f32, h: f32) -> egui::RawInput {
     egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(w, h),
+        )),
         ..Default::default()
     }
 }
@@ -285,7 +335,14 @@ fn render_egui_paints_into_a_target() {
     let mut output = output;
     output.textures_delta.clear();
     let target = a.screen_view.clone().expect("offscreen screen view");
-    app::render_egui(&mut a, output, &target, (320, 240), 1.0, [0.0, 0.0, 0.0, 1.0]);
+    app::render_egui(
+        &mut a,
+        output,
+        &target,
+        (320, 240),
+        1.0,
+        [0.0, 0.0, 0.0, 1.0],
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -325,11 +382,19 @@ fn undo_and_redo_labels_reflect_the_stack() {
         "Root",
         None,
     );
-    assert_ne!(ui::undo_label(&a), "Undo", "the undo label must name the command");
+    assert_ne!(
+        ui::undo_label(&a),
+        "Undo",
+        "the undo label must name the command"
+    );
     a.undo();
     // Undoing empties the undo stack and fills the redo stack.
     assert_eq!(ui::undo_label(&a), "Undo", "the undo stack is empty again");
-    assert_ne!(ui::redo_label(&a), "Redo", "the redo label must name the command");
+    assert_ne!(
+        ui::redo_label(&a),
+        "Redo",
+        "the redo label must name the command"
+    );
     a.redo();
     assert_ne!(ui::undo_label(&a), "Undo", "redoing refills the undo stack");
     let _ = root;

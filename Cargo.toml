@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/engine",
+    "crates/rusty",
     "crates/editor",
     "examples/cube",
     "examples/demo",
@@ -43,7 +43,7 @@ notify = "9.0"
 cpal = "0.18"
 
 # Engine itself
-engine = { path = "crates/engine" }
+rusty = { path = "crates/rusty" }
 
 [profile.release]
 # The toolchain's rust-objcopy is missing libLLVM on this machine, so stripping
@@ -55,3 +55,45 @@ codegen-units = 1
 
 [profile.dev]
 opt-level = 1
+# Lint levels live here, not in `clippy.toml`: clippy.toml carries only clippy's
+# own configuration keys and rejects a `[lints.*]` table outright. The workspace
+# table is inherited by every member that declares `[lints] workspace = true`.
+[workspace.lints.rust]
+unsafe_code = "allow"
+missing_docs = "allow"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# The pedantic, nursery and cargo groups were written into `clippy.toml` with the
+# engine still on default lints, and clippy.toml rejects a `[lints.*]` table
+# outright — so they never ran. They are recorded here rather than enabled: the
+# engine currently emits ~2500 findings against them (use_self, manual
+# multiply-add, missing field docs, must_use, const fn), and clearing that is
+# its own lane. Enabling a group before the code satisfies it would turn the
+# build red for reasons unrelated to any change under review.
+#
+# [workspace.lints.clippy]
+# pedantic = { level = "warn", priority = -1 }
+# nursery = { level = "warn", priority = -1 }
+# cargo = { level = "warn", priority = -1 }
+#
+# Exemptions the engine wants when those groups are enabled, each because the
+# lint fights the design rather than the code:
+#   needless_pass_by_value      owned vectors in hot render paths
+#   wildcard_imports            property descriptor tables and WGSL mirrors
+#   missing_errors_doc          subsystems that are trait objects by design
+#   missing_panics_doc
+#   module_name_repetitions
+#   expect_fun_call             coverage tests assert counts, not messages
+#   too_many_lines              integration tests build whole engines
+#   cast_possible_truncation    uniform mirrors are laid out to match WGSL
+#   cast_precision_loss
+#   cast_sign_loss
+#   cast_possible_wrap          GPU handles and indices are u32 by construction
+#   single_match_else           the engine's error type is a String
+#   match_same_arms             property accessors are a flat dispatch table
+#   vec_init_then_push          scene builder allocates deliberately
+#   ptr_as_ptr                  trait objects are the seam
+#   print_stderr                profiler and console debug output
+#   unsafe_code                 the wgpu/rapier boundaries reach into raw ptrs

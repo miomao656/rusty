@@ -7,9 +7,9 @@
 //! oldest command is dropped when the cap is exceeded, and any redo history is
 //! cleared whenever a new command is pushed.
 
-use engine::ecs::{Entity, World};
-use engine::math::Vec3;
-use engine::scene::SceneGraph;
+use rusty::ecs::{Entity, World};
+use rusty::math::Vec3;
+use rusty::scene::SceneGraph;
 
 /// The maximum number of undo entries kept.
 pub const CAP: usize = 200;
@@ -20,10 +20,13 @@ pub struct Command {
     /// Human-readable label, shown in the Edit menu.
     pub label: String,
     /// Reverse the edit.
-    pub undo: Box<dyn FnMut(&mut SceneGraph, &mut World)>,
+    pub undo: CommandBody,
     /// Re-apply the edit.
-    pub redo: Box<dyn FnMut(&mut SceneGraph, &mut World)>,
+    pub redo: CommandBody,
 }
+
+/// One direction of an undo command: the scene graph and the ECS world.
+pub type CommandBody = Box<dyn FnMut(&mut SceneGraph, &mut World)>;
 
 impl Command {
     /// A command from explicit undo/redo closures.
@@ -31,8 +34,8 @@ impl Command {
         label: impl Into<String>,
         undo: impl FnMut(&mut SceneGraph, &mut World) + 'static,
         redo: impl FnMut(&mut SceneGraph, &mut World) + 'static,
-    ) -> Command {
-        Command {
+    ) -> Self {
+        Self {
             label: label.into(),
             undo: Box::new(undo),
             redo: Box::new(redo),
@@ -65,8 +68,9 @@ pub struct NodeSnapshot {
 
 impl NodeSnapshot {
     /// Capture the editable state of `entity` from `scene`.
-    pub fn capture(scene: &SceneGraph, entity: Entity) -> NodeSnapshot {
-        NodeSnapshot {
+    #[must_use]
+    pub fn capture(scene: &SceneGraph, entity: Entity) -> Self {
+        Self {
             entity,
             name: scene.name(entity),
             parent: find_parent(scene, entity),
@@ -92,13 +96,12 @@ impl NodeSnapshot {
 ///
 /// [`SceneGraph`] exposes `parent` only as a setter, so the editor derives the
 /// parent by looking for the node that lists `entity` among its children.
+#[must_use]
 pub fn find_parent(scene: &SceneGraph, entity: Entity) -> Option<Entity> {
-    for node in scene.nodes() {
-        if scene.children(node).contains(&entity) {
-            return Some(node);
-        }
-    }
-    None
+    scene
+        .nodes()
+        .into_iter()
+        .find(|&node| scene.children(node).contains(&entity))
 }
 
 /// The undo/redo stack.
@@ -112,8 +115,9 @@ pub struct CommandStack {
 
 impl CommandStack {
     /// A new, empty stack capped at [`CAP`].
-    pub fn new() -> CommandStack {
-        CommandStack {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             cap: CAP,
@@ -136,7 +140,7 @@ impl CommandStack {
         let mut command = self.undo_stack.pop()?;
         (command.undo)(scene, world);
         self.redo_stack.push(command);
-        Some(self.redo_stack.last().map(|c| c.label.clone()).unwrap_or_default())
+        Some(self.redo_stack.last().map_or_default(|c| c.label.clone()))
     }
 
     /// Redo the most recently undone command, moving it back to the undo stack.
@@ -144,30 +148,35 @@ impl CommandStack {
         let mut command = self.redo_stack.pop()?;
         (command.redo)(scene, world);
         self.undo_stack.push(command);
-        Some(self.undo_stack.last().map(|c| c.label.clone()).unwrap_or_default())
+        Some(self.undo_stack.last().map_or_default(|c| c.label.clone()))
     }
 
     /// Number of commands available to undo.
-    pub fn len(&self) -> usize {
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.undo_stack.len()
     }
 
     /// True when there is nothing to undo.
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.undo_stack.is_empty()
     }
 
     /// Number of commands available to redo.
-    pub fn redo_len(&self) -> usize {
+    #[must_use]
+    pub const fn redo_len(&self) -> usize {
         self.redo_stack.len()
     }
 
     /// The label of the command that would be undone next, if any.
+    #[must_use]
     pub fn undo_label(&self) -> Option<&str> {
         self.undo_stack.last().map(|c| c.label.as_str())
     }
 
     /// The label of the command that would be redone next, if any.
+    #[must_use]
     pub fn redo_label(&self) -> Option<&str> {
         self.redo_stack.last().map(|c| c.label.as_str())
     }

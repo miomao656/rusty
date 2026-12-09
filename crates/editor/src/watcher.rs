@@ -20,8 +20,9 @@ pub struct ContentWatcher {
 
 impl ContentWatcher {
     /// A watcher that is not watching anything yet.
-    pub fn new() -> ContentWatcher {
-        ContentWatcher {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
             root: None,
             watcher: None,
             receiver: None,
@@ -58,6 +59,7 @@ impl ContentWatcher {
     }
 
     /// The root being watched, if any.
+    #[must_use]
     pub fn root(&self) -> Option<&std::path::Path> {
         self.root.as_deref()
     }
@@ -86,6 +88,7 @@ impl ContentWatcher {
 
     /// Seconds since the last reported change, or `None` when nothing has
     /// changed yet.
+    #[must_use]
     pub fn since_last_change(&self) -> Option<f32> {
         self.last_change.map(|t| t.elapsed().as_secs_f32())
     }
@@ -93,12 +96,12 @@ impl ContentWatcher {
 
 impl Default for ContentWatcher {
     fn default() -> Self {
-        ContentWatcher::new()
+        Self::new()
     }
 }
 
 /// True when an event kind represents a content change.
-fn is_change(kind: &EventKind) -> bool {
+const fn is_change(kind: &EventKind) -> bool {
     matches!(
         kind,
         EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)

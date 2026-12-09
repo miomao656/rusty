@@ -5,15 +5,16 @@
 //! The offscreen test builds a real engine and runs the headless loop, proving
 //! the evidence path writes a non-empty BMP.
 
-use engine::asset::server::AssetServer;
-use engine::audio::Clip;
-use engine::ecs::World;
-use engine::jobs::{Log, LogLevel};
-use engine::math::Vec3;
-use engine::reflect::{ComponentDesc, PropertyDesc, TypeKind};
-use engine::scene::SceneGraph;
-use engine::Engine;
+use rusty::Engine;
+use rusty::asset::server::AssetServer;
+use rusty::audio::Clip;
+use rusty::ecs::World;
+use rusty::jobs::{Log, LogLevel};
+use rusty::math::Vec3;
+use rusty::reflect::{ComponentDesc, PropertyDesc, TypeKind};
+use rusty::scene::SceneGraph;
 
+use crate::Tab;
 use crate::app::EditorApp;
 use crate::console;
 use crate::content;
@@ -21,12 +22,11 @@ use crate::gizmo;
 use crate::hierarchy;
 use crate::inspector;
 use crate::profiler_model::{FrameRecord, ProfilerHistory, Scope};
-use crate::screenshot;
 use crate::scene_ops;
+use crate::screenshot;
 use crate::tab;
-use crate::undo::{Command, CommandStack, CAP};
+use crate::undo::{CAP, Command, CommandStack};
 use crate::viewport;
-use crate::Tab;
 
 /// Build a small offscreen editor app for the tests that need a full app.
 fn offscreen_app() -> EditorApp {
@@ -87,7 +87,9 @@ fn inspector_rows_match_descriptor_kinds() {
         name: "TestComponent",
         type_id: std::any::TypeId::of::<u8>(),
         properties: vec![
-            PropertyDesc::new("health", TypeKind::F32).range(0.0, 100.0).step(0.5),
+            PropertyDesc::new("health", TypeKind::F32)
+                .range(0.0, 100.0)
+                .step(0.5),
             PropertyDesc::new("alive", TypeKind::Bool),
             PropertyDesc::new("label", TypeKind::String),
         ],
@@ -97,7 +99,11 @@ fn inspector_rows_match_descriptor_kinds() {
     let rows = inspector::build_rows("TestComponent", &desc);
     assert_eq!(rows.len(), 3, "one row per property");
     assert_eq!(rows[0].name, "health");
-    assert_eq!(rows[0].kind, inspector::RowKind::Slider, "bounded stepped numeric is a slider");
+    assert_eq!(
+        rows[0].kind,
+        inspector::RowKind::Slider,
+        "bounded stepped numeric is a slider"
+    );
     assert_eq!(rows[1].name, "alive");
     assert_eq!(rows[1].kind, inspector::RowKind::Checkbox);
     assert_eq!(rows[2].name, "label");
@@ -122,7 +128,13 @@ fn inspector_rows_match_descriptor_kinds() {
 #[test]
 fn selecting_a_node_sets_the_inspector_selection() {
     let mut app = offscreen_app();
-    let node = scene_ops::add_node(&mut app.engine.scene, &mut app.engine.world, &mut app.undo, "pick", None);
+    let node = scene_ops::add_node(
+        &mut app.engine.scene,
+        &mut app.engine.world,
+        &mut app.undo,
+        "pick",
+        None,
+    );
     assert_eq!(app.inspector_selection(), None);
     app.select(Some(node));
     assert_eq!(app.inspector_selection(), Some(node));
@@ -135,12 +147,28 @@ fn selecting_a_node_sets_the_inspector_selection() {
 #[test]
 fn renaming_a_node_updates_the_hierarchy_label_and_the_scene() {
     let mut app = offscreen_app();
-    let node = scene_ops::add_node(&mut app.engine.scene, &mut app.engine.world, &mut app.undo, "old", None);
+    let node = scene_ops::add_node(
+        &mut app.engine.scene,
+        &mut app.engine.world,
+        &mut app.undo,
+        "old",
+        None,
+    );
     assert_eq!(hierarchy::label(&app.engine.scene, node), "old");
 
-    scene_ops::rename_node(&mut app.engine.scene, &mut app.engine.world, &mut app.undo, node, "new");
+    scene_ops::rename_node(
+        &mut app.engine.scene,
+        &mut app.engine.world,
+        &mut app.undo,
+        node,
+        "new",
+    );
     assert_eq!(app.engine.scene.name(node), "new", "the scene was renamed");
-    assert_eq!(hierarchy::label(&app.engine.scene, node), "new", "the label follows");
+    assert_eq!(
+        hierarchy::label(&app.engine.scene, node),
+        "new",
+        "the label follows"
+    );
     let rows = hierarchy::hierarchy_rows(&app.engine.scene, "", app.selected);
     assert!(rows.iter().any(|r| r.entity == node && r.name == "new"));
 }
@@ -150,7 +178,11 @@ fn renaming_a_node_updates_the_hierarchy_label_and_the_scene() {
 fn console_renders_the_last_fifty_and_filters_by_level() {
     let log = Log::new(2048);
     for i in 0..60 {
-        let level = if i % 3 == 0 { LogLevel::Warn } else { LogLevel::Info };
+        let level = if i % 3 == 0 {
+            LogLevel::Warn
+        } else {
+            LogLevel::Info
+        };
         log.push(level, format!("line {i}"), i as f32);
     }
     assert_eq!(log.len(), 60);
@@ -164,18 +196,29 @@ fn console_renders_the_last_fifty_and_filters_by_level() {
 
     // Filtered by Warn: only Warn entries within the last 50 window.
     let warned = console::console_view(&log, Some(LogLevel::Warn), "", true);
-    assert!(!warned.entries.is_empty());
+    assert_ne!(warned.entries, [] as [rusty::jobs::LogEntry; 0]);
     assert!(warned.entries.iter().all(|e| e.level >= LogLevel::Warn));
     // Every warned entry is one of the last 50.
     let window_start = 60 - 50;
     assert!(warned.entries.iter().all(|e| {
-        let n: u32 = e.message.split_whitespace().last().unwrap().parse().unwrap();
+        let n: u32 = e
+            .message
+            .split_whitespace()
+            .last()
+            .unwrap()
+            .parse()
+            .unwrap();
         n >= window_start as u32
     }));
 
     // Search filters by substring.
     let searched = console::console_view(&log, None, "line 5", true);
-    assert!(searched.entries.iter().all(|e| e.message.contains("line 5")));
+    assert!(
+        searched
+            .entries
+            .iter()
+            .all(|e| e.message.contains("line 5"))
+    );
 }
 
 /// Test 7: the profiler timeline holds N frames and the average/peak table
@@ -185,9 +228,17 @@ fn profiler_timeline_holds_n_frames_and_table_matches() {
     let mut history = ProfilerHistory::new(10);
     for frame in 0..25 {
         let mut record = FrameRecord::new(frame, 8.0 + frame as f32);
-        record.cpu.push(Scope { name: "scene".into(), ms: 2.0, gpu: false });
+        record.cpu.push(Scope {
+            name: "scene".into(),
+            ms: 2.0,
+            gpu: false,
+        });
         if frame % 2 == 0 {
-            record.cpu.push(Scope { name: "shadow".into(), ms: 4.0, gpu: false });
+            record.cpu.push(Scope {
+                name: "shadow".into(),
+                ms: 4.0,
+                gpu: false,
+            });
         }
         history.push(record);
     }
@@ -213,23 +264,41 @@ fn profiler_timeline_holds_n_frames_and_table_matches() {
 #[test]
 fn content_browser_lists_every_asset_and_search_filters() {
     let mut assets = AssetServer::new();
-    assets.add_procedural_texture("rust", engine::asset::texture::TexId::Rust, 32);
+    assets.add_procedural_texture("rust", rusty::asset::texture::TexId::Rust, 32);
     assets.add_mesh("cube", vec![], vec![], vec![], vec![]);
-    assets.add_clip("blaster", Clip { name: "blaster", samples: vec![], seconds: 0.0 });
+    assets.add_clip(
+        "blaster",
+        Clip {
+            name: "blaster",
+            samples: vec![],
+            seconds: 0.0,
+        },
+    );
 
     let rows = content::content_rows(&assets, "");
     let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
     assert!(names.contains(&"rust"), "the texture is listed");
-    assert!(names.contains(&"blaster"), "the clip is listed by its own name");
-    assert!(rows.iter().any(|r| r.kind == content::AssetKind::Mesh), "the mesh is listed");
-    assert_eq!(rows.iter().filter(|r| r.kind == content::AssetKind::Texture).count(), 1);
+    assert!(
+        names.contains(&"blaster"),
+        "the clip is listed by its own name"
+    );
+    assert!(
+        rows.iter().any(|r| r.kind == content::AssetKind::Mesh),
+        "the mesh is listed"
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.kind == content::AssetKind::Texture)
+            .count(),
+        1
+    );
 
     // The search box filters by case-insensitive substring.
     let filtered = content::content_rows(&assets, "RUST");
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].name, "rust");
     let none = content::content_rows(&assets, "zzz");
-    assert!(none.is_empty());
+    assert_eq!(none, [] as [editor::content::AssetRow; 0]);
 }
 
 /// Test 9: dragging the X arrow of a translate gizmo changes the node's
@@ -247,7 +316,11 @@ fn gizmo_drag_x_moves_only_x() {
     gizmo::apply_translate_drag(&mut scene, node, gizmo::GizmoAxis::X, drag);
 
     let pos = scene.position(node);
-    assert!((pos.x - 5.0).abs() < 1e-4, "x moved by the drag's x: {}", pos.x);
+    assert!(
+        (pos.x - 5.0).abs() < 1e-4,
+        "x moved by the drag's x: {}",
+        pos.x
+    );
     assert!((pos.y - 2.0).abs() < 1e-4, "y untouched: {}", pos.y);
     assert!((pos.z - 3.0).abs() < 1e-4, "z untouched: {}", pos.z);
     // Rotation and scale are untouched by a translate drag.
@@ -294,7 +367,7 @@ fn bmp_writer_matches_the_screenshot_module() {
     let contents = std::fs::read(&path).expect("read");
     let _ = std::fs::remove_file(&path);
     assert_eq!(&contents[0..2], b"BM");
-    let expected = 54 + ((width * 3 + 3) / 4 * 4) * height;
+    let expected = 54 + ((width * 3).div_ceil(4) * 4) * height;
     assert_eq!(contents.len(), expected as usize);
 }
 
@@ -305,20 +378,27 @@ fn viewport_gizmo_helpers_agree() {
     // centre, which is what the gizmo pick relies on.
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
     let cam = viewport::OrbitCamera::default();
-    let view_proj = cam.to_engine_camera(rect.width() / rect.height()).view_proj();
+    let view_proj = cam
+        .to_engine_camera(rect.width() / rect.height())
+        .view_proj();
     let centre = viewport::project(Vec3::ZERO, &view_proj, rect).expect("centre projects");
     let right = cam.right();
     let right_tip = viewport::project(right, &view_proj, rect).expect("right tip projects");
     assert!(
         right_tip.x > centre.x,
-        "the camera's right vector points right on screen: {:?} vs {:?}",
-        right_tip,
-        centre
+        "the camera's right vector points right on screen: {right_tip:?} vs {centre:?}"
     );
 
     // A screen drag maps to a world delta along the camera basis.
     let up = right.cross(cam.dir()).normalized();
-    let world = viewport::screen_drag_to_world(egui::vec2(10.0, 0.0), rect, cam.distance, right, up, cam.fov_y);
+    let world = viewport::screen_drag_to_world(
+        egui::vec2(10.0, 0.0),
+        rect,
+        cam.distance,
+        right,
+        up,
+        cam.fov_y,
+    );
     assert!(world.length() > 0.0);
     // Dragging right moves the world delta along the camera's right vector.
     assert!(world.dot(right) > 0.0);

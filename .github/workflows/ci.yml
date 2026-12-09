@@ -41,7 +41,7 @@ jobs:
       - name: tests
         run: cargo test --workspace
       - name: coverage gate — engine
-        run: cargo llvm-cov -p engine --lib --tests --fail-under-lines 95 --summary-only
+        run: cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only
       - name: coverage gate — editor
         run: cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only
 

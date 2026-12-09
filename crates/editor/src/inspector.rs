@@ -12,9 +12,9 @@
 //! with [`crate::scene_ops::set_component_ron`], which marks the scene dirty and
 //! pushes an undoable command.
 
-use engine::ecs::Entity;
-use engine::reflect::{ComponentDesc, PropertyDesc, Registry, TypeKind};
-use engine::scene::SceneGraph;
+use rusty::ecs::Entity;
+use rusty::reflect::{ComponentDesc, PropertyDesc, Registry, TypeKind};
+use rusty::scene::SceneGraph;
 
 use crate::scene_ops;
 
@@ -50,6 +50,7 @@ pub struct PropRow {
 ///
 /// Bool → checkbox, enum → combo, string → text edit, a bounded numeric with a
 /// step → slider, any other numeric or vector kind → drag.
+#[must_use]
 pub fn row_kind(desc: &PropertyDesc) -> RowKind {
     match desc.kind {
         TypeKind::Bool => RowKind::Checkbox,
@@ -69,6 +70,7 @@ pub fn row_kind(desc: &PropertyDesc) -> RowKind {
 /// Build one row per visible property of a component descriptor.
 ///
 /// Hidden properties are skipped. The rows are returned in declaration order.
+#[must_use]
 pub fn build_rows(_component: &str, desc: &ComponentDesc) -> Vec<PropRow> {
     desc.properties
         .iter()
@@ -84,6 +86,7 @@ pub fn build_rows(_component: &str, desc: &ComponentDesc) -> Vec<PropRow> {
 }
 
 /// The component names attached to `entity`, in attach order.
+#[must_use]
 pub fn component_names(scene: &SceneGraph, entity: Entity) -> Vec<String> {
     scene.components(entity)
 }
@@ -91,7 +94,13 @@ pub fn component_names(scene: &SceneGraph, entity: Entity) -> Vec<String> {
 /// Read the live value of `component` on `entity` as a [`ReflectValue`], loaded
 /// from the scene's RON. Returns `None` when the component is not registered or
 /// its RON does not parse.
-pub fn live_value(scene: &SceneGraph, registry: &Registry, entity: Entity, component: &str) -> Option<Box<dyn engine::reflect::ReflectValue>> {
+#[must_use]
+pub fn live_value(
+    scene: &SceneGraph,
+    registry: &Registry,
+    entity: Entity,
+    component: &str,
+) -> Option<Box<dyn rusty::reflect::ReflectValue>> {
     let desc = registry.desc_of(component)?;
     let mut value = registry.spawn(desc.type_id)?;
     let ron = scene.component(entity, component)?;
@@ -104,9 +113,10 @@ pub fn live_value(scene: &SceneGraph, registry: &Registry, entity: Entity, compo
 
 /// Write a float property back to the scene, marking it dirty and pushing an
 /// undoable command. Returns true when the write landed.
+#[allow(clippy::too_many_arguments)] // One reflected write: scene, world, undo, registry, target, field, value.
 pub fn set_float_prop(
     scene: &mut SceneGraph,
-    world: &mut engine::ecs::World,
+    world: &mut rusty::ecs::World,
     stack: &mut crate::undo::CommandStack,
     registry: &Registry,
     entity: Entity,
@@ -123,9 +133,10 @@ pub fn set_float_prop(
 }
 
 /// Write a bool property back to the scene.
+#[allow(clippy::too_many_arguments)] // One reflected write: scene, world, undo, registry, target, field, value.
 pub fn set_bool_prop(
     scene: &mut SceneGraph,
-    world: &mut engine::ecs::World,
+    world: &mut rusty::ecs::World,
     stack: &mut crate::undo::CommandStack,
     registry: &Registry,
     entity: Entity,
@@ -142,9 +153,10 @@ pub fn set_bool_prop(
 }
 
 /// Write a string property back to the scene.
+#[allow(clippy::too_many_arguments)] // One reflected write: scene, world, undo, registry, target, field, value.
 pub fn set_string_prop(
     scene: &mut SceneGraph,
-    world: &mut engine::ecs::World,
+    world: &mut rusty::ecs::World,
     stack: &mut crate::undo::CommandStack,
     registry: &Registry,
     entity: Entity,
@@ -161,24 +173,39 @@ pub fn set_string_prop(
 }
 
 /// Read a property's current value as a string, for the text edit and combo.
-pub fn get_string_prop(scene: &SceneGraph, registry: &Registry, entity: Entity, component: &str, index: usize) -> String {
-    live_value(scene, registry, entity, component)
-        .map(|v| v.get_string(index))
-        .unwrap_or_default()
+#[must_use]
+pub fn get_string_prop(
+    scene: &SceneGraph,
+    registry: &Registry,
+    entity: Entity,
+    component: &str,
+    index: usize,
+) -> String {
+    live_value(scene, registry, entity, component).map_or_default(|v| v.get_string(index))
 }
 
 /// Read a property's current value as a float, for the drag and slider.
-pub fn get_float_prop(scene: &SceneGraph, registry: &Registry, entity: Entity, component: &str, index: usize) -> f64 {
-    live_value(scene, registry, entity, component)
-        .map(|v| v.get_float(index))
-        .unwrap_or(0.0)
+#[must_use]
+pub fn get_float_prop(
+    scene: &SceneGraph,
+    registry: &Registry,
+    entity: Entity,
+    component: &str,
+    index: usize,
+) -> f64 {
+    live_value(scene, registry, entity, component).map_or(0.0, |v| v.get_float(index))
 }
 
 /// Read a property's current value as a bool, for the checkbox.
-pub fn get_bool_prop(scene: &SceneGraph, registry: &Registry, entity: Entity, component: &str, index: usize) -> bool {
-    live_value(scene, registry, entity, component)
-        .map(|v| v.get_bool(index))
-        .unwrap_or(false)
+#[must_use]
+pub fn get_bool_prop(
+    scene: &SceneGraph,
+    registry: &Registry,
+    entity: Entity,
+    component: &str,
+    index: usize,
+) -> bool {
+    live_value(scene, registry, entity, component).is_some_and(|v| v.get_bool(index))
 }
 
 /// Attach a default instance of `component_name` to `entity`, using the

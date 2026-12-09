@@ -1,0 +1,1746 @@
+//! The archetype world: storage, queries, deferred commands and the schedule.
+//!
+//! Entities live in archetypes — one contiguous block per distinct component
+//! set. Adding or removing a component migrates the entity to the matching
+//! archetype. Queries are cached and rebuilt only when the layout changes, so a
+//! system that queries every frame reuses the previous result. Mutations made
+//! from inside a system go through [`Commands`] and apply on run.
+
+use std::any::TypeId;
+use std::collections::HashMap;
+
+use crate::ecs::commands::Commands;
+use crate::ecs::component::{
+    Animator, Camera, Collider, Component, Light, MeshHandle, Name, ParticleSystem, RigidBody,
+    Skeleton, Transform,
+};
+use crate::ecs::entity::{Entity, GenerationalArena};
+use crate::ecs::query::{Query1, Query2};
+use crate::ecs::schedule::Schedule;
+use crate::jobs::Scheduler;
+use crate::math::Vec3;
+use crate::reflect::{ComponentDesc, ReflectValue, Registry};
+
+/// Register one built-in component: leak a descriptor, then hand the registry a
+/// factory that builds a default value wrapped for reflection.
+macro_rules! register_builtin {
+    ($registry:expr, $world:expr, $t:ty, $is_node:expr) => {{
+        static CELL: std::sync::OnceLock<&'static ComponentDesc> = std::sync::OnceLock::new();
+        let desc: &'static ComponentDesc = *CELL.get_or_init(|| {
+            Box::leak(Box::new(ComponentDesc {
+                name: <$t>::NAME,
+                type_id: std::any::TypeId::of::<$t>(),
+                properties: <$t>::properties(),
+                is_node: $is_node,
+            }))
+        });
+        $world.register_type_info(
+            std::any::TypeId::of::<$t>(),
+            <$t>::NAME,
+            std::mem::size_of::<$t>(),
+            std::mem::align_of::<$t>(),
+            as_dyn_component::<$t>,
+            drop_component::<$t>,
+        );
+        $registry.register(desc, || {
+            let d: &'static ComponentDesc = CELL.get().copied().unwrap();
+            Box::new(ComponentValue::<$t> {
+                value: <$t>::default(),
+                desc: d,
+            })
+        });
+    }};
+}
+
+/// One archetype: a contiguous block holding every entity with the same
+/// component set.
+struct Archetype {
+    /// The component types this archetype stores, sorted by [`TypeId`].
+    layout: Vec<TypeId>,
+    /// Byte offset of each component within a record.
+    offsets: Vec<usize>,
+    /// Size of each component in bytes.
+    sizes: Vec<usize>,
+    /// Bytes per entity record.
+    stride: usize,
+    /// The entities stored here, in row order.
+    entities: Vec<Entity>,
+    /// The contiguous storage: `entities.len() * stride` bytes.
+    block: Vec<u8>,
+}
+
+/// A cached [`Query1`] result, valid until the layout changes.
+struct CachedQ1 {
+    generation: u64,
+    entities: Vec<Entity>,
+    ptrs: Vec<*mut ()>,
+}
+
+/// A cached [`Query2`] result, valid until the layout changes.
+struct CachedQ2 {
+    generation: u64,
+    entities: Vec<Entity>,
+    a: Vec<*mut ()>,
+    b: Vec<*mut ()>,
+}
+
+/// Rebuild a `&dyn Component` fat pointer from the raw bytes of a stored
+/// component of type `A`.
+///
+/// Registered per type id so the world can hand back a trait object without
+/// knowing the concrete type at the call site.
+pub(crate) fn as_dyn_component<A: Component>(ptr: *const u8) -> *const dyn Component {
+    unsafe { &*(ptr as *const A) as *const dyn Component }
+}
+
+/// Drop a stored component of type `A` in place, freeing any heap data it owns.
+///
+/// Registered per type id so the world can release a record's heap-allocated
+/// fields (`String`, `Vec`) when the entity is despawned or the component is
+/// removed or replaced.
+pub(crate) fn drop_component<A: Component>(ptr: *mut u8) {
+    unsafe {
+        std::ptr::drop_in_place(ptr as *mut A);
+    }
+}
+
+/// The world: entities, archetypes, queries, commands and the schedule.
+pub struct World {
+    arena: GenerationalArena,
+    /// entity -> (archetype id, row).
+    loc: HashMap<Entity, (u32, u32)>,
+    archetypes: Vec<Archetype>,
+    /// sorted component set -> archetype id.
+    layout_index: HashMap<Vec<TypeId>, u32>,
+    /// The archetype with no components.
+    empty: u32,
+    /// Bumped on every structural change; queries rebuild when it changes.
+    layout_gen: u64,
+    q1: HashMap<TypeId, CachedQ1>,
+    q2: HashMap<(TypeId, TypeId), CachedQ2>,
+    /// Size of each component type, recorded on first insert.
+    comp_size: HashMap<TypeId, usize>,
+    /// Each component's alignment, recorded when its type is registered. The
+    /// archetype layout pads every slot to it, so a deref through a cached raw
+    /// pointer is never misaligned.
+    comp_align: HashMap<TypeId, usize>,
+    /// Rebuild a `&dyn Component` fat pointer from stored bytes, per type.
+    comp_as_dyn: HashMap<TypeId, fn(*const u8) -> *const dyn Component>,
+    /// Drop a stored component in place, per type, freeing any heap it owns.
+    comp_drop: HashMap<TypeId, fn(*mut u8)>,
+    /// Stable name -> type id, so the inspector can add a boxed component
+    /// without knowing the Rust type.
+    name_to_type: HashMap<&'static str, TypeId>,
+    parents: HashMap<Entity, Entity>,
+    schedule: Schedule,
+}
+
+impl World {
+    pub fn new() -> World {
+        let mut world = World {
+            arena: GenerationalArena::new(),
+            loc: HashMap::new(),
+            archetypes: Vec::new(),
+            layout_index: HashMap::new(),
+            empty: 0,
+            layout_gen: 0,
+            q1: HashMap::new(),
+            q2: HashMap::new(),
+            comp_size: HashMap::new(),
+            comp_align: HashMap::new(),
+            comp_as_dyn: HashMap::new(),
+            comp_drop: HashMap::new(),
+            name_to_type: HashMap::new(),
+            parents: HashMap::new(),
+            schedule: Schedule::new(),
+        };
+        // The empty archetype holds entities with no components.
+        world.archetypes.push(Archetype {
+            layout: Vec::new(),
+            offsets: Vec::new(),
+            sizes: Vec::new(),
+            stride: 0,
+            entities: Vec::new(),
+            block: Vec::new(),
+        });
+        world.layout_index.insert(Vec::new(), 0);
+        world
+    }
+
+    // -----------------------------------------------------------------------
+    // Entity lifecycle.
+    // -----------------------------------------------------------------------
+
+    /// Spawn an entity, giving it a [`Name`] when `name` is non-empty.
+    pub fn spawn(&mut self, name: &str) -> Entity {
+        let entity = self.arena.alloc();
+        let empty_id = self.empty;
+        let row = {
+            let arch = &mut self.archetypes[empty_id as usize];
+            let row = arch.entities.len();
+            arch.entities.push(entity);
+            row
+        };
+        self.loc.insert(entity, (empty_id, row as u32));
+        if !name.is_empty() {
+            self.insert(
+                entity,
+                Name {
+                    value: name.to_string(),
+                },
+            );
+        }
+        self.layout_gen += 1;
+        entity
+    }
+
+    /// Spawn an entity by name; used by deferred commands.
+    pub fn spawn_named(&mut self, name: &str) -> Entity {
+        self.spawn(name)
+    }
+
+    /// True when `entity` names a live entity.
+    pub fn contains(&self, entity: Entity) -> bool {
+        self.loc.contains_key(&entity) && self.arena.is_live(entity)
+    }
+
+    /// Remove an entity and free its slot.
+    pub fn despawn(&mut self, entity: Entity) {
+        if let Some(&(arch_id, row)) = self.loc.get(&entity) {
+            self.drop_record_at(arch_id, row);
+            self.remove_raw(arch_id, row);
+            self.loc.remove(&entity);
+            self.parents.remove(&entity);
+            self.arena.release(entity);
+            self.layout_gen += 1;
+        }
+    }
+
+    /// Every live entity, in archetype order.
+    pub fn entities(&self) -> Vec<Entity> {
+        let mut out = Vec::with_capacity(self.loc.len());
+        for arch in &self.archetypes {
+            out.extend_from_slice(&arch.entities);
+        }
+        out
+    }
+
+    /// Number of live entities.
+    pub fn len(&self) -> usize {
+        self.loc.len()
+    }
+
+    /// True when no entities are live.
+    pub fn is_empty(&self) -> bool {
+        self.loc.is_empty()
+    }
+
+    // -----------------------------------------------------------------------
+    // Component access.
+    // -----------------------------------------------------------------------
+
+    /// Insert or replace a component, migrating the entity if needed.
+    pub fn insert<A: Component>(&mut self, entity: Entity, component: A) {
+        let type_id = TypeId::of::<A>();
+        self.register_type_info(
+            type_id,
+            component.name(),
+            std::mem::size_of::<A>(),
+            std::mem::align_of::<A>(),
+            as_dyn_component::<A>,
+            drop_component::<A>,
+        );
+        let bytes = to_bytes(&component);
+        // Hand the component's heap-allocated fields to the archetype block:
+        // forgetting it here stops the local from freeing them, and the block
+        // releases them via the registered drop when the record goes away.
+        std::mem::forget(component);
+        self.insert_raw(entity, type_id, &bytes);
+    }
+
+    /// Remove a component, migrating the entity if needed.
+    pub fn remove<A: Component>(&mut self, entity: Entity) {
+        self.remove_type(entity, TypeId::of::<A>());
+    }
+
+    /// Read a component.
+    pub fn get<A: Component>(&self, entity: Entity) -> Option<&A> {
+        let type_id = TypeId::of::<A>();
+        let &(arch_id, row) = self.loc.get(&entity)?;
+        let arch = &self.archetypes[arch_id as usize];
+        let ci = arch.layout.iter().position(|t| *t == type_id)?;
+        let ptr = unsafe {
+            arch.block
+                .as_ptr()
+                .add(row as usize * arch.stride + arch.offsets[ci])
+                .cast::<A>()
+        };
+        Some(unsafe { &*ptr })
+    }
+
+    /// Mutably read a component.
+    pub fn get_mut<A: Component>(&mut self, entity: Entity) -> Option<&mut A> {
+        let type_id = TypeId::of::<A>();
+        let &(arch_id, row) = self.loc.get(&entity)?;
+        let arch = &mut self.archetypes[arch_id as usize];
+        let ci = arch.layout.iter().position(|t| *t == type_id)?;
+        let ptr = unsafe {
+            arch.block
+                .as_mut_ptr()
+                .add(row as usize * arch.stride + arch.offsets[ci])
+                .cast::<A>()
+        };
+        Some(unsafe { &mut *ptr })
+    }
+
+    /// Set an entity's transform position, inserting a [`Transform`] if needed.
+    pub fn set_position(&mut self, entity: Entity, position: Vec3) {
+        if let Some(t) = self.get_mut::<Transform>(entity) {
+            t.position = position;
+        } else {
+            self.insert(
+                entity,
+                Transform {
+                    position,
+                    ..Default::default()
+                },
+            );
+        }
+        self.layout_gen += 1;
+    }
+
+    /// Record a parent-child relationship.
+    pub fn set_parent(&mut self, child: Entity, parent: Entity) {
+        self.parents.insert(child, parent);
+    }
+
+    /// The parent of `child`, if any.
+    pub fn parent_of(&self, child: Entity) -> Option<Entity> {
+        self.parents.get(&child).copied()
+    }
+
+    // -----------------------------------------------------------------------
+    // Type-erased mutation, used by Commands and the inspector.
+    // -----------------------------------------------------------------------
+
+    /// Record a component type's size, name, fat-pointer rebuild function and
+    /// drop function so the inspector can add, read and remove it without
+    /// naming the Rust type.
+    fn register_type_info(
+        &mut self,
+        type_id: TypeId,
+        name: &'static str,
+        size: usize,
+        align: usize,
+        as_dyn: fn(*const u8) -> *const dyn Component,
+        drop: fn(*mut u8),
+    ) {
+        self.comp_size.entry(type_id).or_insert(size);
+        self.comp_align.entry(type_id).or_insert(align.max(1));
+        self.comp_as_dyn.entry(type_id).or_insert(as_dyn);
+        self.comp_drop.entry(type_id).or_insert(drop);
+        self.name_to_type.entry(name).or_insert(type_id);
+    }
+
+    /// Insert a boxed component, inferring its type from [`Component::name`].
+    ///
+    /// The type must already be registered (by [`World::insert`] or
+    /// [`register_builtins`]); the built-ins are, so the inspector can add any
+    /// of them by dropping in a default value.
+    pub fn insert_boxed(&mut self, entity: Entity, value: Box<dyn Component>) {
+        let type_id = *self
+            .name_to_type
+            .get(value.name())
+            .unwrap_or_else(|| panic!("component type '{}' is not registered", value.name()));
+        self.comp_size
+            .entry(type_id)
+            .or_insert_with(|| std::mem::size_of_val(value.as_ref()));
+        self.comp_align
+            .entry(type_id)
+            .or_insert_with(|| std::mem::align_of_val(value.as_ref()).max(1));
+        let bytes = to_bytes_dyn(value.as_ref());
+        std::mem::forget(value);
+        self.insert_raw(entity, type_id, &bytes);
+    }
+
+    /// Insert a boxed component by type id, registering its size, fat-pointer
+    /// rebuild and drop functions. Used by [`Commands`].
+    pub fn insert_boxed_ty(
+        &mut self,
+        entity: Entity,
+        type_id: TypeId,
+        value: Box<dyn Component>,
+        as_dyn: fn(*const u8) -> *const dyn Component,
+        drop: fn(*mut u8),
+    ) {
+        self.register_type_info(
+            type_id,
+            value.name(),
+            std::mem::size_of_val(value.as_ref()),
+            std::mem::align_of_val(value.as_ref()),
+            as_dyn,
+            drop,
+        );
+        let bytes = to_bytes_dyn(value.as_ref());
+        std::mem::forget(value);
+        self.insert_raw(entity, type_id, &bytes);
+    }
+
+    /// Remove a component by type id.
+    pub fn remove_boxed(&mut self, entity: Entity, type_id: TypeId) {
+        self.remove_type(entity, type_id);
+    }
+
+    /// The entity's first component, as a trait object.
+    pub fn get_boxed(&self, entity: Entity) -> Option<&dyn Component> {
+        let &(arch_id, row) = self.loc.get(&entity)?;
+        let arch = &self.archetypes[arch_id as usize];
+        let type_id = *arch.layout.first()?;
+        self.component_ref(arch_id, row, type_id)
+    }
+
+    /// A specific component of the entity, as a trait object.
+    pub fn get_boxed_ty(&self, entity: Entity, type_id: TypeId) -> Option<&dyn Component> {
+        let &(arch_id, row) = self.loc.get(&entity)?;
+        self.component_ref(arch_id, row, type_id)
+    }
+
+    /// Clone a component out of the world by type id.
+    pub fn get_boxed_cloned(&self, entity: Entity, type_id: TypeId) -> Option<Box<dyn Component>> {
+        self.get_boxed_ty(entity, type_id).map(|c| c.clone_box())
+    }
+
+    /// True when the entity's component of `type_id` equals `other`, for the
+    /// inspector's dirty tracking.
+    pub fn equal_boxed(&self, entity: Entity, type_id: TypeId, other: &dyn Component) -> bool {
+        self.get_boxed_ty(entity, type_id)
+            .map(|c| c.equal(other))
+            .unwrap_or(false)
+    }
+
+    /// Rebuild a `&dyn Component` from the stored bytes of one component.
+    fn component_ref(&self, arch_id: u32, row: u32, type_id: TypeId) -> Option<&dyn Component> {
+        let arch = &self.archetypes[arch_id as usize];
+        let ci = arch.layout.iter().position(|t| *t == type_id)?;
+        let as_dyn = *self.comp_as_dyn.get(&type_id)?;
+        let ptr = unsafe {
+            arch.block
+                .as_ptr()
+                .add(row as usize * arch.stride + arch.offsets[ci])
+        };
+        Some(unsafe { &*as_dyn(ptr) })
+    }
+
+    // -----------------------------------------------------------------------
+    // Queries.
+    // -----------------------------------------------------------------------
+
+    /// Every entity with an `A`. Rebuilt only when the layout changes.
+    pub fn query1<A: Component>(&mut self) -> Query1<A> {
+        let type_id = TypeId::of::<A>();
+        if let Some(cached) = self.q1.get(&type_id)
+            && cached.generation == self.layout_gen
+        {
+            return Query1 {
+                entities: cached.entities.clone(),
+                components: cached.ptrs.iter().map(|p| p.cast::<A>()).collect(),
+            };
+        }
+        let mut entities = Vec::new();
+        let mut ptrs = Vec::new();
+        for arch in self.archetypes.iter() {
+            if let Some(ci) = arch.layout.iter().position(|t| *t == type_id) {
+                let base = arch.block.as_ptr();
+                for (r, &e) in arch.entities.iter().enumerate() {
+                    entities.push(e);
+                    ptrs.push(unsafe {
+                        base.add(r * arch.stride + arch.offsets[ci])
+                            .cast::<()>()
+                            .cast_mut()
+                    });
+                }
+            }
+        }
+        self.q1.insert(
+            type_id,
+            CachedQ1 {
+                generation: self.layout_gen,
+                entities: entities.clone(),
+                ptrs: ptrs.clone(),
+            },
+        );
+        Query1 {
+            entities,
+            components: ptrs.iter().map(|p| p.cast::<A>()).collect(),
+        }
+    }
+
+    /// Every entity with both an `A` and a `B`, as aligned pairs.
+    pub fn query2<A: Component, B: Component>(&mut self) -> Query2<A, B> {
+        let ta = TypeId::of::<A>();
+        let tb = TypeId::of::<B>();
+        let key = (ta, tb);
+        if let Some(cached) = self.q2.get(&key)
+            && cached.generation == self.layout_gen
+        {
+            return Query2 {
+                entities: cached.entities.clone(),
+                a: cached.a.iter().map(|p| p.cast::<A>()).collect(),
+                b: cached.b.iter().map(|p| p.cast::<B>()).collect(),
+            };
+        }
+        let mut entities = Vec::new();
+        let mut a_ptrs = Vec::new();
+        let mut b_ptrs = Vec::new();
+        for arch in self.archetypes.iter() {
+            if let (Some(ca), Some(cb)) = (
+                arch.layout.iter().position(|t| *t == ta),
+                arch.layout.iter().position(|t| *t == tb),
+            ) {
+                let base = arch.block.as_ptr();
+                for (r, &e) in arch.entities.iter().enumerate() {
+                    entities.push(e);
+                    a_ptrs.push(unsafe {
+                        base.add(r * arch.stride + arch.offsets[ca])
+                            .cast::<()>()
+                            .cast_mut()
+                    });
+                    b_ptrs.push(unsafe {
+                        base.add(r * arch.stride + arch.offsets[cb])
+                            .cast::<()>()
+                            .cast_mut()
+                    });
+                }
+            }
+        }
+        self.q2.insert(
+            key,
+            CachedQ2 {
+                generation: self.layout_gen,
+                entities: entities.clone(),
+                a: a_ptrs.clone(),
+                b: b_ptrs.clone(),
+            },
+        );
+        Query2 {
+            entities,
+            a: a_ptrs.iter().map(|p| p.cast::<A>()).collect(),
+            b: b_ptrs.iter().map(|p| p.cast::<B>()).collect(),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Commands and schedule.
+    // -----------------------------------------------------------------------
+
+    /// A fresh deferred-command queue.
+    pub fn commands(&mut self) -> Commands {
+        Commands::new()
+    }
+
+    /// Apply a deferred command queue.
+    pub fn run_commands(&mut self, commands: &mut Commands) {
+        commands.run(self);
+    }
+
+    /// Add a system that runs after `after`.
+    pub fn add_system<F>(&mut self, name: &str, after: Vec<String>, run: F)
+    where
+        F: FnMut(&mut World, f32, &mut Scheduler) + Send + Sync + 'static,
+    {
+        self.schedule.add(name, after, Vec::new(), run);
+    }
+
+    /// Add a system that runs after `after`; the schedule's primary entry point.
+    pub fn schedule_system<F>(&mut self, name: &str, after: Vec<String>, run: F)
+    where
+        F: FnMut(&mut World, f32, &mut Scheduler) + Send + Sync + 'static,
+    {
+        self.schedule.add(name, after, Vec::new(), run);
+    }
+
+    /// The current schedule.
+    pub fn schedule(&self) -> &Schedule {
+        &self.schedule
+    }
+
+    /// Run every scheduled system once, in dependency order, sharing one
+    /// scheduler. A cyclic schedule is skipped rather than panicking mid-frame.
+    pub fn run_scheduled(&mut self, dt: f32, scheduler: &mut Scheduler) {
+        let order = match self.schedule.order() {
+            Ok(order) => order,
+            Err(_) => return,
+        };
+        for idx in order {
+            let mut run = std::mem::replace(
+                &mut self.schedule.systems[idx].run,
+                Box::new(|_: &mut World, _: f32, _: &mut Scheduler| {}),
+            );
+            run(self, dt, scheduler);
+            self.schedule.systems[idx].run = run;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Internals.
+    // -----------------------------------------------------------------------
+
+    /// Find or create the archetype for a sorted component set.
+    fn archetype_for(&mut self, layout: Vec<TypeId>) -> u32 {
+        if let Some(&id) = self.layout_index.get(&layout) {
+            return id;
+        }
+        let mut offsets = Vec::with_capacity(layout.len());
+        let mut sizes = Vec::with_capacity(layout.len());
+        let mut stride = 0usize;
+        let mut max_align = 1usize;
+        for &t in &layout {
+            let size = *self
+                .comp_size
+                .get(&t)
+                .expect("component size recorded before archetype build");
+            let align = *self
+                .comp_align
+                .get(&t)
+                .expect("component alignment recorded before archetype build");
+            // Pad the slot up to the component's alignment so a deref through a
+            // cached raw pointer is never misaligned.
+            let pad = (align - (stride % align)) % align;
+            stride += pad;
+            offsets.push(stride);
+            sizes.push(size);
+            stride += size;
+            max_align = max_align.max(align);
+        }
+        // The stride is a multiple of the largest alignment, so every row starts
+        // aligned exactly like the first.
+        let stride_pad = (max_align - (stride % max_align)) % max_align;
+        stride += stride_pad;
+        let id = self.archetypes.len() as u32;
+        self.archetypes.push(Archetype {
+            layout: layout.clone(),
+            offsets,
+            sizes,
+            stride,
+            entities: Vec::new(),
+            block: Vec::new(),
+        });
+        self.layout_index.insert(layout, id);
+        id
+    }
+
+    /// Insert raw bytes for `type_id`, migrating the entity to the target
+    /// archetype.
+    fn insert_raw(&mut self, entity: Entity, type_id: TypeId, bytes: &[u8]) {
+        let &(arch_id, row) = self.loc.get(&entity).expect("insert on a missing entity");
+        let src_layout = self.archetypes[arch_id as usize].layout.clone();
+        let mut target_layout = src_layout.clone();
+        if !target_layout.contains(&type_id) {
+            target_layout.push(type_id);
+            target_layout.sort();
+        }
+        let target_id = self.archetype_for(target_layout);
+
+        if target_id == arch_id {
+            // Already present: drop the old value's heap data, then overwrite.
+            let arch = &mut self.archetypes[arch_id as usize];
+            let ci = arch.layout.iter().position(|t| *t == type_id).unwrap();
+            let off = row as usize * arch.stride + arch.offsets[ci];
+            if let Some(drop_fn) = self.comp_drop.get(&type_id) {
+                let ptr = unsafe { arch.block.as_mut_ptr().add(off) };
+                drop_fn(ptr);
+            }
+            arch.block[off..off + bytes.len()].copy_from_slice(bytes);
+            return;
+        }
+
+        // Snapshot the source record, then move into the target archetype.
+        let (_src_stride, src_offsets, src_rec) = {
+            let src = &self.archetypes[arch_id as usize];
+            let stride = src.stride;
+            (
+                stride,
+                src.offsets.clone(),
+                src.block[row as usize * stride..(row as usize + 1) * stride].to_vec(),
+            )
+        };
+        let target = &mut self.archetypes[target_id as usize];
+        let new_row = target.entities.len();
+        target.block.resize((new_row + 1) * target.stride, 0);
+        let dst_rec = new_row * target.stride;
+        for (ti, &t) in target.layout.iter().enumerate() {
+            if let Some(si) = src_layout.iter().position(|x| *x == t) {
+                let size = target.sizes[ti];
+                let d = dst_rec + target.offsets[ti];
+                let s = src_offsets[si];
+                target.block[d..d + size].copy_from_slice(&src_rec[s..s + size]);
+            }
+        }
+        let ci = target.layout.iter().position(|t| *t == type_id).unwrap();
+        let d = dst_rec + target.offsets[ci];
+        target.block[d..d + bytes.len()].copy_from_slice(bytes);
+        target.entities.push(entity);
+
+        self.remove_raw(arch_id, row);
+        self.loc.insert(entity, (target_id, new_row as u32));
+        self.layout_gen += 1;
+    }
+
+    /// Remove the component `type_id` from `entity`, migrating if needed.
+    fn remove_type(&mut self, entity: Entity, type_id: TypeId) {
+        let Some((arch_id, row)) = self.loc.get(&entity).copied() else {
+            return;
+        };
+        let src_layout = self.archetypes[arch_id as usize].layout.clone();
+        if !src_layout.contains(&type_id) {
+            return;
+        }
+        let mut target_layout = src_layout.clone();
+        target_layout.retain(|t| *t != type_id);
+        let target_id = self.archetype_for(target_layout);
+        if target_id == arch_id {
+            return;
+        }
+
+        // Free the removed component's heap data in the source record; the
+        // other components move to the target archetype unchanged.
+        {
+            let arch = &self.archetypes[arch_id as usize];
+            let ci = arch.layout.iter().position(|t| *t == type_id).unwrap();
+            if let Some(drop_fn) = self.comp_drop.get(&type_id) {
+                let ptr = unsafe {
+                    arch.block
+                        .as_ptr()
+                        .add(row as usize * arch.stride + arch.offsets[ci])
+                        as *mut u8
+                };
+                drop_fn(ptr);
+            }
+        }
+
+        let (_src_stride, src_offsets, src_rec) = {
+            let src = &self.archetypes[arch_id as usize];
+            let stride = src.stride;
+            (
+                stride,
+                src.offsets.clone(),
+                src.block[row as usize * stride..(row as usize + 1) * stride].to_vec(),
+            )
+        };
+        let target = &mut self.archetypes[target_id as usize];
+        let new_row = target.entities.len();
+        target.block.resize((new_row + 1) * target.stride, 0);
+        let dst_rec = new_row * target.stride;
+        for (ti, &t) in target.layout.iter().enumerate() {
+            if let Some(si) = src_layout.iter().position(|x| *x == t) {
+                let size = target.sizes[ti];
+                let d = dst_rec + target.offsets[ti];
+                let s = src_offsets[si];
+                target.block[d..d + size].copy_from_slice(&src_rec[s..s + size]);
+            }
+        }
+        target.entities.push(entity);
+
+        self.remove_raw(arch_id, row);
+        self.loc.insert(entity, (target_id, new_row as u32));
+        self.layout_gen += 1;
+    }
+
+    /// Drop every component stored in one record, freeing their heap data.
+    fn drop_record_at(&self, arch_id: u32, row: u32) {
+        let arch = &self.archetypes[arch_id as usize];
+        let rec = row as usize * arch.stride;
+        for (ci, &t) in arch.layout.iter().enumerate() {
+            if let Some(drop_fn) = self.comp_drop.get(&t) {
+                let ptr = unsafe { arch.block.as_ptr().add(rec + arch.offsets[ci]) as *mut u8 };
+                drop_fn(ptr);
+            }
+        }
+    }
+
+    /// Swap-remove the entity at `row` from `arch_id`, fixing up locations.
+    fn remove_raw(&mut self, arch_id: u32, row: u32) {
+        let arch = &mut self.archetypes[arch_id as usize];
+        let last = arch.entities.len() - 1;
+        let row = row as usize;
+        if row != last {
+            let stride = arch.stride;
+            arch.block
+                .copy_within(last * stride..last * stride + stride, row * stride);
+            let moved = arch.entities[last];
+            arch.entities[row] = moved;
+            self.loc.insert(moved, (arch_id, row as u32));
+        }
+        arch.entities.pop();
+        arch.block.truncate(arch.entities.len() * arch.stride);
+    }
+}
+
+impl Default for World {
+    fn default() -> World {
+        World::new()
+    }
+}
+
+/// Register every built-in component with the reflection registry so the
+/// inspector can see, spawn and serialise them.
+pub fn register_builtins(registry: &mut Registry, world: &mut World) {
+    register_builtin!(registry, world, Transform, true);
+    register_builtin!(registry, world, Name, false);
+    register_builtin!(registry, world, MeshHandle, false);
+    register_builtin!(registry, world, Light, false);
+    register_builtin!(registry, world, Camera, false);
+    register_builtin!(registry, world, RigidBody, false);
+    register_builtin!(registry, world, Collider, false);
+    register_builtin!(registry, world, ParticleSystem, false);
+    register_builtin!(registry, world, Skeleton, false);
+    register_builtin!(registry, world, Animator, false);
+}
+
+// ---------------------------------------------------------------------------
+// Reflection bridge: wrap a Component so the Registry can hand it out as a
+// ReflectValue.
+// ---------------------------------------------------------------------------
+
+/// Per-field property access for the inspector, indexed by the order in
+/// [`Component::properties`].
+trait Props {
+    fn prop_string(&self, index: usize) -> String;
+    fn prop_set_string(&mut self, index: usize, value: &str) -> bool;
+    fn prop_float(&self, index: usize) -> f64;
+    fn prop_set_float(&mut self, index: usize, value: f64);
+    fn prop_bool(&self, index: usize) -> bool;
+    fn prop_set_bool(&mut self, index: usize, value: bool);
+}
+
+/// A [`Component`] wrapped so the registry can clone, describe and serialise it
+/// as a [`ReflectValue`].
+struct ComponentValue<C: Component> {
+    value: C,
+    desc: &'static ComponentDesc,
+}
+
+impl<C: Component + Clone + Props> ReflectValue for ComponentValue<C> {
+    fn clone_box(&self) -> Box<dyn ReflectValue> {
+        Box::new(ComponentValue {
+            value: self.value.clone(),
+            desc: self.desc,
+        })
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn desc(&self) -> &'static ComponentDesc {
+        self.desc
+    }
+    fn get_string(&self, index: usize) -> String {
+        self.value.prop_string(index)
+    }
+    fn set_string(&mut self, index: usize, value: &str) -> bool {
+        self.value.prop_set_string(index, value)
+    }
+    fn get_float(&self, index: usize) -> f64 {
+        self.value.prop_float(index)
+    }
+    fn set_float(&mut self, index: usize, value: f64) {
+        self.value.prop_set_float(index, value)
+    }
+    fn get_bool(&self, index: usize) -> bool {
+        self.value.prop_bool(index)
+    }
+    fn set_bool(&mut self, index: usize, value: bool) {
+        self.value.prop_set_bool(index, value)
+    }
+    fn to_ron(&self) -> String {
+        self.value.to_ron()
+    }
+    fn from_ron(&mut self, text: &str) -> bool {
+        match C::from_ron(text) {
+            Some(v) => {
+                self.value = v;
+                true
+            }
+            None => false,
+        }
+    }
+    fn equal(&self, other: &dyn ReflectValue) -> bool {
+        self.value.to_ron() == other.to_ron()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Property accessors for each built-in.
+// ---------------------------------------------------------------------------
+
+fn parse_f32(s: &str) -> Option<f32> {
+    s.trim().parse().ok()
+}
+
+fn parse_vec3(s: &str) -> Option<Vec3> {
+    let nums: Vec<f32> = s
+        .split([',', ' ', '(', ')', '[', ']'])
+        .filter(|t| !t.is_empty())
+        .filter_map(parse_f32)
+        .collect();
+    if nums.len() >= 3 {
+        Some(Vec3::new(nums[0], nums[1], nums[2]))
+    } else {
+        None
+    }
+}
+
+fn fmt_vec3(v: Vec3) -> String {
+    format!("({}, {}, {})", v.x, v.y, v.z)
+}
+
+impl Props for Transform {
+    fn prop_string(&self, index: usize) -> String {
+        match index {
+            0 => fmt_vec3(self.position),
+            1 => format!(
+                "({}, {}, {}, {})",
+                self.rotation[0], self.rotation[1], self.rotation[2], self.rotation[3]
+            ),
+            2 => fmt_vec3(self.scale),
+            _ => String::new(),
+        }
+    }
+    fn prop_set_string(&mut self, index: usize, value: &str) -> bool {
+        match index {
+            0 => match parse_vec3(value) {
+                Some(v) => {
+                    self.position = v;
+                    true
+                }
+                None => false,
+            },
+            1 => {
+                let nums: Vec<f32> = value
+                    .split([',', ' ', '(', ')'])
+                    .filter(|t| !t.is_empty())
+                    .filter_map(parse_f32)
+                    .collect();
+                if nums.len() >= 4 {
+                    self.rotation = [nums[0], nums[1], nums[2], nums[3]];
+                    true
+                } else {
+                    false
+                }
+            }
+            2 => match parse_vec3(value) {
+                Some(v) => {
+                    self.scale = v;
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+    fn prop_float(&self, _index: usize) -> f64 {
+        0.0
+    }
+    fn prop_set_float(&mut self, _index: usize, _value: f64) {}
+    fn prop_bool(&self, _index: usize) -> bool {
+        false
+    }
+    fn prop_set_bool(&mut self, _index: usize, _value: bool) {}
+}
+
+impl Props for Name {
+    fn prop_string(&self, index: usize) -> String {
+        if index == 0 {
+            self.value.clone()
+        } else {
+            String::new()
+        }
+    }
+    fn prop_set_string(&mut self, index: usize, value: &str) -> bool {
+        if index == 0 {
+            self.value = value.to_string();
+            true
+        } else {
+            false
+        }
+    }
+    fn prop_float(&self, _index: usize) -> f64 {
+        0.0
+    }
+    fn prop_set_float(&mut self, _index: usize, _value: f64) {}
+    fn prop_bool(&self, _index: usize) -> bool {
+        false
+    }
+    fn prop_set_bool(&mut self, _index: usize, _value: bool) {}
+}
+
+impl Props for MeshHandle {
+    fn prop_string(&self, index: usize) -> String {
+        match index {
+            0 => self.mesh.to_string(),
+            1 => self.material.to_string(),
+            _ => String::new(),
+        }
+    }
+    fn prop_set_string(&mut self, index: usize, value: &str) -> bool {
+        match index {
+            0 => match value.trim().parse() {
+                Ok(v) => {
+                    self.mesh = v;
+                    true
+                }
+                Err(_) => false,
+            },
+            1 => match value.trim().parse() {
+                Ok(v) => {
+                    self.material = v;
+                    true
+                }
+                Err(_) => false,
+            },
+            _ => false,
+        }
+    }
+    fn prop_float(&self, index: usize) -> f64 {
+        match index {
+            0 => self.mesh as f64,
+            1 => self.material as f64,
+            _ => 0.0,
+        }
+    }
+    fn prop_set_float(&mut self, index: usize, value: f64) {
+        match index {
+            0 => self.mesh = value as u32,
+            1 => self.material = value as u32,
+            _ => {}
+        }
+    }
+    fn prop_bool(&self, _index: usize) -> bool {
+        false
+    }
+    fn prop_set_bool(&mut self, _index: usize, _value: bool) {}
+}
+
+impl Props for Light {
+    fn prop_string(&self, index: usize) -> String {
+        match index {
+            0 => self.kind.label().to_string(),
+            1 => fmt_vec3(Vec3::new(self.color[0], self.color[1], self.color[2])),
+            2 => self.intensity.to_string(),
+            3 => self.radius.to_string(),
+            _ => String::new(),
+        }
+    }
+    fn prop_set_string(&mut self, index: usize, value: &str) -> bool {
+        match index {
+            0 => match value.trim() {
+                "Point" => {
+                    self.kind = crate::ecs::component::LightKind::Point;
+                    true
+                }
+                "Spot" => {
+                    self.kind = crate::ecs::component::LightKind::Spot;
+                    true
+                }
+                "Directional" => {
+                    self.kind = crate::ecs::component::LightKind::Directional;
+                    true
+                }
+                _ => false,
+            },
+            1 => match parse_vec3(value) {
+                Some(v) => {
+                    self.color = [v.x, v.y, v.z];
+                    true
+                }
+                None => false,
+            },
+            2 => match parse_f32(value) {
+                Some(v) => {
+                    self.intensity = v;
+                    true
+                }
+                None => false,
+            },
+            3 => match parse_f32(value) {
+                Some(v) => {
+                    self.radius = v;
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+    fn prop_float(&self, index: usize) -> f64 {
+        match index {
+            2 => self.intensity as f64,
+            3 => self.radius as f64,
+            _ => 0.0,
+        }
+    }
+    fn prop_set_float(&mut self, index: usize, value: f64) {
+        match index {
+            2 => self.intensity = value as f32,
+            3 => self.radius = value as f32,
+            _ => {}
+        }
+    }
+    fn prop_bool(&self, _index: usize) -> bool {
+        false
+    }
+    fn prop_set_bool(&mut self, _index: usize, _value: bool) {}
+}
+
+impl Props for Camera {
+    fn prop_string(&self, index: usize) -> String {
+        match index {
+            0 => self.fov_y.to_string(),
+            1 => self.near.to_string(),
+            2 => self.far.to_string(),
+            3 => self.active.to_string(),
+            _ => String::new(),
+        }
+    }
+    fn prop_set_string(&mut self, index: usize, value: &str) -> bool {
+        match index {
+            0 => match parse_f32(value) {
+                Some(v) => {
+                    self.fov_y = v;
+                    true
+                }
+                None => false,
+            },
+            1 => match parse_f32(value) {
+                Some(v) => {
+                    self.near = v;
+                    true
+                }
+                None => false,
+            },
+            2 => match parse_f32(value) {
+                Some(v) => {
+                    self.far = v;
+                    true
+                }
+                None => false,
+            },
+            3 => match value.trim() {
+                "true" => {
+                    self.active = true;
+                    true
+                }
+                "false" => {
+                    self.active = false;
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    fn prop_float(&self, index: usize) -> f64 {
+        match index {
+            0 => self.fov_y as f64,
+            1 => self.near as f64,
+            2 => self.far as f64,
+            _ => 0.0,
+        }
+    }
+    fn prop_set_float(&mut self, index: usize, value: f64) {
+        match index {
+            0 => self.fov_y = value as f32,
+            1 => self.near = value as f32,
+            2 => self.far = value as f32,
+            _ => {}
+        }
+    }
+    fn prop_bool(&self, index: usize) -> bool {
+        index == 3 && self.active
+    }
+    fn prop_set_bool(&mut self, index: usize, value: bool) {
+        if index == 3 {
+            self.active = value;
+        }
+    }
+}
+
+impl Props for RigidBody {
+    fn prop_string(&self, index: usize) -> String {
+        match index {
+            0 => self.mass.to_string(),
+            1 => self.linear_damping.to_string(),
+            2 => self.angular_damping.to_string(),
+            3 => self.gravity_scale.to_string(),
+            4 => self.kinematic.to_string(),
+            _ => String::new(),
+        }
+    }
+    fn prop_set_string(&mut self, index: usize, value: &str) -> bool {
+        match index {
+            0 => match parse_f32(value) {
+                Some(v) => {
+                    self.mass = v;
+                    true
+                }
+                None => false,
+            },
+            1 => match parse_f32(value) {
+                Some(v) => {
+                    self.linear_damping = v;
+                    true
+                }
+                None => false,
+            },
+            2 => match parse_f32(value) {
+                Some(v) => {
+                    self.angular_damping = v;
+                    true
+                }
+                None => false,
+            },
+            3 => match parse_f32(value) {
+                Some(v) => {
+                    self.gravity_scale = v;
+                    true
+                }
+                None => false,
+            },
+            4 => match value.trim() {
+                "true" => {
+                    self.kinematic = true;
+                    true
+                }
+                "false" => {
+                    self.kinematic = false;
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    fn prop_float(&self, index: usize) -> f64 {
+        match index {
+            0 => self.mass as f64,
+            1 => self.linear_damping as f64,
+            2 => self.angular_damping as f64,
+            3 => self.gravity_scale as f64,
+            _ => 0.0,
+        }
+    }
+    fn prop_set_float(&mut self, index: usize, value: f64) {
+        match index {
+            0 => self.mass = value as f32,
+            1 => self.linear_damping = value as f32,
+            2 => self.angular_damping = value as f32,
+            3 => self.gravity_scale = value as f32,
+            _ => {}
+        }
+    }
+    fn prop_bool(&self, index: usize) -> bool {
+        index == 4 && self.kinematic
+    }
+    fn prop_set_bool(&mut self, index: usize, value: bool) {
+        if index == 4 {
+            self.kinematic = value;
+        }
+    }
+}
+
+impl Props for Collider {
+    fn prop_string(&self, index: usize) -> String {
+        match index {
+            0 => self.shape.label().to_string(),
+            1 => fmt_vec3(self.half_extents),
+            2 => self.radius.to_string(),
+            _ => String::new(),
+        }
+    }
+    fn prop_set_string(&mut self, index: usize, value: &str) -> bool {
+        match index {
+            0 => match value.trim() {
+                "Box" => {
+                    self.shape = crate::ecs::component::ColliderShape::Box;
+                    true
+                }
+                "Sphere" => {
+                    self.shape = crate::ecs::component::ColliderShape::Sphere;
+                    true
+                }
+                "Capsule" => {
+                    self.shape = crate::ecs::component::ColliderShape::Capsule;
+                    true
+                }
+                "Trimesh" => {
+                    self.shape = crate::ecs::component::ColliderShape::Trimesh;
+                    true
+                }
+                _ => false,
+            },
+            1 => match parse_vec3(value) {
+                Some(v) => {
+                    self.half_extents = v;
+                    true
+                }
+                None => false,
+            },
+            2 => match parse_f32(value) {
+                Some(v) => {
+                    self.radius = v;
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+    fn prop_float(&self, index: usize) -> f64 {
+        match index {
+            2 => self.radius as f64,
+            _ => 0.0,
+        }
+    }
+    fn prop_set_float(&mut self, index: usize, value: f64) {
+        if index == 2 {
+            self.radius = value as f32;
+        }
+    }
+    fn prop_bool(&self, _index: usize) -> bool {
+        false
+    }
+    fn prop_set_bool(&mut self, _index: usize, _value: bool) {}
+}
+
+impl Props for ParticleSystem {
+    fn prop_string(&self, index: usize) -> String {
+        match index {
+            0 => self.max_particles.to_string(),
+            1 => self.emit_rate.to_string(),
+            2 => self.lifetime.to_string(),
+            3 => fmt_vec3(self.gravity),
+            4 => format!(
+                "({}, {}, {}, {})",
+                self.color[0], self.color[1], self.color[2], self.color[3]
+            ),
+            _ => String::new(),
+        }
+    }
+    fn prop_set_string(&mut self, index: usize, value: &str) -> bool {
+        match index {
+            0 => match value.trim().parse() {
+                Ok(v) => {
+                    self.max_particles = v;
+                    true
+                }
+                Err(_) => false,
+            },
+            1 => match parse_f32(value) {
+                Some(v) => {
+                    self.emit_rate = v;
+                    true
+                }
+                None => false,
+            },
+            2 => match parse_f32(value) {
+                Some(v) => {
+                    self.lifetime = v;
+                    true
+                }
+                None => false,
+            },
+            3 => match parse_vec3(value) {
+                Some(v) => {
+                    self.gravity = v;
+                    true
+                }
+                None => false,
+            },
+            4 => {
+                let nums: Vec<f32> = value
+                    .split([',', ' ', '(', ')'])
+                    .filter(|t| !t.is_empty())
+                    .filter_map(parse_f32)
+                    .collect();
+                if nums.len() >= 4 {
+                    self.color = [nums[0], nums[1], nums[2], nums[3]];
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+    fn prop_float(&self, index: usize) -> f64 {
+        match index {
+            0 => self.max_particles as f64,
+            1 => self.emit_rate as f64,
+            2 => self.lifetime as f64,
+            _ => 0.0,
+        }
+    }
+    fn prop_set_float(&mut self, index: usize, value: f64) {
+        match index {
+            0 => self.max_particles = value as u32,
+            1 => self.emit_rate = value as f32,
+            2 => self.lifetime = value as f32,
+            _ => {}
+        }
+    }
+    fn prop_bool(&self, _index: usize) -> bool {
+        false
+    }
+    fn prop_set_bool(&mut self, _index: usize, _value: bool) {}
+}
+
+impl Props for Skeleton {
+    fn prop_string(&self, index: usize) -> String {
+        match index {
+            0 => self.root.to_string(),
+            1 => self.bone_count.to_string(),
+            _ => String::new(),
+        }
+    }
+    fn prop_set_string(&mut self, index: usize, value: &str) -> bool {
+        match index {
+            0 => match value.trim().parse() {
+                Ok(v) => {
+                    self.root = v;
+                    true
+                }
+                Err(_) => false,
+            },
+            1 => match value.trim().parse() {
+                Ok(v) => {
+                    self.bone_count = v;
+                    true
+                }
+                Err(_) => false,
+            },
+            _ => false,
+        }
+    }
+    fn prop_float(&self, index: usize) -> f64 {
+        match index {
+            0 => self.root as f64,
+            1 => self.bone_count as f64,
+            _ => 0.0,
+        }
+    }
+    fn prop_set_float(&mut self, index: usize, value: f64) {
+        match index {
+            0 => self.root = value as u32,
+            1 => self.bone_count = value as u32,
+            _ => {}
+        }
+    }
+    fn prop_bool(&self, _index: usize) -> bool {
+        false
+    }
+    fn prop_set_bool(&mut self, _index: usize, _value: bool) {}
+}
+
+impl Props for Animator {
+    fn prop_string(&self, index: usize) -> String {
+        match index {
+            0 => self.clips.join(", "),
+            1 => self.speed.to_string(),
+            2 => self.playing.to_string(),
+            3 => self.r#loop.to_string(),
+            _ => String::new(),
+        }
+    }
+    fn prop_set_string(&mut self, index: usize, value: &str) -> bool {
+        match index {
+            0 => {
+                self.clips = value
+                    .split([',', ' '])
+                    .filter(|t| !t.is_empty())
+                    .map(|t| t.to_string())
+                    .collect();
+                true
+            }
+            1 => match parse_f32(value) {
+                Some(v) => {
+                    self.speed = v;
+                    true
+                }
+                None => false,
+            },
+            2 => match value.trim() {
+                "true" => {
+                    self.playing = true;
+                    true
+                }
+                "false" => {
+                    self.playing = false;
+                    true
+                }
+                _ => false,
+            },
+            3 => match value.trim() {
+                "true" => {
+                    self.r#loop = true;
+                    true
+                }
+                "false" => {
+                    self.r#loop = false;
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    fn prop_float(&self, index: usize) -> f64 {
+        match index {
+            1 => self.speed as f64,
+            _ => 0.0,
+        }
+    }
+    fn prop_set_float(&mut self, index: usize, value: f64) {
+        if index == 1 {
+            self.speed = value as f32;
+        }
+    }
+    fn prop_bool(&self, index: usize) -> bool {
+        match index {
+            2 => self.playing,
+            3 => self.r#loop,
+            _ => false,
+        }
+    }
+    fn prop_set_bool(&mut self, index: usize, value: bool) {
+        match index {
+            2 => self.playing = value,
+            3 => self.r#loop = value,
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Byte helpers.
+// ---------------------------------------------------------------------------
+
+fn to_bytes<C: Component>(c: &C) -> Vec<u8> {
+    unsafe {
+        let size = std::mem::size_of_val(c);
+        let mut v = Vec::with_capacity(size);
+        std::ptr::copy_nonoverlapping(c as *const C as *const u8, v.as_mut_ptr(), size);
+        v.set_len(size);
+        v
+    }
+}
+
+fn to_bytes_dyn(c: &dyn Component) -> Vec<u8> {
+    unsafe {
+        let size = std::mem::size_of_val(c);
+        let mut v = Vec::with_capacity(size);
+        std::ptr::copy_nonoverlapping(c as *const dyn Component as *const u8, v.as_mut_ptr(), size);
+        v.set_len(size);
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ecs::component::{MeshHandle, Name, Transform};
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+
+    /// Test 1: spawn 100, despawn 50, spawn 50. Every live entity is distinct
+    /// and no stale handle equals a live one.
+    #[test]
+    fn generational_entities_never_alias() {
+        let mut world = World::new();
+        let first: Vec<Entity> = (0..100).map(|i| world.spawn(&format!("e{i}"))).collect();
+        for &e in &first[..50] {
+            world.despawn(e);
+        }
+        let second: Vec<Entity> = (0..50).map(|i| world.spawn(&format!("f{i}"))).collect();
+
+        let live = world.entities();
+        assert_eq!(live.len(), 100);
+        let mut seen = HashSet::new();
+        for &e in &live {
+            assert!(seen.insert(e), "duplicate live entity {e:?}");
+        }
+        // The 50 despawned handles are stale: none may name a live entity.
+        for &stale in &first[..50] {
+            assert!(!world.contains(stale), "stale entity still reported live");
+            assert!(!live.contains(&stale), "stale entity aliases a live one");
+        }
+        // The recycled slots now hold the second batch.
+        for &e in &second {
+            assert!(world.contains(e), "recycled entity missing");
+        }
+    }
+
+    /// Test 2: 1000 entities, add a component to 500, remove it from 250.
+    /// query1 returns exactly the right entities, with no duplicates.
+    #[test]
+    fn archetype_migration_query_is_exact() {
+        let mut world = World::new();
+        let all: Vec<Entity> = (0..1000).map(|i| world.spawn(&format!("e{i}"))).collect();
+        for &e in &all[..500] {
+            world.insert(
+                e,
+                MeshHandle {
+                    mesh: 1,
+                    material: 2,
+                },
+            );
+        }
+        for &e in &all[..250] {
+            world.remove::<MeshHandle>(e);
+        }
+
+        let q = world.query1::<MeshHandle>();
+        assert_eq!(q.entities.len(), 250);
+        let mut seen = HashSet::new();
+        for &e in &q.entities {
+            assert!(seen.insert(e), "duplicate entity {e:?}");
+            assert!(all[250..500].contains(&e), "unexpected entity {e:?}");
+        }
+        for &e in &all[250..500] {
+            assert!(seen.contains(&e), "missing entity {e:?}");
+        }
+    }
+
+    /// Test 3: query2 returns aligned (entity, A, B) triples.
+    #[test]
+    fn query2_returns_aligned_pairs() {
+        let mut world = World::new();
+        let mut entities = Vec::new();
+        for i in 0..10 {
+            let e = world.spawn("");
+            world.insert(
+                e,
+                Transform {
+                    position: Vec3::new(i as f32, 0.0, 0.0),
+                    ..Default::default()
+                },
+            );
+            world.insert(
+                e,
+                Name {
+                    value: format!("n{i}"),
+                },
+            );
+            entities.push(e);
+        }
+        let q = world.query2::<Transform, Name>();
+        assert_eq!(q.entities.len(), 10);
+        let mut seen = HashSet::new();
+        for (e, a, b) in q.iter() {
+            assert!(seen.insert(e), "duplicate entity {e:?}");
+            let idx: usize = b.value[1..].parse().unwrap();
+            assert_eq!(
+                a.position.x, idx as f32,
+                "Transform and Name misaligned for {e:?}"
+            );
+        }
+        assert_eq!(seen.len(), 10);
+        for &e in &entities {
+            assert!(seen.contains(&e), "entity {e:?} missing from query2");
+        }
+    }
+
+    /// Test 6: run_scheduled runs every system exactly once, in order.
+    #[test]
+    fn run_scheduled_runs_each_system_once_in_order() {
+        let mut world = World::new();
+        let mut scheduler = Scheduler::new(1);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        for name in ["a", "b", "c"] {
+            let log = log.clone();
+            let name = name.to_string();
+            let sys_name = name.clone();
+            world.schedule_system(&sys_name, vec![], move |_w, _dt, _s| {
+                log.lock().unwrap().push(name.clone());
+            });
+        }
+        world.run_scheduled(1.0 / 60.0, &mut scheduler);
+        assert_eq!(*log.lock().unwrap(), vec!["a", "b", "c"]);
+        world.run_scheduled(1.0 / 60.0, &mut scheduler);
+        assert_eq!(*log.lock().unwrap(), vec!["a", "b", "c", "a", "b", "c"]);
+    }
+
+    /// Test 8: register_builtins puts every built-in name in the registry, and
+    /// registry.spawn(type_id) produces a value whose to_ron parses back.
+    #[test]
+    fn register_builtins_populates_the_registry() {
+        let mut registry = Registry::new();
+        let mut world = World::new();
+        register_builtins(&mut registry, &mut world);
+
+        let builtins = [
+            "Transform",
+            "Name",
+            "MeshHandle",
+            "Light",
+            "Camera",
+            "RigidBody",
+            "Collider",
+            "ParticleSystem",
+            "Skeleton",
+            "Animator",
+        ];
+        for name in builtins {
+            let id = registry
+                .id_of(name)
+                .unwrap_or_else(|| panic!("{name} not registered"));
+            let value = registry.spawn(id).expect("factory produced a value");
+            let text = value.to_ron();
+            assert!(!text.is_empty(), "{name} produced empty RON");
+        }
+
+        // A spawned Transform's RON parses back through the component.
+        let tid = registry.id_of("Transform").unwrap();
+        let text = registry.spawn(tid).unwrap().to_ron();
+        assert!(
+            Transform::from_ron(&text).is_some(),
+            "registry Transform RON did not parse: {text}"
+        );
+        let nid = registry.id_of("Name").unwrap();
+        let text = registry.spawn(nid).unwrap().to_ron();
+        assert!(
+            Name::from_ron(&text).is_some(),
+            "registry Name RON did not parse: {text}"
+        );
+    }
+
+    /// Test 10: despawn removes the entity from every query.
+    #[test]
+    fn despawn_removes_from_every_query() {
+        let mut world = World::new();
+        let mut entities = Vec::new();
+        for i in 0..5 {
+            let e = world.spawn(&format!("e{i}"));
+            world.insert(e, Transform::default());
+            world.insert(
+                e,
+                MeshHandle {
+                    mesh: i,
+                    material: 0,
+                },
+            );
+            entities.push(e);
+        }
+        assert_eq!(world.query1::<Transform>().entities.len(), 5);
+        assert_eq!(world.query1::<MeshHandle>().entities.len(), 5);
+        assert_eq!(world.query2::<Transform, MeshHandle>().entities.len(), 5);
+
+        world.despawn(entities[0]);
+        world.despawn(entities[1]);
+
+        assert_eq!(world.query1::<Transform>().entities.len(), 3);
+        assert_eq!(world.query1::<MeshHandle>().entities.len(), 3);
+        assert_eq!(world.query2::<Transform, MeshHandle>().entities.len(), 3);
+        let t = world.query1::<Transform>();
+        assert!(!t.entities.contains(&entities[0]));
+        assert!(!t.entities.contains(&entities[1]));
+    }
+}

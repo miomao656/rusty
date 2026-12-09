@@ -18,7 +18,7 @@
 cargo fmt --all -- --check     # formatting
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo llvm-cov -p engine --lib --tests --fail-under-lines 95 --summary-only
+cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only
 cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only
 ```
 
@@ -31,7 +31,7 @@ The engine is built so a new technology is an addition, never an edit to the
 core.
 
 **A new optional GPU feature.** Add a `Feature` variant in
-`crates/engine/src/render/features.rs`, say what it needs in `Feature::requires`,
+`crates/rusty/src/render/features.rs`, say what it needs in `Feature::requires`,
 and name a substitute in `Feature::fallback` if it has one. Every caller already
 asks `FeatureGate::active` before running, so nothing else changes.
 
@@ -76,7 +76,7 @@ and turn features on and off, but it cannot reach into the engine's internals.
 ## Layout
 
 ```
-crates/engine/src/
+crates/rusty/src/
   lib.rs        module tree and the crate contract
   engine.rs     Engine, Capabilities, the frame loop, write_bmp
   plugin.rs     the extension seam
