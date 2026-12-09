@@ -5,6 +5,8 @@
 pub mod anim;
 pub mod backend;
 pub mod camera;
+pub mod features;
+pub mod passes;
 pub mod cluster;
 pub mod material;
 pub mod mesh;

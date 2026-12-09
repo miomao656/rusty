@@ -1,5 +1,6 @@
 //! Physics: rapier rigid bodies plus the convex brush world for static geometry.
 
+pub mod backend;
 pub mod brush;
 pub mod rapier;
 

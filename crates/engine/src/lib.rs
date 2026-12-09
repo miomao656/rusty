@@ -32,6 +32,7 @@ pub mod input;
 pub mod jobs;
 pub mod math;
 pub mod physics;
+pub mod plugin;
 pub mod reflect;
 pub mod render;
 pub mod rng;

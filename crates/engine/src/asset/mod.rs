@@ -1,6 +1,7 @@
 //! Asset server: typed handles, procedural sources and hot reloading.
 
 pub mod font;
+pub mod loader;
 pub mod hot_reload;
 pub mod server;
 pub mod texture;

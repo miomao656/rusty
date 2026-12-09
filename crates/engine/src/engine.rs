@@ -51,6 +51,14 @@ pub struct Engine {
     /// stays valid. `None` in offscreen mode. `winit::window::Window` is not
     /// `Clone` and its `Drop` closes the window, so the engine must own it.
     pub window: Option<winit::window::Window>,
+    /// Negotiated feature set: what the hardware allows and what is enabled.
+    pub features: crate::render::features::FeatureGate,
+    /// Plugins built into this engine.
+    pub plugins: crate::plugin::PluginRegistry,
+    /// An optional physics backend replacing the built-in rapier world.
+    pub physics_backend: Option<Box<dyn crate::physics::backend::PhysicsBackend>>,
+    /// An optional audio backend replacing the built-in cpal mixer.
+    pub audio_backend: Option<Box<dyn crate::audio::backend::AudioBackend>>,
     pub gpu: Gpu,
     pub renderer: Renderer,
     pub world: ecs::World,
@@ -88,6 +96,7 @@ impl Engine {
     ) -> Engine {
         let gpu = Gpu::new(window.as_ref(), display, width, height);
         let caps = Capabilities::from_gpu(&gpu);
+        let caps_for_gate = caps.clone();
         let renderer = Renderer::new(gpu, 256);
         let world = ecs::World::new();
         let scene = SceneGraph::new();
@@ -100,6 +109,10 @@ impl Engine {
 
         let mut engine = Engine {
             window,
+            features: crate::render::features::FeatureGate::new(caps_for_gate),
+            plugins: crate::plugin::PluginRegistry::new(),
+            physics_backend: None,
+            audio_backend: None,
             gpu: renderer.gpu_clone(),
             renderer,
             world,
@@ -477,5 +490,53 @@ mod window_tests {
         engine.resize(320, 240);
         assert_eq!((engine.width, engine.height), (320, 240));
         assert!((engine.camera.aspect - 320.0 / 240.0).abs() < 1e-4);
+    }
+}
+
+impl Engine {
+    /// Replace the physics backend. Passing `None` restores the built-in rapier
+    /// world.
+    pub fn set_physics_backend(&mut self, backend: Option<Box<dyn crate::physics::backend::PhysicsBackend>>) {
+        self.physics_backend = backend;
+    }
+
+    /// Replace the audio backend. Passing `None` restores the built-in cpal
+    /// mixer.
+    pub fn set_audio_backend(&mut self, backend: Option<Box<dyn crate::audio::backend::AudioBackend>>) {
+        self.audio_backend = backend;
+    }
+
+    /// Turn one negotiated feature on or off.
+    pub fn set_feature(&mut self, feature: crate::render::features::Feature, on: bool) {
+        self.features.set(feature, on);
+    }
+
+    /// True when a feature is both supported and enabled.
+    pub fn feature_active(&self, feature: crate::render::features::Feature) -> bool {
+        self.features.active(feature)
+    }
+
+    /// Build every registered plugin.
+    pub fn build_plugins(&mut self, headless: bool) {
+        let step = self.step;
+        let mut registry = std::mem::take(&mut self.plugins);
+        registry.build_all(self, step, headless);
+        self.plugins = registry;
+    }
+
+    /// Run every plugin's per-frame hook.
+    pub fn update_plugins(&mut self, headless: bool, dt: f32) {
+        let step = self.step;
+        let mut registry = std::mem::take(&mut self.plugins);
+        registry.update_all(self, step, headless, dt);
+        self.plugins = registry;
+    }
+
+    /// Tear every plugin down, in reverse build order.
+    pub fn shutdown_plugins(&mut self, headless: bool) {
+        let step = self.step;
+        let mut registry = std::mem::take(&mut self.plugins);
+        registry.shutdown_all(self, step, headless);
+        self.plugins = registry;
     }
 }

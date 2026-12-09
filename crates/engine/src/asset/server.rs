@@ -85,6 +85,8 @@ pub struct AssetServer {
     meshes: Vec<MeshSlot>,
     clips: Vec<ClipSlot>,
     reloader: HotReloader,
+    /// Plugin-registered loaders, keyed by file extension.
+    pub loaders: crate::asset::loader::LoaderRegistry,
 }
 
 impl AssetServer {
@@ -478,5 +480,39 @@ mod tests {
         }
         let image = image::RgbaImage::from_raw(width, height, rgba).expect("image built");
         image.save_with_format(path, image::ImageFormat::Png).expect("png written");
+    }
+}
+impl AssetServer {
+    /// Register an asset loader. A later loader for the same extension replaces
+    /// an earlier one, so a plugin can override a built-in.
+    pub fn add_loader(&mut self, loader: Box<dyn crate::asset::loader::AssetLoader>) {
+        self.loaders.add(loader);
+    }
+
+    /// Find the loader that claims `extension`.
+    pub fn loader(&self, extension: &str) -> Option<&dyn crate::asset::loader::AssetLoader> {
+        self.loaders.find(extension)
+    }
+
+    /// Every registered loader extension, sorted.
+    pub fn loader_extensions(&self) -> Vec<String> {
+        self.loaders.extensions()
+    }
+
+    /// Load `path` through whichever loader claims its extension.
+    pub fn load(&mut self, path: &str) -> Result<crate::asset::loader::LoadReport, String> {
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_string();
+        // Take the loader out so the registry is free while it runs.
+        let loader = self
+            .loaders
+            .take(&ext)
+            .ok_or_else(|| format!("no loader for .{ext}"))?;
+        let report = loader.load(path, self);
+        self.loaders.put(loader);
+        report
     }
 }
