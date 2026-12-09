@@ -1,6 +1,6 @@
 {
-  "updatedAt": 1796815853927,
+  "updatedAt": 1796816058881,
   "uncheckedTodos": [],
-  "lastAgentSummary": "Render core merged — **177 tests green**, render subsystem now 7,451 lines across camera/frusta, cascades, materials, meshlet clustering, sky IBL and clustered lighting. Three lanes left: ECS, physics, scene+asset.",
+  "lastAgentSummary": "Physics lane is done pending a 10-line fix — I've given it the real ECS component shapes (`Transform { position, rotation, scale }`, `RigidBody` with no handle field, `Query2` handing out `*mut` pointers into archetype storage). Waiting on ECS and the physics re-commit.",
   "recentBackgroundTaskIds": []
 }
