@@ -889,7 +889,7 @@ mod tests {
         let mut world = floor();
         let body = world.add_body(Vec3::new(0.0, 0.0, 40.0), Vec3::ONE, 2.0);
         let mut ecs = crate::ecs::World::new();
-        let entity = ecs.spawn();
+        let entity = ecs.spawn("body");
         ecs.insert(
             entity,
             Transform {
@@ -929,7 +929,7 @@ mod tests {
         let mut world = floor();
         let body = world.add_body(Vec3::ZERO, Vec3::ONE, 1.0);
         let mut ecs = crate::ecs::World::new();
-        let entity = ecs.spawn();
+        let entity = ecs.spawn("body");
         ecs.insert(
             entity,
             Transform {

@@ -1,6 +1,6 @@
 {
-  "updatedAt": 1796816058881,
+  "updatedAt": 1796816146969,
   "uncheckedTodos": [],
-  "lastAgentSummary": "Physics lane is done pending a 10-line fix — I've given it the real ECS component shapes (`Transform { position, rotation, scale }`, `RigidBody` with no handle field, `Query2` handing out `*mut` pointers into archetype storage). Waiting on ECS and the physics re-commit.",
+  "lastAgentSummary": "Physics merged (969 lines). Only the ECS lane is left. ECS lane still writing — it's the last one. Everything else is merged: render (both halves), scene+asset, physics, and the engine glue, at 177 tests green before the scene/physics merges landed. Waiting on ECS.",
   "recentBackgroundTaskIds": []
 }

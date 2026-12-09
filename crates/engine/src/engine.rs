@@ -295,7 +295,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the ECS lane: register_builtins is a stub"]
     fn engine_builds_offscreen() {
         let engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 2);
         assert_eq!(engine.width, 320);
@@ -314,7 +313,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the ECS lane: schedule_system is a stub"]
     fn simulate_runs_systems() {
         let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -322,16 +320,15 @@ mod tests {
         engine.world.schedule_system(
             "counter",
             vec![],
-            Box::new(move |_w, _dt, _s| {
+            move |_w: &mut crate::ecs::World, _dt: f32, _s: &mut crate::jobs::Scheduler| {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }),
+            },
         );
         engine.simulate(1.0 / 60.0);
         assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
-    #[ignore = "needs the scene lane: SceneGraph::spawn is a stub"]
     fn spawn_creates_a_node() {
         let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
         let e = engine.spawn("cube");
@@ -340,7 +337,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the scene lane: SceneGraph save/load is a stub"]
     fn scene_round_trips_through_ron() {
         let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
         let e = engine.spawn("cube");
