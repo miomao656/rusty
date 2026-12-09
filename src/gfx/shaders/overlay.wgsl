@@ -40,12 +40,15 @@ fn vs_main(input : VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
+  // HUD colours are authored as sRGB display values; the target is an sRGB
+  // surface, so linearise them here to land on the intended colour.
+  let color = pow(max(input.color, vec4<f32>(0.0)), vec4<f32>(2.2));
   if input.kind > 0.5 {
     let glyph = textureSample(font_tex, font_sampler, input.uv);
     if glyph.a < 0.02 {
       discard;
     }
-    return vec4<f32>(input.color.rgb, input.color.a * glyph.a);
+    return vec4<f32>(color.rgb, color.a * glyph.a);
   }
-  return input.color;
+  return color;
 }

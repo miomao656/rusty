@@ -188,7 +188,7 @@ pub fn apply_damage(
     amount: f32,
     attacker: u32,
     weapon: WeaponId,
-    dir: Vec3,
+    _dir: Vec3,
     pos: Vec3,
 ) {
     if amount <= 0.0 {
@@ -399,7 +399,7 @@ pub fn fall_damage(state: &mut GameState, id: u32, speed: f32) -> f32 {
 }
 
 /// Pick up every item the actor is touching. Returns the labels taken, for the HUD.
-pub fn pick_up_items(world: &World, state: &mut GameState, id: u32) -> Vec<&'static str> {
+pub fn pick_up_items(_world: &World, state: &mut GameState, id: u32) -> Vec<&'static str> {
     let mut taken = Vec::new();
     let Some(actor) = state.actor(id) else {
         return taken;

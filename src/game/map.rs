@@ -77,7 +77,7 @@ pub fn arena() -> MapDef {
         bounds,
         sun_dir: Vec3::new(-0.5, -0.4, -0.75).normalized(),
         fog_color: [0.42, 0.46, 0.52],
-        fog_density: 0.00035,
+        fog_density: 0.00011,
     }
 }
 
@@ -201,13 +201,17 @@ impl MapBuilder {
     }
 
     /// The ceiling slab at z = 256..288 capping the whole arena so every
-    /// upward sightline and ray hits solid geometry.
+    /// upward sightline and ray hits solid geometry. It does not cast shadows:
+    /// a ceiling that shadowed would put the entire arena in shadow.
     fn ceiling(&mut self) {
         self.wall(
             Vec3::new(-1536.0, -1536.0, 256.0),
             Vec3::new(1536.0, 1536.0, 288.0),
             TexId::ConcreteWall,
         );
+        if let Some(last) = self.brushes.last_mut() {
+            last.no_shadow = true;
+        }
     }
 
     /// The raised catwalk: a MetalPlate deck at z = 96..128 running along the

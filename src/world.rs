@@ -27,6 +27,9 @@ pub struct Brush {
     /// True for brushes the player can stand on but not see through (used by
     /// the renderer to skip clip brushes).
     pub clip_only: bool,
+    /// True for brushes that should not cast into the shadow map — the arena
+    /// ceiling, which would otherwise put the whole map in shadow.
+    pub no_shadow: bool,
 }
 
 impl Brush {
@@ -83,6 +86,7 @@ impl Brush {
             uv_scale: 0.0,
             id,
             clip_only: false,
+            no_shadow: false,
         })
     }
 }
@@ -127,6 +131,7 @@ pub fn box_brush(min: Vec3, max: Vec3, material: TexId, id: u32) -> Brush {
         uv_scale: 0.0,
         id,
         clip_only: false,
+        no_shadow: false,
     }
 }
 
@@ -158,6 +163,7 @@ pub fn transform_brush(b: &Brush, rot: impl Fn(Vec3) -> Vec3, t: Vec3) -> Brush 
         uv_scale: b.uv_scale,
         id: b.id,
         clip_only: b.clip_only,
+        no_shadow: b.no_shadow,
     }
 }
 
@@ -540,9 +546,6 @@ impl World {
         best
     }
 }
-
-#[derive(Clone, Copy)]
-struct UnusedGridOrigin;
 
 
 /// Ray against a convex brush: returns the entry distance and the hit normal.

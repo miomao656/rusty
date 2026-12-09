@@ -115,7 +115,7 @@ fn draw_crosshair(o: &mut OverlayCmds, w: f32, h: f32, local: &Actor) {
     o.crosshair(cx, cy, 10.0, 4.0, c);
 }
 
-fn draw_health_armor(o: &mut OverlayCmds, w: f32, h: f32, local: &Actor) {
+fn draw_health_armor(o: &mut OverlayCmds, _w: f32, h: f32, local: &Actor) {
     let x = 24.0;
     let y = h - 96.0;
     o.rect(x - 8.0, y - 10.0, 250.0, 82.0, color::PANEL);
@@ -174,7 +174,7 @@ fn draw_weapon_bar(o: &mut OverlayCmds, w: f32, h: f32, local: &Actor) {
     }
 }
 
-fn draw_quad_timer(o: &mut OverlayCmds, w: f32, h: f32, local: &Actor) {
+fn draw_quad_timer(o: &mut OverlayCmds, w: f32, _h: f32, local: &Actor) {
     if local.quad <= 0.0 {
         return;
     }
@@ -183,7 +183,7 @@ fn draw_quad_timer(o: &mut OverlayCmds, w: f32, h: f32, local: &Actor) {
     o.bar(w * 0.5 - 80.0, 88.0, 160.0, 4.0, local.quad / 30.0, color::QUAD, [0.0, 0.0, 0.0, 0.4]);
 }
 
-fn draw_kill_feed(o: &mut OverlayCmds, w: f32, h: f32, ctx: &HudContext) {
+fn draw_kill_feed(o: &mut OverlayCmds, w: f32, _h: f32, ctx: &HudContext) {
     let mut y = 24.0;
     for k in ctx.state.kills.iter().rev().take(5) {
         let attacker = ctx.state.actor(k.attacker).map(|a| a.name_str()).unwrap_or_else(|| "?".into());
@@ -235,7 +235,7 @@ fn draw_damage_directions(o: &mut OverlayCmds, w: f32, h: f32, ctx: &HudContext)
     }
 }
 
-fn draw_match_header(o: &mut OverlayCmds, w: f32, h: f32, ctx: &HudContext) {
+fn draw_match_header(o: &mut OverlayCmds, w: f32, _h: f32, ctx: &HudContext) {
     let minutes = (ctx.state.time_limit.max(0.0) / 60.0).floor() as i32;
     let seconds = (ctx.state.time_limit.max(0.0) % 60.0) as i32;
     let line = format!("FRAG LIMIT {}   {}:{:02}", ctx.state.frag_limit, minutes, seconds);

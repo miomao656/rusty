@@ -187,7 +187,7 @@ impl MeshBuilder {
         for _ in 0..subdivisions {
             let mut next = Vec::new();
             let mut midpoints = std::collections::HashMap::new();
-            let mut mid = |a: usize, b: usize, verts: &mut Vec<Vec3>, map: &mut std::collections::HashMap<(usize, usize), usize>| {
+            let mid = |a: usize, b: usize, verts: &mut Vec<Vec3>, map: &mut std::collections::HashMap<(usize, usize), usize>| {
                 let key = if a < b { (a, b) } else { (b, a) };
                 if let Some(i) = map.get(&key) {
                     return *i;

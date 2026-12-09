@@ -1,12 +1,26 @@
 // Depth-only pass for the directional shadow map.
+//
+// Bindings match the shared material layout: albedo at 0, normal at 1, sampler
+// at 2, parameters at 3. Only the albedo alpha is used, to punch holes in the
+// shadow cast by grates.
 
 struct ShadowBlock {
   view_proj : mat4x4<f32>,
 };
 
+struct MaterialParams {
+  tint : vec4<f32>,
+  roughness : f32,
+  metallic : f32,
+  emissive : f32,
+  alpha : f32,
+};
+
 @group(0) @binding(0) var<uniform> shadow : ShadowBlock;
 @group(1) @binding(0) var albedo_tex : texture_2d<f32>;
-@group(1) @binding(1) var linear_sampler : sampler;
+@group(1) @binding(1) var normal_tex : texture_2d<f32>;
+@group(1) @binding(2) var linear_sampler : sampler;
+@group(1) @binding(3) var<uniform> material : MaterialParams;
 
 struct VertexInput {
   @location(0) pos : vec3<f32>,
@@ -15,15 +29,23 @@ struct VertexInput {
   @location(3) tangent : vec3<f32>,
 };
 
+struct VertexOutput {
+  @builtin(position) clip : vec4<f32>,
+  @location(0) uv : vec2<f32>,
+};
+
 @vertex
-fn vs_main(input : VertexInput) -> @builtin(position) vec4<f32> {
-  return shadow.view_proj * vec4<f32>(input.pos, 1.0);
+fn vs_main(input : VertexInput) -> VertexOutput {
+  var out : VertexOutput;
+  out.clip = shadow.view_proj * vec4<f32>(input.pos, 1.0);
+  out.uv = input.uv;
+  return out;
 }
 
 @fragment
-fn fs_main(@location(0) uv : vec2<f32>) -> @builtin(frag_depth) f32 {
+fn fs_main(input : VertexOutput) -> @builtin(frag_depth) f32 {
   // Discard fully transparent texels so grates cast holes, not slabs.
-  let a = textureSample(albedo_tex, linear_sampler, uv).a;
+  let a = textureSample(albedo_tex, linear_sampler, input.uv).a * material.alpha;
   if a < 0.5 {
     discard;
   }

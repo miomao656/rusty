@@ -15,7 +15,9 @@ struct Camera {
   resolution_y : f32,
   pad2 : f32,
   light_count : u32,
-  pad3 : vec3<u32>,
+  pad3 : u32,
+  pad3b : u32,
+  pad3c : u32,
 };
 
 struct PointLight {
@@ -113,7 +115,7 @@ fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
 
   // Tangent-space normal mapping.
   var n = normalize(input.normal);
-  let nm = textureSample(normal_tex, linear_sampler, input.uv) * 2.0 - vec3<f32>(1.0);
+  let nm = textureSample(normal_tex, linear_sampler, input.uv).xyz * 2.0 - vec3<f32>(1.0);
   let t = normalize(input.tangent - n * dot(n, input.tangent));
   let b = cross(n, t);
   let tbn = mat3x3<f32>(t, b, n);
