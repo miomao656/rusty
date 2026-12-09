@@ -1,0 +1,11 @@
+[package]
+name = "cube"
+description = "Minimal lit example: a rotating cube in the engine's PBR renderer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+engine = { workspace = true }
+winit = { workspace = true }

@@ -6,7 +6,7 @@
 //! player hull is an axis-aligned box (32 x 32 x 56 ups), so collision is
 //! box-vs-convex-polyhedron resolved with the separating axis theorem.
 
-use crate::gfx::texture::TexId;
+use crate::asset::texture::TexId;
 use crate::math::{Aabb, Plane, Ray, Vec3};
 
 /// A convex solid: the intersection of half-spaces `normal . p + distance <= 0`.

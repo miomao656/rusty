@@ -2,7 +2,7 @@
 //! and primitive shapes to GPU buffers.
 
 use crate::math::{Aabb, Vec3};
-use crate::world::Brush;
+use crate::physics::brush::Brush;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
@@ -338,8 +338,8 @@ impl GpuMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gfx::texture::TexId;
-    use crate::world::{box_brush, wedge, yaw_box};
+    use crate::asset::texture::TexId;
+    use crate::physics::brush::{box_brush, wedge, yaw_box};
 
     #[test]
     fn vertex_layout_matches_the_struct() {

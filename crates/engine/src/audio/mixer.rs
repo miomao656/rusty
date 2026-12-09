@@ -1,6 +1,6 @@
 //! Audio: a cpal output stream that mixes the synthesised sfx bank in real time.
 //!
-//! The clip bank in [`crate::game::sfx`] is synthesised once, when the [`Mixer`] is
+//! The clip bank in [`crate::audio::synth`] is synthesised once, when the [`Mixer`] is
 //! built. From then on the game thread only queues requests ([`Mixer::play`],
 //! [`Mixer::set_loop`], [`Mixer::set_listener`]) and the cpal callback pulls them:
 //! it locks a mutex, sums the active voices into two scratch buffers, pans and
@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-use crate::game::sfx::{self, Clip, Sfx, SAMPLE_RATE};
+use crate::audio::synth::{self, Clip, Sfx, SAMPLE_RATE};
 use crate::math::{clamp, Vec3};
 
 /// Most voices that sound at once: one-shots plus loops. When a new one-shot

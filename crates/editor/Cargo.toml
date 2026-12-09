@@ -1,0 +1,22 @@
+[package]
+name = "editor"
+description = "The engine's scene editor: docking egui panels, a reflected inspector, a wgpu viewport with gizmos, a content browser, a console and a profiler timeline."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+engine = { workspace = true }
+egui = { workspace = true }
+egui_dock = { workspace = true }
+egui-wgpu = { workspace = true }
+egui_extras = { workspace = true }
+wgpu = { workspace = true }
+winit = { workspace = true }
+bytemuck = { workspace = true }
+pollster = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
+image = { workspace = true }
+notify = { workspace = true }

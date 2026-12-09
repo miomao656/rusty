@@ -1,0 +1,346 @@
+//! The engine: owns the GPU, the world, the scene, the assets and the frame
+//! loop, and hands each subsystem the slice of state it needs.
+//!
+//! An application does three things: build an [`Engine`], push systems into
+//! its schedule, and call [`Engine::run`] (or drive [`Engine::frame`] itself
+//! from a window loop).
+
+use crate::asset::{AssetServer, TextureData, TexId};
+use crate::audio::Mixer;
+use crate::ecs;
+use crate::input::{InputMapper, InputState};
+use crate::jobs::{Log, Scheduler};
+use crate::math::{Mat4, Vec3};
+use crate::physics;
+use crate::reflect::Registry;
+use crate::render::{Camera, Gpu, Renderer, SceneView};
+use crate::scene::SceneGraph;
+use crate::time::Clock;
+
+/// What the GPU can actually do, queried once at startup. Every renderer path
+/// checks one of these before choosing rasterisation over ray tracing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Capabilities {
+    pub ray_tracing_pipelines: bool,
+    pub ray_query: bool,
+    pub mesh_shaders: bool,
+    pub compute: bool,
+    pub texture_compression_bc: bool,
+    pub texture_compression_astc: bool,
+    pub max_texture_dimension_2d: u32,
+    pub max_compute_workgroup_size: Vec3,
+    pub adapter_name: String,
+    pub device_type: String,
+    pub backend: String,
+}
+
+impl Capabilities {
+    /// True when the ray-traced path can be used at all.
+    pub fn ray_traced(&self) -> bool {
+        self.ray_tracing_pipelines || self.ray_query
+    }
+    /// True when mesh/task shader draws can be used.
+    pub fn mesh_shaded(&self) -> bool {
+        self.mesh_shaders
+    }
+}
+
+/// Everything the engine owns for one application.
+pub struct Engine {
+    pub gpu: Gpu,
+    pub renderer: Renderer,
+    pub world: ecs::World,
+    pub scene: SceneGraph,
+    pub assets: AssetServer,
+    pub physics: physics::RapierWorld,
+    pub brush_world: physics::World,
+    pub audio: Option<Mixer>,
+    pub input: InputMapper,
+    pub jobs: Scheduler,
+    pub clock: Clock,
+    pub log: Log,
+    pub registry: Registry,
+    pub caps: Capabilities,
+    /// Fixed simulation step in seconds.
+    pub step: f32,
+    /// Render width and height.
+    pub width: u32,
+    pub height: u32,
+    /// The camera the viewport renders through.
+    pub camera: Camera,
+    /// True once the first frame has been rendered.
+    pub started: bool,
+}
+
+impl Engine {
+    /// Build an engine for a window (or offscreen when `window` is `None`).
+    pub fn new(
+        window: Option<winit::window::Window>,
+        display: Option<winit::event_loop::OwnedDisplayHandle>,
+        width: u32,
+        height: u32,
+        step: f32,
+        threads: usize,
+    ) -> Engine {
+        let gpu = Gpu::new(window.as_ref(), display, width, height);
+        let caps = Capabilities::from_gpu(&gpu);
+        let renderer = Renderer::new(gpu, 256);
+        let mut world = ecs::World::new();
+        let scene = SceneGraph::new();
+        let assets = AssetServer::new();
+        let physics_world = physics::RapierWorld::new();
+        let brush_world = physics::World::new(Vec::new());
+        let audio = Mixer::new();
+        let mut input = InputMapper::new();
+        input.state_mut().focused = true;
+
+        let mut engine = Engine {
+            gpu: renderer.gpu_clone(),
+            renderer,
+            world,
+            scene,
+            assets,
+            physics: physics_world,
+            brush_world,
+            audio,
+            input,
+            jobs: Scheduler::new(threads),
+            clock: Clock::new(step),
+            log: Log::new(2048),
+            registry: Registry::new(),
+            caps,
+            step,
+            width,
+            height,
+            camera: Camera::new(Vec3::new(0.0, 0.0, 4.0), 0.0, 0.0, width as f32 / height as f32),
+            started: false,
+        };
+        engine.register_components();
+        engine.log.info(
+            format!(
+                "engine starting: {} / {} / ray tracing {} / mesh shaders {}",
+                engine.caps.adapter_name,
+                engine.caps.backend,
+                if engine.caps.ray_traced() { "yes" } else { "no" },
+                if engine.caps.mesh_shaded() { "yes" } else { "no" },
+            ),
+            0.0,
+        );
+        engine
+    }
+
+    /// Register the built-in component types so the inspector can see them.
+    fn register_components(&mut self) {
+        ecs::register_builtins(&mut self.registry, &mut self.world);
+    }
+
+    /// Query the adapter for what it supports.
+    pub fn capabilities(gpu: &Gpu) -> Capabilities {
+        Capabilities::from_gpu(gpu)
+    }
+
+    /// Resize every render target.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.width = width.max(1);
+        self.height = height.max(1);
+        self.camera.aspect = self.width as f32 / self.height as f32;
+        self.renderer.resize(self.width, self.height);
+    }
+
+    /// Advance the clock and run the fixed simulation steps.
+    pub fn tick(&mut self) -> u32 {
+        let t = self.clock.tick();
+        let delta = t.delta;
+        let steps = {
+            let mut time = self.clock.time;
+            time.advance(delta, delta * 1000.0);
+            time.consume_steps()
+        };
+        steps
+    }
+
+    /// Run one rendered frame: simulate, then draw.
+    pub fn frame(&mut self) {
+        let t = self.clock.tick();
+        let steps = t.consume_steps();
+        for _ in 0..steps {
+            self.simulate(self.step);
+        }
+        self.render();
+        self.input.end_frame();
+        self.started = true;
+    }
+
+    /// One fixed simulation step.
+    pub fn simulate(&mut self, dt: f32) {
+        // Physics first so systems see settled transforms.
+        self.physics.step(dt, &mut self.world);
+        // Then the scheduled systems.
+        self.world.run_scheduled(dt, &mut self.jobs);
+        // Then animation and particles, which read the settled transforms.
+        self.renderer.tick_animation(&mut self.world, dt);
+        self.renderer.tick_particles(&mut self.world, dt);
+    }
+
+    /// Draw one frame into the swapchain or the offscreen target.
+    pub fn render(&mut self) {
+        let view = self.build_scene_view();
+        let target = self.acquire_target();
+        self.renderer.render(&view, Some(&target.0));
+        if let Some(tex) = target.1 {
+            self.renderer.present(tex);
+        }
+    }
+
+    /// Assemble the renderer's per-frame input from the world and scene.
+    pub fn build_scene_view(&mut self) -> SceneView<'_> {
+        self.renderer.scene_view(&self.world, &self.scene, &self.camera)
+    }
+
+    /// Acquire the swapchain texture, or the offscreen target.
+    fn acquire_target(&mut self) -> (wgpu::TextureView, Option<wgpu::SurfaceTexture>) {
+        if let Some(surface) = self.renderer.gpu.surface.as_ref() {
+            match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                    let view = t.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    (view, Some(t))
+                }
+                _ => {
+                    let view = self.renderer.offscreen_view();
+                    (view, None)
+                }
+            }
+        } else {
+            let view = self.renderer.offscreen_view();
+            (view, None)
+        }
+    }
+
+    /// Feed one winit event into the input mapper.
+    pub fn handle_event(&mut self, event: &winit::event::WindowEvent) {
+        self.input.handle(event);
+    }
+
+    /// Current input state.
+    pub fn input_state(&self) -> &InputState {
+        self.input.state()
+    }
+
+    /// Spawn an entity with the given components.
+    pub fn spawn(&mut self, name: &str) -> ecs::Entity {
+        self.scene.spawn(name)
+    }
+
+    /// Save the scene to RON at `path`.
+    pub fn save_scene(&mut self, path: &str) -> Result<(), String> {
+        self.scene.save(path)
+    }
+
+    /// Load the scene from RON at `path`.
+    pub fn load_scene(&mut self, path: &str) -> Result<(), String> {
+        self.scene.load(path, &mut self.world, &mut self.assets)
+    }
+
+    /// Import a glTF file as a scene node.
+    pub fn import_gltf(&mut self, path: &str) -> Result<ecs::Entity, String> {
+        self.scene.import_gltf(path, &mut self.world, &mut self.assets)
+    }
+}
+
+impl Capabilities {
+    fn from_gpu(gpu: &Gpu) -> Capabilities {
+        let features = gpu.adapter.features();
+        let limits = gpu.limits;
+        Capabilities {
+            ray_tracing_pipelines: features.contains(wgpu::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES),
+            ray_query: features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+            mesh_shaders: features.contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER),
+            compute: features.contains(wgpu::Features::COMPUTE_SHADERS) || true,
+            texture_compression_bc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            texture_compression_astc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
+            max_texture_dimension_2d: limits.max_texture_dimension_2d,
+            max_compute_workgroup_size: Vec3::new(
+                limits.max_compute_workgroup_size_x as f32,
+                limits.max_compute_workgroup_size_y as f32,
+                limits.max_compute_workgroup_size_z as f32,
+            ),
+            adapter_name: gpu.adapter.get_info().name,
+            device_type: format!("{:?}", gpu.adapter.get_info().device_type),
+            backend: format!("{:?}", gpu.backend()),
+        }
+    }
+}
+
+/// A system: one fixed step of simulation.
+pub type System = Box<dyn Fn(&mut ecs::World, f32, &mut Scheduler) + Send + Sync>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_classify() {
+        let mut c = Capabilities::default();
+        assert!(!c.ray_traced());
+        assert!(!c.mesh_shaded());
+        c.ray_query = true;
+        assert!(c.ray_traced());
+        c.mesh_shaders = true;
+        assert!(c.mesh_shaded());
+    }
+
+    #[test]
+    fn engine_builds_offscreen() {
+        let engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 2);
+        assert_eq!(engine.width, 320);
+        assert_eq!(engine.height, 240);
+        assert!(!engine.started);
+        assert!(engine.registry.len() > 0, "built-in components registered");
+        assert!(engine.log.len() > 0, "startup line logged");
+    }
+
+    #[test]
+    fn resize_updates_the_camera_aspect() {
+        let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+        engine.resize(640, 480);
+        assert_eq!(engine.width, 640);
+        assert!((engine.camera.aspect - 640.0 / 480.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn simulate_runs_systems() {
+        let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+        let mut ran = 0;
+        engine.world.schedule_system(
+            "counter",
+            vec![],
+            Box::new(move |_w, _dt, _s| ran += 1),
+        );
+        engine.simulate(1.0 / 60.0);
+        assert_eq!(ran, 1);
+    }
+
+    #[test]
+    fn spawn_creates_a_node() {
+        let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+        let e = engine.spawn("cube");
+        assert!(engine.scene.contains(e));
+        assert_eq!(engine.scene.name(e), "cube");
+    }
+
+    #[test]
+    fn scene_round_trips_through_ron() {
+        let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+        let e = engine.spawn("cube");
+        engine.scene.set_position(e, Vec3::new(1.0, 2.0, 3.0));
+        let path = std::env::temp_dir().join("engine_test_scene.ron");
+        engine.save_scene(path.to_str().unwrap()).unwrap();
+        let mut engine2 = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+        engine2.load_scene(path.to_str().unwrap()).unwrap();
+        let nodes = engine2.scene.nodes();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(engine2.scene.name(nodes[0]), "cube");
+        assert!((engine2.scene.position(nodes[0]) - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-4);
+        let _ = std::fs::remove_file(&path);
+    }
+}

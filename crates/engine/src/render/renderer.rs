@@ -5,11 +5,11 @@
 //! 2. the procedural sky into the scene target,
 //! 3. the lit scene into the same target,
 //! 4. bloom extract + blur + ACES composite into the swapchain.
-//! The HUD is drawn afterwards by [`crate::gfx::overlay`].
+//! The HUD is drawn afterwards by [`crate::render::overlay`].
 
-use crate::gfx::backend::{Camera, Gpu};
-use crate::gfx::mesh::{GpuMesh, Vertex, vertex_layout};
-use crate::gfx::texture::{TexId, TextureData};
+use crate::render::backend::{Camera, Gpu};
+use crate::render::mesh::{GpuMesh, Vertex, vertex_layout};
+use crate::asset::texture::{TexId, TextureData};
 use crate::math::{Mat4, Vec3};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -227,8 +227,8 @@ impl Renderer {
         let noise_view;
         let noise_sampler;
         for id in TexId::ALL {
-            let albedo: TextureData = crate::gfx::texture::albedo(*id, texture_size);
-            let normal: TextureData = crate::gfx::texture::normal(*id, texture_size);
+            let albedo: TextureData = crate::asset::texture::albedo(*id, texture_size);
+            let normal: TextureData = crate::asset::texture::normal(*id, texture_size);
             let (a_tex, sampler, a_view) = gpu.upload_texture(albedo.width, albedo.height, &albedo.rgba, id.name());
             let (_, _, n_view) = gpu.upload_texture(normal.width, normal.height, &normal.rgba, &format!("{}_normal", id.name()));
             let params = MaterialUniform {
@@ -250,12 +250,12 @@ impl Renderer {
             });
             let _ = a_tex;
         }
-        let noise = crate::gfx::texture::noise(256);
+        let noise = crate::asset::texture::noise(256);
         let (_, ns, nv) = gpu.upload_texture(noise.width, noise.height, &noise.rgba, "noise");
         noise_view = Some(nv);
         noise_sampler = Some(ns);
 
-        let font = crate::gfx::font::build();
+        let font = crate::asset::font::build();
         let (font_tex, _, font_view) =
             gpu.upload_texture(font.width, font.height, &font.rgba, "font");
         let _ = font_tex;
