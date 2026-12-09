@@ -568,7 +568,17 @@ mod tests {
 mod dynamic_tests {
     use super::*;
 
-    fn device() -> (wgpu::Device, wgpu::Queue) {
+    /// Build a test device, holding the crate's GPU lock for as long as the
+    /// caller keeps it. This helper opens its own wgpu instance rather than
+    /// going through `Engine::new`, so it has to take the lock itself; without
+    /// it these tests ran concurrently with the engine's and segfaulted under
+    /// lavapipe.
+    fn device() -> (
+        std::sync::MutexGuard<'static, ()>,
+        wgpu::Device,
+        wgpu::Queue,
+    ) {
+        let _gpu = crate::testsupport::gpu_lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -577,18 +587,21 @@ mod dynamic_tests {
             apply_limit_buckets: false,
         }))
         .expect("adapter");
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("test device"),
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default(),
             ..Default::default()
         }))
-        .expect("device")
+        .expect("device");
+        // The guard is returned, not dropped here, so the caller holds the lock
+        // for as long as it uses the device.
+        (_gpu, device, queue)
     }
 
     #[test]
     fn dynamic_mesh_has_writable_buffers_and_zero_count() {
-        let (device, _queue) = device();
+        let (_gpu, device, _queue) = device();
         let mesh = GpuMesh::dynamic(&device, 64, 192);
         assert_eq!(mesh.vertex_capacity(), 64);
         assert_eq!(mesh.index_capacity(), 192);
@@ -608,7 +621,7 @@ mod dynamic_tests {
 
     #[test]
     fn dynamic_mesh_updates_and_clamps() {
-        let (device, queue) = device();
+        let (_gpu, device, queue) = device();
         let mut mesh = GpuMesh::dynamic(&device, 4, 6);
         let vertices: Vec<Vertex> = (0..10)
             .map(|i| Vertex::plain(Vec3::new(i as f32, 0.0, 0.0), Vec3::Z))
@@ -627,7 +640,7 @@ mod dynamic_tests {
 
     #[test]
     fn dynamic_mesh_zero_sized_buffers_are_still_valid() {
-        let (device, _queue) = device();
+        let (_gpu, device, _queue) = device();
         let mesh = GpuMesh::dynamic(&device, 0, 0);
         // The buffers are padded to four bytes so wgpu accepts them, which
         // reads back as one vertex and one index of headroom.
