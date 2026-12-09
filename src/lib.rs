@@ -9,3 +9,6 @@
 //! - [`net`]    command/snapshot model with client-side prediction and reconciliation.
 
 pub mod gfx;
+pub mod math;
+pub mod rng;
+pub mod world;
