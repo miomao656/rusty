@@ -10,6 +10,13 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
 
+# Least privilege. No job here writes to the repository, opens an issue or reads
+# a package registry, so the default GITHUB_TOKEN is scoped down to read-only
+# for the whole workflow; the headless job's artifact upload is the only write
+# and it writes an artifact, not the tree.
+permissions:
+  contents: read
+
 jobs:
   check:
     name: fmt, clippy, build
@@ -78,3 +85,8 @@ jobs:
         with:
           name: screenshots
           path: art/*.bmp
+          # Only the screenshots are uploaded, and the binaries write them
+          # directly, so nothing that could carry a credential is packed. An
+          # empty upload is a failure, not a silent pass.
+          retention-days: 7
+          if-no-files-found: error
