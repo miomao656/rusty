@@ -33,11 +33,17 @@ Keep a Changelog; the versioning follows SemVer.
 - **CI.** fmt, clippy with `-D warnings`, the full test suite, a per-crate
   `--fail-under-lines 95` coverage gate, and a headless job that runs every
   binary and uploads its screenshots.
-- **Documentation.** `docs/architecture.md`, `docs/adr/README.md` with ten
-  decision records, `docs/plan.md`, `docs/balance.md`, and the seven lane specs.
+- **Documentation.** `docs/README.md` as the index, `docs/architecture.md`,
+  `docs/adr/README.md` with ten decision records, `docs/subsystems.md` for the
+  generated content, and the editor, demo and examples specs.
 
 ### Changed
 
+- **Documentation consolidated.** The eight lane specs the rework was built
+  from move to `docs/archive/lane-specs/` with a README that says what they
+  were and what supersedes them; their design knowledge is rewritten against
+  current paths in `docs/subsystems.md`. `docs/plan.md` and `docs/balance.md`
+  described the deleted FPS layer and are archived with the rest.
 - **The engine crate is named `rusty`.** `crates/engine` becomes
   `crates/rusty`; the package and lib are `rusty`. The crate's inner
   `pub mod engine` is unchanged, so in-crate paths stay `crate::engine::…` and

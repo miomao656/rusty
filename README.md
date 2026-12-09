@@ -1,12 +1,31 @@
-# rusty
+<p align="center">
+  <img src="assets/logo/rusty-mark-256.png" width="128" alt="rusty"/>
+</p>
 
-A modern Rust game engine and editor, built on wgpu 31.
+<h1 align="center">rusty</h1>
+
+<p align="center">
+  A modern Rust game engine and editor, built on wgpu 31.
+</p>
+
+<p align="center">
+  <a href="docs/architecture.md"><img src="https://img.shields.io/badge/docs-architecture-C1440E" alt="docs"/></a>
+  <img src="https://img.shields.io/badge/tests-804%20passing-C1440E" alt="tests"/>
+  <img src="https://img.shields.io/badge/coverage-95%25%20gated-C1440E" alt="coverage"/>
+  <img src="https://img.shields.io/badge/wgpu-31-C1440E" alt="wgpu"/>
+</p>
+
+The mark is an isometric cube with the editor's axis triad — red, green and
+blue — meeting at its front vertex. It is generated, not drawn: `tools/make_logo.py`
+holds the geometry once and writes both the SVG and the PNGs, so the logo is
+reproducible from a clean checkout with no imaging library.
 
 The repository is a Cargo workspace:
 
 ```
 engine/
-  Cargo.toml            workspace manifest
+  Cargo.toml            workspace manifest and the lint levels
+  verify.sh             one command that proves the whole workspace
   crates/
     rusty/              the engine, as a library
     editor/             the scene editor, as a binary
@@ -15,10 +34,12 @@ engine/
     particles/          GPU particle plume
     animation/          skeletal animation with cross-fade
     raytracing/         ray-traced shadows and reflections
-  assets/               sample scenes and imported content
+    demo/               the showcase: every technology at once
+  assets/               logo, sample scenes and imported content
   scenes/               RON scene files
-  docs/                 architecture, balance, editor and lane specs
-  art/                  screenshots written by the headless bench mode
+  docs/                 architecture, ADRs, subsystems and the surface specs
+  tools/                logo generator
+  art/                  screenshots written by the headless mode
 ```
 
 ## Run it
@@ -132,5 +153,19 @@ crates/rusty/src/
   input.rs      keyboard, mouse, gamepad
 ```
 
-See [docs/architecture.md](docs/architecture.md) for the frame pipeline and
-[docs/plan.md](docs/plan.md) for the technology decisions and their reasons.
+## Documentation
+
+[docs/](docs/README.md) is the map. The four that matter first:
+
+- [docs/architecture.md](docs/architecture.md) — the frame pipeline, the wgpu 31
+  / wgpu 30 device split, the seams and the render graph.
+- [docs/adr/README.md](docs/adr/README.md) — ten decision records: what was
+  chosen, what the alternative was, and why.
+- [docs/subsystems.md](docs/subsystems.md) — the generated content: textures,
+  bitmap font, sound effects and the mixer, with verified signatures.
+- [docs/editor-spec.md](docs/editor-spec.md),
+  [docs/demo-spec.md](docs/demo-spec.md) and
+  [docs/examples-spec.md](docs/examples-spec.md) — the three surfaces.
+
+The eight lane specs the rework was built from are kept as history in
+[docs/archive/lane-specs/](docs/archive/lane-specs/README.md).
