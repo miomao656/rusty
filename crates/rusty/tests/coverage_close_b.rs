@@ -156,8 +156,14 @@ extern "C" fn coverage_close_b_windowed_init() {
     let _ = WINDOWED.set(windowed_path());
 }
 
+// The initialiser has to run before `main`, on the main thread, because winit's
+// event loop and window handle only exist there. Mach-O names that section
+// `__DATA,__mod_init_func`; ELF names it `.init_array`. Pinning the Mach-O name
+// on Linux left the static never running, so `WINDOWED` was never set and the
+// test failed with "the windowed initialiser ran".
 #[unsafe(no_mangle)]
-#[unsafe(link_section = "__DATA,__mod_init_func")]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(not(target_os = "macos"), unsafe(link_section = ".init_array"))]
 static COVERAGE_CLOSE_B_WINDOWED_INIT: [extern "C" fn(); 1] = [coverage_close_b_windowed_init];
 
 // ---------------------------------------------------------------------------
