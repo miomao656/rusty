@@ -29,7 +29,19 @@ use crate::undo::{CAP, Command, CommandStack};
 use crate::viewport;
 
 /// Build a small offscreen editor app for the tests that need a full app.
+///
+/// Construction is serialised. Each app opens its own wgpu 31 engine device and
+/// its own wgpu 30 UI device, and the test harness runs tests on several threads
+/// by default; three simultaneous device creations segfaulted under lavapipe, the
+/// software Vulkan implementation the CI runner falls back to. The lock changes
+/// when the devices are built, never what the tests assert.
+fn app_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn offscreen_app() -> EditorApp {
+    let _guard = app_lock();
     let engine = Engine::new(None, None, 640, 480, 1.0 / 60.0, 2);
     EditorApp::new(engine, (640, 480), true, None)
 }
@@ -345,6 +357,7 @@ fn offscreen_path_runs_n_frames_and_writes_a_nonempty_bmp() {
         width: 640,
         height: 480,
     };
+    let _guard = app_lock();
     crate::run_offscreen(&args);
 
     assert!(path.exists(), "the screenshot was written");
