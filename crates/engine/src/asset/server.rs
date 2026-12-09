@@ -1,26 +1,482 @@
-//! Stub — filled in by the scene/asset lane.
-use crate::asset::texture::{TexId, TextureData};
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct TextureHandle(pub u32);
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct MeshHandle(pub u32);
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct SoundHandle(pub u32);
-pub struct MeshData { pub positions: Vec<[f32;3]>, pub normals: Vec<[f32;3]>, pub uvs: Vec<[f32;2]>, pub indices: Vec<u32> }
-pub struct AssetServer;
+//! Asset server: stable typed handles over textures, meshes and sound clips.
+//!
+//! Every asset lives in its own vector and is addressed by a `Copy` handle
+//! holding its index. Nothing removes a slot, so a handle never dangles: an
+//! asset that is replaced keeps its index and the old handle still resolves.
+//! Procedural textures are generated lazily — on the first [`AssetServer::texture`]
+//! call, not at registration — so registering a hundred materials at startup
+//! costs nothing until something actually samples one.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::asset::hot_reload::{HotChangeKind, HotReloader};
+use crate::asset::texture::{self, TextureData, TexId};
+use crate::audio::Clip;
+
+/// Handle to a texture in the [`AssetServer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TextureHandle(pub u32);
+
+/// Handle to a mesh in the [`AssetServer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MeshHandle(pub u32);
+
+/// Handle to a sound clip in the [`AssetServer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SoundHandle(pub u32);
+
+/// Static triangle geometry: parallel position, normal and UV arrays plus an
+/// indexed triangle list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshData {
+    /// Vertex positions.
+    pub positions: Vec<[f32; 3]>,
+    /// Vertex normals, parallel to `positions`.
+    pub normals: Vec<[f32; 3]>,
+    /// Texture coordinates, parallel to `positions`.
+    pub uvs: Vec<[f32; 2]>,
+    /// Triangle indices into `positions`.
+    pub indices: Vec<u32>,
+}
+
+/// Where a texture's pixels come from, resolved on first fetch.
+#[derive(Clone, Debug)]
+enum TextureSource {
+    /// A procedural material generated at `size` x `size`.
+    Procedural { id: TexId, size: u32 },
+    /// Pixels handed in by the caller.
+    Rgba { width: u32, height: u32, rgba: Vec<u8> },
+    /// A PNG file on disk, re-read on every regeneration.
+    Png { path: String },
+}
+
+/// One registered texture and its resolved pixels, if they have been resolved.
+struct TextureSlot {
+    name: String,
+    source: TextureSource,
+    data: Option<TextureData>,
+}
+
+/// One registered mesh.
+struct MeshSlot {
+    name: String,
+    data: MeshData,
+}
+
+/// One registered sound clip.
+struct ClipSlot {
+    name: String,
+    clip: Clip,
+}
+
+/// Lazy texture generations performed since the process started. Tests read
+/// this to prove a texture is generated once and then cached.
+static GENERATED: AtomicU64 = AtomicU64::new(0);
+
+/// How many lazy texture generations have run so far.
+pub fn generated_textures() -> u64 {
+    GENERATED.load(Ordering::SeqCst)
+}
+
+/// The asset server: textures, meshes, clips and the hot reload watcher.
+#[derive(Default)]
+pub struct AssetServer {
+    textures: Vec<TextureSlot>,
+    meshes: Vec<MeshSlot>,
+    clips: Vec<ClipSlot>,
+    reloader: HotReloader,
+}
+
 impl AssetServer {
-    pub fn new() -> AssetServer { AssetServer }
-    pub fn add_procedural_texture(&mut self, _n: &str, _id: TexId, _s: u32) -> TextureHandle { TextureHandle(0) }
-    pub fn add_rgba_texture(&mut self, _n: &str, _w: u32, _h: u32, _rgba: Vec<u8>) -> TextureHandle { TextureHandle(0) }
-    pub fn load_png(&mut self, _p: &str) -> Result<TextureHandle, String> { Ok(TextureHandle(0)) }
-    pub fn texture(&mut self, _h: TextureHandle) -> Option<&TextureData> { None }
-    pub fn find(&self, _n: &str) -> Option<TextureHandle> { None }
-    pub fn name_of(&self, _h: TextureHandle) -> String { String::new() }
-    pub fn handles(&self) -> Vec<TextureHandle> { Vec::new() }
-    pub fn add_mesh(&mut self, _n: &str, _p: Vec<[f32;3]>, _nr: Vec<[f32;3]>, _u: Vec<[f32;2]>, _i: Vec<u32>) -> MeshHandle { MeshHandle(0) }
-    pub fn mesh(&self, _h: MeshHandle) -> Option<&MeshData> { None }
-    pub fn find_mesh(&self, _n: &str) -> Option<MeshHandle> { None }
-    pub fn add_clip(&mut self, _n: &str, _c: crate::audio::synth::Clip) -> SoundHandle { SoundHandle(0) }
-    pub fn clip(&self, _h: SoundHandle) -> Option<&crate::audio::synth::Clip> { None }
-    pub fn find_clip(&self, _n: &str) -> Option<SoundHandle> { None }
-    pub fn poll_hot_reload(&mut self, _w: &str) -> Vec<String> { Vec::new() }
-    pub fn watch(&mut self, _p: &str) {}
-    pub fn unwatch(&mut self) {}
+    /// An empty server.
+    pub fn new() -> AssetServer {
+        AssetServer::default()
+    }
+
+    /// Resolve a texture source into pixels, counting the generation.
+    fn generate(source: &TextureSource) -> Option<TextureData> {
+        let data = match source {
+            TextureSource::Procedural { id, size } => texture::albedo(*id, *size),
+            TextureSource::Rgba {
+                width,
+                height,
+                rgba,
+            } => TextureData {
+                width: *width,
+                height: *height,
+                rgba: rgba.clone(),
+                has_alpha: rgba.chunks(4).any(|px| px[3] != 255),
+            },
+            TextureSource::Png { path } => read_png(path).ok()?,
+        };
+        GENERATED.fetch_add(1, Ordering::SeqCst);
+        Some(data)
+    }
+
+    /// Register a procedural material texture, generated on first fetch.
+    pub fn add_procedural_texture(&mut self, name: &str, id: TexId, size: u32) -> TextureHandle {
+        let handle = TextureHandle(self.textures.len() as u32);
+        self.textures.push(TextureSlot {
+            name: name.to_string(),
+            source: TextureSource::Procedural { id, size },
+            data: None,
+        });
+        handle
+    }
+
+    /// Register raw RGBA8 pixels, handed out on first fetch.
+    pub fn add_rgba_texture(&mut self, name: &str, width: u32, height: u32, rgba: Vec<u8>) -> TextureHandle {
+        let handle = TextureHandle(self.textures.len() as u32);
+        self.textures.push(TextureSlot {
+            name: name.to_string(),
+            source: TextureSource::Rgba {
+                width,
+                height,
+                rgba,
+            },
+            data: None,
+        });
+        handle
+    }
+
+    /// Read a PNG file and register it as a texture.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the problem when the file cannot be read or
+    /// decoded.
+    pub fn load_png(&mut self, path: &str) -> Result<TextureHandle, String> {
+        let data = read_png(path)?;
+        let handle = TextureHandle(self.textures.len() as u32);
+        self.textures.push(TextureSlot {
+            name: name_of_path(path),
+            source: TextureSource::Png {
+                path: path.to_string(),
+            },
+            data: Some(data),
+        });
+        Ok(handle)
+    }
+
+    /// The pixels of a texture, generating them on the first call.
+    ///
+    /// Returns `None` for an unknown handle, or for a PNG whose file has gone
+    /// missing since it was registered.
+    pub fn texture(&mut self, handle: TextureHandle) -> Option<&TextureData> {
+        let i = handle.0 as usize;
+        if self.textures.get(i).map(|s| s.data.is_none()) == Some(true) {
+            let source = self.textures[i].source.clone();
+            let data = AssetServer::generate(&source);
+            self.textures[i].data = data;
+        }
+        self.textures.get(i)?.data.as_ref()
+    }
+
+    /// The first texture registered under `name`.
+    pub fn find(&self, name: &str) -> Option<TextureHandle> {
+        self.textures
+            .iter()
+            .position(|s| s.name == name)
+            .map(|i| TextureHandle(i as u32))
+    }
+
+    /// The registered name of a texture, or the empty string for an unknown handle.
+    pub fn name_of(&self, handle: TextureHandle) -> String {
+        self.textures
+            .get(handle.0 as usize)
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// Every registered texture handle, in registration order.
+    pub fn handles(&self) -> Vec<TextureHandle> {
+        (0..self.textures.len()).map(|i| TextureHandle(i as u32)).collect()
+    }
+
+    /// Register static geometry under `name`.
+    pub fn add_mesh(
+        &mut self,
+        name: &str,
+        positions: Vec<[f32; 3]>,
+        normals: Vec<[f32; 3]>,
+        uvs: Vec<[f32; 2]>,
+        indices: Vec<u32>,
+    ) -> MeshHandle {
+        let handle = MeshHandle(self.meshes.len() as u32);
+        self.meshes.push(MeshSlot {
+            name: name.to_string(),
+            data: MeshData {
+                positions,
+                normals,
+                uvs,
+                indices,
+            },
+        });
+        handle
+    }
+
+    /// The geometry behind a mesh handle.
+    pub fn mesh(&self, handle: MeshHandle) -> Option<&MeshData> {
+        self.meshes.get(handle.0 as usize).map(|s| &s.data)
+    }
+
+    /// The first mesh registered under `name`.
+    pub fn find_mesh(&self, name: &str) -> Option<MeshHandle> {
+        self.meshes
+            .iter()
+            .position(|s| s.name == name)
+            .map(|i| MeshHandle(i as u32))
+    }
+
+    /// Every registered mesh handle, in registration order.
+    pub fn meshes(&self) -> Vec<MeshHandle> {
+        (0..self.meshes.len()).map(|i| MeshHandle(i as u32)).collect()
+    }
+
+    /// Register a sound clip under `name`.
+    pub fn add_clip(&mut self, name: &str, clip: Clip) -> SoundHandle {
+        let handle = SoundHandle(self.clips.len() as u32);
+        self.clips.push(ClipSlot {
+            name: name.to_string(),
+            clip,
+        });
+        handle
+    }
+
+    /// The clip behind a sound handle.
+    pub fn clip(&self, handle: SoundHandle) -> Option<&Clip> {
+        self.clips.get(handle.0 as usize).map(|s| &s.clip)
+    }
+
+    /// The first clip registered under `name`.
+    pub fn find_clip(&self, name: &str) -> Option<SoundHandle> {
+        self.clips
+            .iter()
+            .position(|s| s.name == name)
+            .map(|i| SoundHandle(i as u32))
+    }
+
+    /// Every registered clip handle, in registration order.
+    pub fn clips(&self) -> Vec<SoundHandle> {
+        (0..self.clips.len()).map(|i| SoundHandle(i as u32)).collect()
+    }
+
+    /// Begin watching `path` for asset changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the problem when the watcher cannot start.
+    pub fn watch(&mut self, path: &str) -> Result<(), String> {
+        self.reloader.watch(path)
+    }
+
+    /// Stop watching for asset changes.
+    pub fn unwatch(&mut self) {
+        self.reloader.unwatch();
+    }
+
+    /// Poll the watcher and refresh every PNG texture whose file changed.
+    ///
+    /// `watch` gates the poll: passing false skips it and returns nothing, so a
+    /// paused editor stops touching the disk. Returns the changed paths.
+    pub fn poll_hot_reload(&mut self, watch: bool) -> Vec<String> {
+        if !watch {
+            return Vec::new();
+        }
+        let mut changed = Vec::new();
+        for change in self.reloader.poll() {
+            if let Some(i) = self.png_slot_for(&change.path) {
+                let source = self.textures[i].source.clone();
+                self.textures[i].data = match change.kind {
+                    HotChangeKind::Removed => None,
+                    _ => AssetServer::generate(&source),
+                };
+            }
+            changed.push(change.path);
+        }
+        changed
+    }
+
+    /// Index of the PNG texture registered from `path`, if any.
+    fn png_slot_for(&self, path: &str) -> Option<usize> {
+        self.textures.iter().position(|s| {
+            matches!(&s.source, TextureSource::Png { path: p } if p == path)
+        })
+    }
+}
+
+/// Read a PNG file into RGBA8 texels.
+///
+/// # Errors
+///
+/// Returns a message naming the problem when the file cannot be read or decoded.
+fn read_png(path: &str) -> Result<TextureData, String> {
+    let image = image::ImageReader::open(path)
+        .map_err(|e| format!("could not open texture {path}: {e}"))?
+        .with_guessed_format()
+        .map_err(|e| format!("could not read texture {path}: {e}"))?
+        .decode()
+        .map_err(|e| format!("could not decode texture {path}: {e}"))?;
+    let rgba = image.to_rgba8();
+    Ok(TextureData {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+        has_alpha: true,
+    })
+}
+
+/// The file stem of a path, used as the texture's name.
+fn name_of_path(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Texture generation is counted by one process-wide counter, so the tests
+    /// that read it run one at a time.
+    static GENERATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A procedural texture is generated once and then cached.
+    #[test]
+    fn procedural_texture_generates_once() {
+        let _guard = GENERATION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut server = AssetServer::new();
+        let handle = server.add_procedural_texture("concrete", TexId::ConcreteWall, 64);
+        let before = generated_textures();
+
+        let first = server.texture(handle).expect("texture resolved").rgba.clone();
+        let after_first = generated_textures();
+        let second = server.texture(handle).expect("texture resolved").rgba.clone();
+        let after_second = generated_textures();
+
+        assert_eq!(after_first - before, 1, "generated exactly once");
+        assert_eq!(after_second - after_first, 0, "second fetch is cached");
+        assert_eq!(first, second);
+        assert_eq!(first.len(), (64 * 64 * 4) as usize);
+    }
+
+    /// Raw RGBA8 pixels come back byte for byte.
+    #[test]
+    fn rgba_texture_returns_exact_bytes() {
+        let _guard = GENERATION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut server = AssetServer::new();
+        let bytes: Vec<u8> = (0..4u8 * 2 * 2).collect();
+        let handle = server.add_rgba_texture("flat", 2, 2, bytes.clone());
+        let data = server.texture(handle).expect("texture resolved");
+        assert_eq!(data.width, 2);
+        assert_eq!(data.height, 2);
+        assert_eq!(data.rgba, bytes);
+    }
+
+    /// Meshes resolve by handle and by name.
+    #[test]
+    fn meshes_resolve_by_handle_and_name() {
+        let mut server = AssetServer::new();
+        let positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let normals = vec![[0.0, 0.0, 1.0]; 3];
+        let uvs = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        let indices = vec![0, 1, 2];
+        let handle = server.add_mesh(
+            "triangle",
+            positions.clone(),
+            normals.clone(),
+            uvs.clone(),
+            indices.clone(),
+        );
+        let data = server.mesh(handle).expect("mesh resolved");
+        assert_eq!(data.positions, positions);
+        assert_eq!(data.normals, normals);
+        assert_eq!(data.uvs, uvs);
+        assert_eq!(data.indices, indices);
+        assert_eq!(server.find_mesh("triangle"), Some(handle));
+        assert_eq!(server.find_mesh("nope"), None);
+        assert_eq!(server.meshes(), vec![handle]);
+    }
+
+    /// Sound clips resolve by handle and by name.
+    #[test]
+    fn clips_resolve_by_handle_and_name() {
+        let mut server = AssetServer::new();
+        let clip = Clip {
+            name: "blaster",
+            samples: vec![0.0, 1.0, -1.0, 0.0],
+            seconds: 4.0 / 48_000.0,
+        };
+        let handle = server.add_clip("blaster", clip.clone());
+        assert_eq!(server.clip(handle).expect("clip resolved").samples, clip.samples);
+        assert_eq!(server.find_clip("blaster"), Some(handle));
+        assert_eq!(server.find_clip("missing"), None);
+        assert_eq!(server.clips(), vec![handle]);
+    }
+
+    /// Unknown names give `None`; a known handle gives its registered name.
+    #[test]
+    fn lookup_by_name() {
+        let mut server = AssetServer::new();
+        let texture = server.add_procedural_texture("rust", TexId::Rust, 64);
+        let mesh = server.add_mesh("cube", vec![], vec![], vec![], vec![]);
+        let clip = server.add_clip("hit", Clip { name: "hit", samples: vec![], seconds: 0.0 });
+
+        assert_eq!(server.find("rust"), Some(texture));
+        assert_eq!(server.find("unknown"), None);
+        assert_eq!(server.find_mesh("cube"), Some(mesh));
+        assert_eq!(server.find_mesh("unknown"), None);
+        assert_eq!(server.find_clip("hit"), Some(clip));
+        assert_eq!(server.find_clip("unknown"), None);
+
+        assert_eq!(server.name_of(texture), "rust");
+        assert_eq!(server.name_of(TextureHandle(99)), "");
+        assert_eq!(server.handles(), vec![texture]);
+        assert!(server.texture(TextureHandle(99)).is_none());
+        assert!(server.mesh(MeshHandle(99)).is_none());
+        assert!(server.clip(SoundHandle(99)).is_none());
+    }
+
+    /// A PNG on disk loads, and hot reload re-reads it when the file changes.
+    #[test]
+    fn png_textures_hot_reload() {
+        let _guard = GENERATION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("engine_asset_png_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir created");
+        let path = dir.join("patch.png");
+        write_png(&path, 2, 2, [255, 0, 0, 255]);
+
+        let mut server = AssetServer::new();
+        let handle = server.load_png(path.to_str().unwrap()).expect("png loaded");
+        assert_eq!(server.name_of(handle), "patch");
+        assert_eq!(server.texture(handle).expect("texture").get(0, 0), [255, 0, 0, 255]);
+
+        server.watch(dir.to_str().unwrap()).expect("watch started");
+        write_png(&path, 2, 2, [0, 255, 0, 255]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut reloaded = false;
+        while std::time::Instant::now() < deadline {
+            server.poll_hot_reload(true);
+            if server.texture(handle).expect("texture").get(0, 0) == [0, 255, 0, 255] {
+                reloaded = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(reloaded, "the changed PNG was re-read");
+        server.unwatch();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Writing a 2x2 PNG with `image`, used by the hot reload test.
+    fn write_png(path: &std::path::Path, width: u32, height: u32, top_left: [u8; 4]) {
+        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&top_left);
+        }
+        let image = image::RgbaImage::from_raw(width, height, rgba).expect("image built");
+        image.save_with_format(path, image::ImageFormat::Png).expect("png written");
+    }
 }
