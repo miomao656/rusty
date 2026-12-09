@@ -1,3 +1,0 @@
-raytracing: ray_tracing_pipelines=false ray_query=true mesh_shaders=true compute=true adapter=Apple M2 Max device=IntegratedGpu backend=Metal
-raytracing: path=ray-traced instances=6 shadow_samples=189 shadowed=39 reflections=54
-raytracing: frames=200 simulated=3.33s avg_tick=0.471ms worst_tick=2.160ms path=ray-traced shadowed=39/189 reflections=54

@@ -1,8 +1,0 @@
-demo: caps ray_tracing=false ray_query=true mesh_shaders=true compute=true adapter=Apple M2 Max device=IntegratedGpu backend=Metal
-demo: reflections=ray-traced shadows=shadow_map(2048x2048 cascaded) cascades=4 atlas=4096x2048
-demo: t=1.0166664s reflections=ray-traced shadows=cascaded(4x2048 atlas 4096x2048) particles=embers=288 dust=600 anim=banner idle blend=1.000 physics bodies=7 colliders=8 meshlets=64 meshlets_visible=64 cluster_grid=4096 clusters_marked=446 light_pairs=1101 frames=61 sim=1.02s avg=0.970ms worst=3.223ms post=full
-demo: t=2.0166655s reflections=ray-traced shadows=cascaded(4x2048 atlas 4096x2048) particles=embers=568 dust=600 anim=banner idle blend=1.000 physics bodies=7 colliders=8 meshlets=64 meshlets_visible=64 cluster_grid=4096 clusters_marked=446 light_pairs=1101 frames=121 sim=2.02s avg=0.859ms worst=3.223ms post=full
-demo: t=3.0166645s reflections=ray-traced shadows=cascaded(4x2048 atlas 4096x2048) particles=embers=676 dust=0 anim=banner gust blend=1.000 physics bodies=7 colliders=8 meshlets=64 meshlets_visible=64 cluster_grid=4096 clusters_marked=446 light_pairs=1101 frames=181 sim=3.02s avg=0.831ms worst=3.223ms post=full
-demo: final=3.999997s reflections=ray-traced shadows=cascaded(4x2048 atlas 4096x2048) particles=embers=680 dust=0 anim=banner gust blend=1.000 physics bodies=7 colliders=8 meshlets=64 meshlets_visible=64 cluster_grid=4096 clusters_marked=446 light_pairs=1101 frames=240 sim=4.00s avg=0.807ms worst=3.223ms post=full
-demo: profiler render avg=0.318ms peak=2.372ms | upload avg=0.472ms peak=0.782ms
-demo: final settled=[26.0,26.0,26.0,26.0,22.0,22.0] reflection_hits=51/176 post_passes=12 tonemap=aces exposure=1.00 bloom=0.60 vignette=0.55 peak_scope=2.372ms
