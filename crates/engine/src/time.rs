@@ -4,7 +4,7 @@
 //! deterministic; rendering runs as fast as the swapchain allows and consumes
 //! whatever whole steps have accumulated.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// How the simulation advances.
 #[derive(Clone, Copy, Debug, PartialEq)]

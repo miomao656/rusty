@@ -5,12 +5,12 @@
 //! its schedule, and call [`Engine::run`] (or drive [`Engine::frame`] itself
 //! from a window loop).
 
-use crate::asset::{AssetServer, TextureData, TexId};
+use crate::asset::AssetServer;
 use crate::audio::Mixer;
 use crate::ecs;
 use crate::input::{InputMapper, InputState};
 use crate::jobs::{Log, Scheduler};
-use crate::math::{Mat4, Vec3};
+use crate::math::Vec3;
 use crate::physics;
 use crate::reflect::Registry;
 use crate::render::{Camera, Gpu, Renderer, SceneView};
@@ -85,7 +85,7 @@ impl Engine {
         let gpu = Gpu::new(window.as_ref(), display, width, height);
         let caps = Capabilities::from_gpu(&gpu);
         let renderer = Renderer::new(gpu, 256);
-        let mut world = ecs::World::new();
+        let world = ecs::World::new();
         let scene = SceneGraph::new();
         let assets = AssetServer::new();
         let physics_world = physics::RapierWorld::new();
@@ -151,7 +151,7 @@ impl Engine {
     pub fn tick(&mut self) -> u32 {
         let delta = self.clock.tick().delta;
         let steps = {
-            let mut time = &mut self.clock.time;
+            let time = &mut self.clock.time;
             time.advance(delta, delta * 1000.0);
             time.consume_steps()
         };
@@ -162,7 +162,7 @@ impl Engine {
     pub fn frame(&mut self) {
         let delta = self.clock.tick().delta;
         let steps = {
-            let mut time = &mut self.clock.time;
+            let time = &mut self.clock.time;
             time.advance(delta, delta * 1000.0);
             time.consume_steps()
         };
