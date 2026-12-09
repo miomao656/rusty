@@ -801,7 +801,7 @@ impl SceneGraph {
             .and_then(|e| e.to_str())
             .unwrap_or("ron")
             .to_string();
-        let mut format = self
+        let format = self
             .formats
             .take(&ext)
             .ok_or_else(|| format!("no scene format for .{ext}"))?;

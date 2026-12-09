@@ -141,7 +141,7 @@ impl PluginRegistry {
     pub fn build_all(&mut self, engine: &mut Engine, step: f32, headless: bool) {
         for i in 0..self.plugins.len() {
             // Take the plugin out so the App can hold the registry while it runs.
-            let mut plugin = self.plugins.remove(i);
+            let plugin = self.plugins.remove(i);
             {
                 let mut app = App {
                     engine,
