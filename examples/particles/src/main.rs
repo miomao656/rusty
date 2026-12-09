@@ -11,14 +11,14 @@
 //! material tinted between the birth and death colours; size-over-life is the
 //! billboard half-size ramp the sim already computes.
 
-use engine::asset::texture::TexId;
-use engine::ecs::World;
-use engine::input::Key;
-use engine::jobs::Scheduler;
-use engine::render::mesh::{GpuMesh, Vertex};
-use engine::render::particles::{ParticleSettings, ParticleSim};
-use engine::render::{Camera, Draw, Material, SceneView};
-use engine::{Engine, Mat4, Vec3};
+use rusty::asset::texture::TexId;
+use rusty::ecs::World;
+use rusty::input::Key;
+use rusty::jobs::Scheduler;
+use rusty::render::mesh::{GpuMesh, Vertex};
+use rusty::render::particles::{ParticleSettings, ParticleSim};
+use rusty::render::{Camera, Draw, Material, SceneView};
+use rusty::{Engine, Mat4, Vec3};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -46,8 +46,8 @@ struct Args {
 }
 
 impl Args {
-    fn parse() -> Args {
-        let mut a = Args {
+    fn parse() -> Self {
+        let mut a = Self {
             offscreen: false,
             frames: 200,
             width: 960,
@@ -80,7 +80,7 @@ fn fail(msg: &str) -> ! {
     std::process::exit(2);
 }
 
-fn settings() -> ParticleSettings {
+const fn settings() -> ParticleSettings {
     ParticleSettings {
         max_particles: MAX_PARTICLES,
         emit_rate: 200.0,
@@ -109,7 +109,7 @@ struct State {
 }
 
 impl State {
-    fn new(engine: &mut Engine) -> State {
+    fn new(engine: &mut Engine) -> Self {
         let device = &engine.gpu.device;
         let mut bucket_meshes = Vec::with_capacity(BUCKETS);
         let mut bucket_mats = Vec::with_capacity(BUCKETS);
@@ -118,9 +118,11 @@ impl State {
         for b in 0..BUCKETS {
             // Each bucket holds up to MAX_PARTICLES quads: 4 vertices and 6
             // indices per quad.
-            let mesh = engine
-                .renderer
-                .add_mesh(GpuMesh::dynamic(device, MAX_PARTICLES as u64 * 4, MAX_PARTICLES as u64 * 6));
+            let mesh = engine.renderer.add_mesh(GpuMesh::dynamic(
+                device,
+                u64::from(MAX_PARTICLES) * 4,
+                u64::from(MAX_PARTICLES) * 6,
+            ));
             // Static quad indices, filled once.
             let mut idx = Vec::with_capacity(MAX_PARTICLES as usize * 6);
             for q in 0..MAX_PARTICLES {
@@ -131,16 +133,20 @@ impl State {
             // Colour-over-life: interpolate the bucket tint between the birth
             // and death colours, and give it enough emissive to read as fire.
             let t = (b as f32 + 0.5) / BUCKETS as f32;
-            let lerp = |a: f32, b: f32| a + (b - a) * t;
+            let lerp = |a: f32, b: f32| (b - a).mul_add(t, a);
             let tint = [
                 lerp(settings.color_start[0], settings.color_end[0]),
                 lerp(settings.color_start[1], settings.color_end[1]),
                 lerp(settings.color_start[2], settings.color_end[2]),
                 1.0,
             ];
-            let mat = engine
-                .renderer
-                .add_material(Material::new(TexId::Sand).tinted(tint).rough(1.0).metal(0.0).glow(2.5));
+            let mat = engine.renderer.add_material(
+                Material::new(TexId::Sand)
+                    .tinted(tint)
+                    .rough(1.0)
+                    .metal(0.0)
+                    .glow(2.5),
+            );
             bucket_meshes.push(mesh);
             bucket_mats.push(mat);
             scratch_verts.push(Vec::new());
@@ -148,7 +154,7 @@ impl State {
         let mut sim = ParticleSim::new(settings);
         // Arm the continuous emitter with one particle from the origin.
         sim.emit(ORIGIN, DIRECTION, 1);
-        State {
+        Self {
             sim,
             sim_time: 0.0,
             bucket_meshes,
@@ -162,10 +168,10 @@ impl State {
     fn upload(&mut self, engine: &mut Engine, camera: &Camera) {
         let right = camera.right();
         let up = camera.up();
-        for v in self.scratch_verts.iter_mut() {
+        for v in &mut self.scratch_verts {
             v.clear();
         }
-        for p in self.sim.particles.iter() {
+        for p in &self.sim.particles {
             if !p.alive() {
                 continue;
             }
@@ -217,7 +223,9 @@ impl State {
     }
 }
 
-fn particle_system(state: Arc<Mutex<State>>) -> impl Fn(&mut World, f32, &mut Scheduler) + Send + Sync {
+fn particle_system(
+    state: Arc<Mutex<State>>,
+) -> impl Fn(&mut World, f32, &mut Scheduler) + Send + Sync {
     move |_world: &mut World, dt: f32, _sched: &mut Scheduler| {
         let mut s = state.lock().unwrap();
         s.sim.step(dt);
@@ -233,7 +241,9 @@ fn run_offscreen(args: &Args) {
     let mut engine = Engine::new(None, None, args.width, args.height, STEP, 2);
     engine.renderer.ensure_offscreen();
     let state = Arc::new(Mutex::new(State::new(&mut engine)));
-    engine.world.schedule_system("particles", vec![], particle_system(Arc::clone(&state)));
+    engine
+        .world
+        .schedule_system("particles", vec![], particle_system(Arc::clone(&state)));
 
     // Frame the plume: it rises to roughly 140 units above the origin.
     let eye = Vec3::new(260.0, -260.0, 150.0);
@@ -270,19 +280,21 @@ fn run_offscreen(args: &Args) {
 
     if let Some(path) = &args.screenshot {
         ensure_parent(path);
-        engine.write_screenshot(path).unwrap_or_else(|e| fail(&format!("screenshot: {e}")));
+        engine
+            .write_screenshot(path)
+            .unwrap_or_else(|e| fail(&format!("screenshot: {e}")));
     }
     println!(
         "{NAME}: frames={frames} simulated={sim_time:.2}s avg_tick={:.3}ms worst_tick={worst_ms:.3}ms alive={peak_alive}",
-        total_ms / frames as f64
+        total_ms / f64::from(frames)
     );
 }
 
 fn ensure_parent(path: &str) {
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+    if let Some(parent) = std::path::Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
     }
 }
 
@@ -314,16 +326,23 @@ impl ApplicationHandler for App {
             .create_window(WindowAttributes::default().with_title(NAME))
             .unwrap_or_else(|e| fail(&format!("window: {e}")));
         let display = el.owned_display_handle();
-        let mut engine =
-            Engine::new(Some(window), Some(display), self.args.width, self.args.height, STEP, 2);
-        let size = engine
-            .window
-            .as_ref()
-            .map(|w| w.inner_size())
-            .unwrap_or(winit::dpi::PhysicalSize::new(self.args.width, self.args.height));
+        let mut engine = Engine::new(
+            Some(window),
+            Some(display),
+            self.args.width,
+            self.args.height,
+            STEP,
+            2,
+        );
+        let size = engine.window.as_ref().map_or(
+            winit::dpi::PhysicalSize::new(self.args.width, self.args.height),
+            winit::window::Window::inner_size,
+        );
         engine.resize(size.width.max(1), size.height.max(1));
         let state = Arc::new(Mutex::new(State::new(&mut engine)));
-        engine.world.schedule_system("particles", vec![], particle_system(Arc::clone(&state)));
+        engine
+            .world
+            .schedule_system("particles", vec![], particle_system(Arc::clone(&state)));
         let eye = Vec3::new(260.0, -260.0, 150.0);
         let dir = (Vec3::new(0.0, 0.0, 70.0) - eye).normalized();
         let (yaw, pitch) = dir.to_angles();
@@ -333,7 +352,9 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let Some(engine) = self.engine.as_mut() else { return };
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(size) => engine.resize(size.width.max(1), size.height.max(1)),
@@ -342,7 +363,9 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-        let Some(engine) = self.engine.as_mut() else { return };
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
         let state = self.state.as_ref().unwrap();
         Self::frame_input(engine, state);
         engine.simulate(STEP);
@@ -377,8 +400,16 @@ fn copy_args(args: &Args) -> Args {
 
 fn run_windowed(args: &Args) {
     let event_loop = EventLoop::new().unwrap_or_else(|e| fail(&format!("event loop: {e}")));
-    let mut app = App { engine: None, state: None, args: copy_args(args), sim_time: 0.0, next_evidence: 1.0 };
-    event_loop.run_app(&mut app).unwrap_or_else(|e| fail(&format!("run: {e}")));
+    let mut app = App {
+        engine: None,
+        state: None,
+        args: copy_args(args),
+        sim_time: 0.0,
+        next_evidence: 1.0,
+    };
+    event_loop
+        .run_app(&mut app)
+        .unwrap_or_else(|e| fail(&format!("run: {e}")));
 }
 
 fn main() {

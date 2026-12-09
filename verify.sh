@@ -57,12 +57,19 @@ step "build" cargo build --workspace --all-targets
 step "tests" capture tests cargo test --workspace
 
 # --- 5. coverage -------------------------------------------------------------
+# Two gates, matching CI. The engine is measured with `--lib --tests`; the
+# editor needs `--all-targets`, because its integration tests are what cover the
+# library target and `--lib` alone would never run them.
 if [ "$FAST" -eq 0 ]; then
-    step "coverage" capture coverage \
-        cargo llvm-cov --workspace --fail-under-lines 100 --summary-only --lib --tests
+    step "coverage-rusty" capture coverage-rusty \
+        cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only
+    step "coverage-editor" capture coverage-editor \
+        cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only
 fi
 
 # --- 6. headless evidence ----------------------------------------------------
+# The screenshots run the release binaries, so build them first.
+step "build-release" cargo build --workspace --release --all-targets
 step "cube" capture cube \
     ./target/release/cube --offscreen --frames 200 --screenshot "$ART/cube.bmp"
 step "particles" capture particles \

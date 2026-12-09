@@ -5,13 +5,13 @@
 //! search box filters by case-insensitive name substring. Selection, visibility
 //! toggles and rename all round-trip through the scene.
 
-use engine::ecs::Entity;
-use engine::scene::SceneGraph;
+use rusty::ecs::Entity;
+use rusty::scene::SceneGraph;
 
 use crate::undo::find_parent;
 
 /// One visible row of the hierarchy tree.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HierarchyRow {
     /// The node this row represents.
     pub entity: Entity,
@@ -29,6 +29,7 @@ pub struct HierarchyRow {
 
 /// True when `name` matches the filter, which is case-insensitive and empty
 /// matches everything.
+#[must_use]
 pub fn matches(name: &str, filter: &str) -> bool {
     filter.is_empty() || name.to_lowercase().contains(&filter.to_lowercase())
 }
@@ -38,6 +39,7 @@ pub fn matches(name: &str, filter: &str) -> bool {
 ///
 /// A node is shown when it matches the filter itself or when any of its
 /// descendants match, so searching for a child reveals its parent chain.
+#[must_use]
 pub fn hierarchy_rows(
     scene: &SceneGraph,
     filter: &str,
@@ -92,6 +94,7 @@ fn walk(
 
 /// The label the hierarchy draws for `entity`: its name, or a placeholder when
 /// the name is empty.
+#[must_use]
 pub fn label(scene: &SceneGraph, entity: Entity) -> String {
     let name = scene.name(entity);
     if name.is_empty() {

@@ -7,16 +7,16 @@
 //! Gizmo dragging picks the axis under the cursor and writes the drag back to
 //! the selected node's transform through [`crate::scene_ops`].
 
-use engine::ecs::Entity;
-use engine::math::{Mat4, Vec3};
-use engine::render::backend::Camera as EngineCamera;
-use engine::render::mesh::{GpuMesh, MeshBuilder};
-use engine::render::renderer::{Draw, PointLightGpu, SceneView};
-use engine::render::Material;
-use engine::asset::texture::TexId;
-use engine::render::Renderer;
-use engine::scene::SceneGraph;
-use engine::Engine;
+use rusty::Engine;
+use rusty::asset::texture::TexId;
+use rusty::ecs::Entity;
+use rusty::math::{Mat4, Vec3};
+use rusty::render::Material;
+use rusty::render::Renderer;
+use rusty::render::backend::Camera as EngineCamera;
+use rusty::render::mesh::{GpuMesh, MeshBuilder};
+use rusty::render::renderer::{Draw, PointLightGpu, SceneView};
+use rusty::scene::SceneGraph;
 
 use crate::gizmo::{
     self, GizmoAxis, GizmoDrag, GizmoMode, grid_mesh, rotate_gizmo_mesh, scale_gizmo_mesh,
@@ -47,7 +47,7 @@ pub struct OrbitCamera {
 
 impl Default for OrbitCamera {
     fn default() -> Self {
-        OrbitCamera {
+        Self {
             target: Vec3::ZERO,
             distance: 12.0,
             yaw: -0.6,
@@ -59,22 +59,26 @@ impl Default for OrbitCamera {
 
 impl OrbitCamera {
     /// The view direction unit vector.
+    #[must_use]
     pub fn dir(&self) -> Vec3 {
         Vec3::from_angles(self.yaw, self.pitch)
     }
 
     /// The eye position: back from the target along the view direction.
+    #[must_use]
     pub fn eye(&self) -> Vec3 {
         self.target - self.dir() * self.distance
     }
 
     /// The camera's right vector on the screen-horizontal plane, matching the
     /// view matrix built by `Mat4::look_at` with an up of +Z: `dir × Z`.
+    #[must_use]
     pub fn right(&self) -> Vec3 {
         self.dir().cross(Vec3::Z).normalized()
     }
 
     /// Convert to the engine's first-person camera for the given aspect.
+    #[must_use]
     pub fn to_engine_camera(&self, aspect: f32) -> EngineCamera {
         EngineCamera::new(self.eye(), self.yaw, self.pitch, aspect)
     }
@@ -147,21 +151,53 @@ impl ViewportGfx {
             return;
         }
         let device = renderer.gpu.device.clone();
-        self.grid_mesh = renderer.add_mesh(GpuMesh::new(&device, &grid_mesh(GRID_EXTENT, GIZMO_THICKNESS)));
-        self.translate_mesh =
-            renderer.add_mesh(GpuMesh::new(&device, &translate_gizmo_mesh(GIZMO_LENGTH, GIZMO_THICKNESS)));
-        self.rotate_mesh =
-            renderer.add_mesh(GpuMesh::new(&device, &rotate_gizmo_mesh(GIZMO_LENGTH, GIZMO_THICKNESS, 48)));
-        self.scale_mesh =
-            renderer.add_mesh(GpuMesh::new(&device, &scale_gizmo_mesh(GIZMO_LENGTH, GIZMO_THICKNESS * 1.5)));
-        self.wire_mesh = renderer.add_mesh(GpuMesh::new(&device, &wireframe_cube_mesh(GIZMO_THICKNESS * 0.5)));
+        self.grid_mesh = renderer.add_mesh(GpuMesh::new(
+            &device,
+            &grid_mesh(GRID_EXTENT, GIZMO_THICKNESS),
+        ));
+        self.translate_mesh = renderer.add_mesh(GpuMesh::new(
+            &device,
+            &translate_gizmo_mesh(GIZMO_LENGTH, GIZMO_THICKNESS),
+        ));
+        self.rotate_mesh = renderer.add_mesh(GpuMesh::new(
+            &device,
+            &rotate_gizmo_mesh(GIZMO_LENGTH, GIZMO_THICKNESS, 48),
+        ));
+        self.scale_mesh = renderer.add_mesh(GpuMesh::new(
+            &device,
+            &scale_gizmo_mesh(GIZMO_LENGTH, GIZMO_THICKNESS * 1.5),
+        ));
+        self.wire_mesh = renderer.add_mesh(GpuMesh::new(
+            &device,
+            &wireframe_cube_mesh(GIZMO_THICKNESS * 0.5),
+        ));
         self.cube_mesh = renderer.add_mesh(GpuMesh::new(&device, &unit_cube_mesh()));
 
-        self.grid_mat = renderer.add_material(Material::new(TexId::ConcreteFloor).tinted([0.5, 0.52, 0.55, 1.0]).glow(0.15));
-        self.axis_x_mat = renderer.add_material(Material::new(TexId::MetalPlate).tinted([1.0, 0.3, 0.3, 1.0]).glow(0.6));
-        self.axis_y_mat = renderer.add_material(Material::new(TexId::MetalPlate).tinted([0.35, 1.0, 0.35, 1.0]).glow(0.6));
-        self.axis_z_mat = renderer.add_material(Material::new(TexId::MetalPlate).tinted([0.4, 0.6, 1.0, 1.0]).glow(0.6));
-        self.select_mat = renderer.add_material(Material::new(TexId::MetalPlate).tinted([1.0, 0.9, 0.2, 1.0]).glow(0.8));
+        self.grid_mat = renderer.add_material(
+            Material::new(TexId::ConcreteFloor)
+                .tinted([0.5, 0.52, 0.55, 1.0])
+                .glow(0.15),
+        );
+        self.axis_x_mat = renderer.add_material(
+            Material::new(TexId::MetalPlate)
+                .tinted([1.0, 0.3, 0.3, 1.0])
+                .glow(0.6),
+        );
+        self.axis_y_mat = renderer.add_material(
+            Material::new(TexId::MetalPlate)
+                .tinted([0.35, 1.0, 0.35, 1.0])
+                .glow(0.6),
+        );
+        self.axis_z_mat = renderer.add_material(
+            Material::new(TexId::MetalPlate)
+                .tinted([0.4, 0.6, 1.0, 1.0])
+                .glow(0.6),
+        );
+        self.select_mat = renderer.add_material(
+            Material::new(TexId::MetalPlate)
+                .tinted([1.0, 0.9, 0.2, 1.0])
+                .glow(0.8),
+        );
         self.mesh_mat = renderer.add_material(Material::new(TexId::ConcreteWall));
         self.built = true;
     }
@@ -204,7 +240,7 @@ pub struct Viewport {
 
 impl Default for Viewport {
     fn default() -> Self {
-        Viewport {
+        Self {
             camera: OrbitCamera::default(),
             mode: GizmoMode::Translate,
             drag: None,
@@ -254,49 +290,62 @@ impl Viewport {
                 model,
             });
             // Point lights from Light components.
-            if let Some(ron) = scene.component(node, "Light") {
-                if let Some(light) = parse_light(&ron) {
-                    let pos = model.transform_point(Vec3::ZERO);
-                    lights.push(PointLightGpu {
-                        position: pos,
-                        radius: light.2,
-                        color: light.0,
-                        intensity: light.1,
-                    });
-                }
+            if let Some(ron) = scene.component(node, "Light")
+                && let Some(light) = parse_light(&ron)
+            {
+                let pos = model.transform_point(Vec3::ZERO);
+                lights.push(PointLightGpu {
+                    position: pos,
+                    radius: light.2,
+                    color: light.0,
+                    intensity: light.1,
+                });
             }
         }
 
         // Selection highlight and gizmo, at the selected node's world position.
-        if let Some(entity) = selected {
-            if scene.contains(entity) {
-                let center = scene.world_transform(entity).transform_point(Vec3::ZERO);
-                let scale = scene.world_transform(entity);
-                let sx = Vec3::new(scale.m[0], scale.m[1], scale.m[2]).length();
-                let sy = Vec3::new(scale.m[4], scale.m[5], scale.m[6]).length();
-                let sz = Vec3::new(scale.m[8], scale.m[9], scale.m[10]).length();
-                let box_scale = Vec3::new(sx, sy, sz) * 1.05 + Vec3::new(0.1, 0.1, 0.1);
+        if let Some(entity) = selected
+            && scene.contains(entity)
+        {
+            let center = scene.world_transform(entity).transform_point(Vec3::ZERO);
+            let scale = scene.world_transform(entity);
+            let sx = Vec3::new(scale.m[0], scale.m[1], scale.m[2]).length();
+            let sy = Vec3::new(scale.m[4], scale.m[5], scale.m[6]).length();
+            let sz = Vec3::new(scale.m[8], scale.m[9], scale.m[10]).length();
+            let box_scale = Vec3::new(sx, sy, sz) * 1.05 + Vec3::new(0.1, 0.1, 0.1);
 
-                if self.show_wireframe {
-                    draws.push(Draw {
-                        mesh: gfx.wire_mesh,
-                        material: gfx.select_mat,
-                        model: Mat4::translation(center) * Mat4::scaling(box_scale),
-                    });
-                }
-                if self.show_gizmos {
-                    let gizmo_scale = GIZMO_LENGTH * 0.5 + self.camera.distance * 0.02;
-                    let model = Mat4::translation(center) * Mat4::scaling(Vec3::new(gizmo_scale, gizmo_scale, gizmo_scale));
-                    let mesh = match self.mode {
-                        GizmoMode::Translate => gfx.translate_mesh,
-                        GizmoMode::Rotate => gfx.rotate_mesh,
-                        GizmoMode::Scale => gfx.scale_mesh,
-                    };
-                    // Draw the gizmo once per axis colour so each arm is tinted.
-                    draws.push(Draw { mesh, material: gfx.axis_x_mat, model });
-                    draws.push(Draw { mesh, material: gfx.axis_y_mat, model });
-                    draws.push(Draw { mesh, material: gfx.axis_z_mat, model });
-                }
+            if self.show_wireframe {
+                draws.push(Draw {
+                    mesh: gfx.wire_mesh,
+                    material: gfx.select_mat,
+                    model: Mat4::translation(center) * Mat4::scaling(box_scale),
+                });
+            }
+            if self.show_gizmos {
+                let gizmo_scale = self.camera.distance.mul_add(0.02, GIZMO_LENGTH * 0.5);
+                let model = Mat4::translation(center)
+                    * Mat4::scaling(Vec3::new(gizmo_scale, gizmo_scale, gizmo_scale));
+                let mesh = match self.mode {
+                    GizmoMode::Translate => gfx.translate_mesh,
+                    GizmoMode::Rotate => gfx.rotate_mesh,
+                    GizmoMode::Scale => gfx.scale_mesh,
+                };
+                // Draw the gizmo once per axis colour so each arm is tinted.
+                draws.push(Draw {
+                    mesh,
+                    material: gfx.axis_x_mat,
+                    model,
+                });
+                draws.push(Draw {
+                    mesh,
+                    material: gfx.axis_y_mat,
+                    model,
+                });
+                draws.push(Draw {
+                    mesh,
+                    material: gfx.axis_z_mat,
+                    model,
+                });
             }
         }
 
@@ -330,9 +379,7 @@ fn parse_f32_field(ron: &str, key: &str) -> Option<f32> {
     let rest = &ron[start..];
     let colon = rest.find(':')?;
     let after = &rest[colon + 1..];
-    let end = after
-        .find(|c: char| c == ',' || c == ')')
-        .unwrap_or(after.len());
+    let end = after.find([',', ')']).unwrap_or(after.len());
     after[..end].trim().parse::<f32>().ok()
 }
 
@@ -354,6 +401,7 @@ fn parse_vec3_field(ron: &str, key: &str) -> Option<[f32; 3]> {
 ///
 /// `rect` is the viewport panel's rectangle in points; the result is in the same
 /// point space.
+#[must_use]
 pub fn project(point: Vec3, view_proj: &Mat4, rect: egui::Rect) -> Option<egui::Pos2> {
     let clip = view_proj.transform_point4(point);
     if clip.w <= 1e-6 {
@@ -361,14 +409,15 @@ pub fn project(point: Vec3, view_proj: &Mat4, rect: egui::Rect) -> Option<egui::
     }
     let ndc_x = clip.x / clip.w;
     let ndc_y = clip.y / clip.w;
-    let x = rect.min.x + (ndc_x * 0.5 + 0.5) * rect.width();
+    let x = ndc_x.mul_add(0.5, 0.5).mul_add(rect.width(), rect.min.x);
     // NDC y is up; screen y is down.
-    let y = rect.min.y + (0.5 - ndc_y * 0.5) * rect.height();
+    let y = ndc_y.mul_add(-0.5, 0.5).mul_add(rect.height(), rect.min.y);
     Some(egui::pos2(x, y))
 }
 
 /// Pick the gizmo axis whose screen-space arm is closest to `cursor`, within
 /// `threshold` points. Returns `None` when no arm is close enough.
+#[must_use]
 pub fn pick_gizmo_axis(
     cursor: egui::Pos2,
     center_screen: egui::Pos2,
@@ -385,7 +434,7 @@ pub fn pick_gizmo_axis(
         // The arm runs from the centre to the tip; measure the distance from the
         // cursor to that segment in screen space.
         let d = point_segment_distance(cursor, center_screen, tip_screen);
-        if d < threshold && best.map(|(_, b)| d < b).unwrap_or(true) {
+        if d < threshold && best.is_none_or(|(_, b)| d < b) {
             best = Some((axis, d));
         }
     }
@@ -396,14 +445,14 @@ pub fn pick_gizmo_axis(
 fn point_segment_distance(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
     let ab = egui::vec2(b.x - a.x, b.y - a.y);
     let ap = egui::vec2(p.x - a.x, p.y - a.y);
-    let len_sq = ab.x * ab.x + ab.y * ab.y;
+    let len_sq = ab.y.mul_add(ab.y, ab.x * ab.x);
     if len_sq < 1e-6 {
-        return (ap.x * ap.x + ap.y * ap.y).sqrt();
+        return ap.x.hypot(ap.y);
     }
-    let t = (ap.x * ab.x + ap.y * ab.y) / len_sq;
+    let t = ap.y.mul_add(ab.y, ap.x * ab.x) / len_sq;
     let t = t.clamp(0.0, 1.0);
-    let closest = egui::pos2(a.x + ab.x * t, a.y + ab.y * t);
-    ((p.x - closest.x).powi(2) + (p.y - closest.y).powi(2)).sqrt()
+    let closest = egui::pos2(ab.x.mul_add(t, a.x), ab.y.mul_add(t, a.y));
+    (p.x - closest.x).hypot(p.y - closest.y)
 }
 
 /// Convert a screen-space drag delta to a world-space delta, scaled so that one
@@ -412,6 +461,7 @@ fn point_segment_distance(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
 /// Screen +x maps to the camera's right vector and screen +y (down) maps to the
 /// camera's up vector negated. The caller projects the result onto the gizmo axis
 /// with [`gizmo::gizmo_translate_delta`].
+#[must_use]
 pub fn screen_drag_to_world(
     delta: egui::Vec2,
     rect: egui::Rect,
@@ -430,7 +480,7 @@ pub fn screen_drag_to_world(
 /// node's transform through the undoable scene ops.
 pub fn commit_gizmo_drag(
     scene: &mut SceneGraph,
-    world: &mut engine::ecs::World,
+    world: &mut rusty::ecs::World,
     stack: &mut crate::undo::CommandStack,
     drag: &GizmoDrag,
     world_delta: Vec3,
@@ -440,7 +490,13 @@ pub fn commit_gizmo_drag(
     match drag.mode {
         GizmoMode::Translate => {
             let delta = gizmo::gizmo_translate_delta(drag.axis, world_delta);
-            crate::scene_ops::set_position(scene, world, stack, drag.entity, drag.start_position + delta);
+            crate::scene_ops::set_position(
+                scene,
+                world,
+                stack,
+                drag.entity,
+                drag.start_position + delta,
+            );
         }
         GizmoMode::Rotate => {
             let rot = gizmo::rotate_about(drag.axis, angle);
@@ -450,9 +506,9 @@ pub fn commit_gizmo_drag(
         GizmoMode::Scale => {
             let axis = drag.axis.unit();
             let factor = Vec3::new(
-                1.0 + axis.x * (scale_factor - 1.0),
-                1.0 + axis.y * (scale_factor - 1.0),
-                1.0 + axis.z * (scale_factor - 1.0),
+                axis.x.mul_add(scale_factor - 1.0, 1.0),
+                axis.y.mul_add(scale_factor - 1.0, 1.0),
+                axis.z.mul_add(scale_factor - 1.0, 1.0),
             );
             let new_scale = Vec3::new(
                 drag.start_scale.x * factor.x,

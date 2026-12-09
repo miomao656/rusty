@@ -12,10 +12,10 @@
 //! functions that rebuild return the new entity and the editor repoints its
 //! selection at it.
 
-use engine::ecs::{Entity, World};
-use engine::math::Vec3;
-use engine::reflect::Registry;
-use engine::scene::SceneGraph;
+use rusty::ecs::{Entity, World};
+use rusty::math::Vec3;
+use rusty::reflect::Registry;
+use rusty::scene::SceneGraph;
 
 use crate::undo::{Command, CommandStack, NodeSnapshot, find_parent};
 
@@ -28,14 +28,22 @@ pub fn add_node(
     name: &str,
     parent: Option<Entity>,
 ) -> Entity {
-    let entity = spawn_node(scene, world, name, Vec3::ZERO, [0.0, 0.0, 0.0, 1.0], Vec3::ONE, true);
+    let entity = spawn_node(
+        scene,
+        world,
+        name,
+        Vec3::ZERO,
+        [0.0, 0.0, 0.0, 1.0],
+        Vec3::ONE,
+        true,
+    );
     if let Some(parent) = parent {
         scene.parent(entity, parent);
     }
     let snapshot = NodeSnapshot::capture(scene, entity);
     let after = snapshot.clone();
     stack.push(Command::new(
-        format!("Add {}", name),
+        format!("Add {name}"),
         move |scene, world| {
             despawn_node(scene, world, snapshot.entity);
         },
@@ -49,7 +57,12 @@ pub fn add_node(
 /// Delete a node and detach its children, pushing the undoable delete command.
 ///
 /// The node's children survive as roots, matching [`SceneGraph::despawn`].
-pub fn delete_node(scene: &mut SceneGraph, world: &mut World, stack: &mut CommandStack, entity: Entity) {
+pub fn delete_node(
+    scene: &mut SceneGraph,
+    world: &mut World,
+    stack: &mut CommandStack,
+    entity: Entity,
+) {
     let snapshot = NodeSnapshot::capture(scene, entity);
     let children = scene.children(entity);
     let before = snapshot.clone();
@@ -120,12 +133,12 @@ pub fn rename_node(
         return;
     }
     scene.set_name(entity, new_name);
-    if let Some(we) = world_entity_of(scene, entity) {
-        if let Some(name) = world.get_mut::<engine::ecs::Name>(we) {
-            name.value = new_name.to_string();
-        }
+    if let Some(we) = world_entity_of(scene, entity)
+        && let Some(name) = world.get_mut::<rusty::ecs::Name>(we)
+    {
+        name.value = new_name.to_string();
     }
-    let (old, new) = (old_name.clone(), new_name.to_string());
+    let (old, new) = (old_name, new_name.to_string());
     stack.push(Command::new(
         format!("Rename {old}"),
         move |scene, _world| {
@@ -299,7 +312,11 @@ pub fn add_component_ron(
         return false;
     }
     let after = NodeSnapshot::capture(scene, entity);
-    stack.push(ComponentCommand::new(before, after, format!("Add {component_name}")));
+    stack.push(ComponentCommand::new(
+        before,
+        after,
+        format!("Add {component_name}"),
+    ));
     true
 }
 
@@ -322,7 +339,11 @@ pub fn remove_component(
     let mut after = before.clone();
     after.components = after_components;
     let new_entity = rebuild_node(scene, world, &before, &after);
-    stack.push(ComponentCommand::new(before, after, format!("Remove {component_name}")));
+    stack.push(ComponentCommand::new(
+        before,
+        after,
+        format!("Remove {component_name}"),
+    ));
     new_entity
 }
 
@@ -341,7 +362,11 @@ pub fn set_component_ron(
         return false;
     }
     let after = NodeSnapshot::capture(scene, entity);
-    stack.push(ComponentCommand::new(before, after, format!("Change {component_name}")));
+    stack.push(ComponentCommand::new(
+        before,
+        after,
+        format!("Change {component_name}"),
+    ));
     true
 }
 
@@ -353,6 +378,8 @@ pub fn set_component_ron(
 struct ComponentCommand;
 
 impl ComponentCommand {
+    /// Build the undoable command from the two snapshots.
+    #[allow(clippy::new_ret_no_self)] // The command carries two closures, so it cannot be `Self`.
     fn new(before: NodeSnapshot, after: NodeSnapshot, label: String) -> Command {
         let undo_before = before.clone();
         let undo_after = after.clone();
@@ -372,7 +399,12 @@ impl ComponentCommand {
 
 /// Rebuild the node so its state matches `target`, using `current` to locate
 /// the node to replace. Returns the node's entity after the rebuild.
-fn rebuild_to(scene: &mut SceneGraph, world: &mut World, current: &NodeSnapshot, target: &NodeSnapshot) -> Entity {
+fn rebuild_to(
+    scene: &mut SceneGraph,
+    world: &mut World,
+    current: &NodeSnapshot,
+    target: &NodeSnapshot,
+) -> Entity {
     rebuild_node(scene, world, current, target)
 }
 
@@ -413,12 +445,20 @@ fn spawn_node(
 ) -> Entity {
     let entity = scene.spawn(name);
     let world_entity = world.spawn(name);
-    world.insert(world_entity, engine::ecs::Transform {
-        position,
-        rotation,
-        scale,
-    });
-    world.insert(world_entity, engine::ecs::Name { value: name.to_string() });
+    world.insert(
+        world_entity,
+        rusty::ecs::Transform {
+            position,
+            rotation,
+            scale,
+        },
+    );
+    world.insert(
+        world_entity,
+        rusty::ecs::Name {
+            value: name.to_string(),
+        },
+    );
     scene.set_world_entity(entity, world_entity);
     scene.set_position(entity, position);
     scene.set_rotation(entity, rotation);
@@ -451,10 +491,10 @@ fn restore_node(scene: &mut SceneGraph, world: &mut World, snapshot: &NodeSnapsh
     for (name, ron) in &snapshot.components {
         scene.set_component(entity, name, ron);
     }
-    if let Some(parent) = snapshot.parent {
-        if scene.contains(parent) {
-            scene.parent(entity, parent);
-        }
+    if let Some(parent) = snapshot.parent
+        && scene.contains(parent)
+    {
+        scene.parent(entity, parent);
     }
     entity
 }
@@ -466,12 +506,14 @@ fn world_entity_of(scene: &SceneGraph, entity: Entity) -> Option<Entity> {
 
 /// The world-space bounding box centre of a node, used by the viewport to place
 /// the selection highlight and the gizmo.
+#[must_use]
 pub fn world_center(scene: &SceneGraph, entity: Entity) -> Vec3 {
     scene.world_transform(entity).transform_point(Vec3::ZERO)
 }
 
 /// The world-space scale of a node, read off the scale of its world transform
 /// matrix (the length of each basis column).
+#[must_use]
 pub fn world_scale(scene: &SceneGraph, entity: Entity) -> Vec3 {
     let m = scene.world_transform(entity);
     let sx = Vec3::new(m.m[0], m.m[1], m.m[2]).length();

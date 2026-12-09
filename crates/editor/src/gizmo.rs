@@ -6,10 +6,10 @@
 //! geometry builders turn each mode into a [`MeshBuilder`] the viewport uploads
 //! once and then draws at the selected node.
 
-use engine::ecs::Entity;
-use engine::math::Vec3;
-use engine::render::mesh::{MeshBuilder, Vertex};
-use engine::scene::SceneGraph;
+use rusty::ecs::Entity;
+use rusty::math::Vec3;
+use rusty::render::mesh::{MeshBuilder, Vertex};
+use rusty::scene::SceneGraph;
 
 /// Which gizmo is active.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -25,11 +25,12 @@ pub enum GizmoMode {
 
 impl GizmoMode {
     /// The label shown in the viewport toolbar.
-    pub fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
-            GizmoMode::Translate => "Translate",
-            GizmoMode::Rotate => "Rotate",
-            GizmoMode::Scale => "Scale",
+            Self::Translate => "Translate",
+            Self::Rotate => "Rotate",
+            Self::Scale => "Scale",
         }
     }
 }
@@ -47,16 +48,17 @@ pub enum GizmoAxis {
 
 impl GizmoAxis {
     /// The unit vector the axis points along.
-    pub fn unit(self) -> Vec3 {
+    #[must_use]
+    pub const fn unit(self) -> Vec3 {
         match self {
-            GizmoAxis::X => Vec3::X,
-            GizmoAxis::Y => Vec3::Y,
-            GizmoAxis::Z => Vec3::Z,
+            Self::X => Vec3::X,
+            Self::Y => Vec3::Y,
+            Self::Z => Vec3::Z,
         }
     }
 
     /// All three axes, in X Y Z order.
-    pub const ALL: [GizmoAxis; 3] = [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z];
+    pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
 }
 
 /// The live state of a gizmo drag.
@@ -78,6 +80,7 @@ pub struct GizmoDrag {
 ///
 /// Only the component of `drag` along the axis survives, so dragging the X
 /// arrow of a translate gizmo moves the node on X and nothing else.
+#[must_use]
 pub fn gizmo_translate_delta(axis: GizmoAxis, drag: Vec3) -> Vec3 {
     let unit = axis.unit();
     unit * drag.dot(unit)
@@ -92,6 +95,7 @@ pub fn apply_translate_drag(scene: &mut SceneGraph, entity: Entity, axis: GizmoA
 }
 
 /// Rotate a quaternion by an angle (radians) about `axis`.
+#[must_use]
 pub fn rotate_about(axis: GizmoAxis, angle: f32) -> [f32; 4] {
     let half = angle * 0.5;
     let (s, c) = (half.sin(), half.cos());
@@ -100,21 +104,29 @@ pub fn rotate_about(axis: GizmoAxis, angle: f32) -> [f32; 4] {
 }
 
 /// Multiply two quaternions in x y z w order.
+#[must_use]
 pub fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let [ax, ay, az, aw] = a;
     let [bx, by, bz, bw] = b;
     [
-        aw * bx + ax * bw + ay * bz - az * by,
-        aw * by - ax * bz + ay * bw + az * bx,
-        aw * bz + ax * by - ay * bx + az * bw,
-        aw * bw - ax * bx - ay * by - az * bz,
+        f32::mul_add(az, -by, f32::mul_add(ay, bz, f32::mul_add(ax, bw, aw * bx))),
+        f32::mul_add(az, bx, f32::mul_add(ay, bw, f32::mul_add(ax, -bz, aw * by))),
+        f32::mul_add(az, bw, f32::mul_add(ay, -bx, f32::mul_add(ax, by, aw * bz))),
+        f32::mul_add(
+            az,
+            -bz,
+            f32::mul_add(ay, -by, f32::mul_add(ax, -bx, aw * bw)),
+        ),
     ]
 }
 
 /// Normalise a quaternion in x y z w order; a degenerate quaternion gives the
 /// identity.
+#[must_use]
 pub fn quat_normalize(r: [f32; 4]) -> [f32; 4] {
-    let norm = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2] + r[3] * r[3]).sqrt();
+    let norm = r[3]
+        .mul_add(r[3], r[2].mul_add(r[2], r[1].mul_add(r[1], r[0] * r[0])))
+        .sqrt();
     if norm < 1e-8 {
         return [0.0, 0.0, 0.0, 1.0];
     }
@@ -123,6 +135,7 @@ pub fn quat_normalize(r: [f32; 4]) -> [f32; 4] {
 
 /// Build the translate gizmo: three axis arrows, each a shaft box plus a tip
 /// pyramid, pointing along +X, +Y and +Z.
+#[must_use]
 pub fn translate_gizmo_mesh(length: f32, thickness: f32) -> MeshBuilder {
     let mut mb = MeshBuilder::new();
     for axis in GizmoAxis::ALL {
@@ -153,6 +166,7 @@ pub fn translate_gizmo_mesh(length: f32, thickness: f32) -> MeshBuilder {
 
 /// Build the rotate gizmo: three rings, one per axis, each a circle of thin
 /// boxes lying in the plane perpendicular to that axis.
+#[must_use]
 pub fn rotate_gizmo_mesh(radius: f32, thickness: f32, segments: usize) -> MeshBuilder {
     let mut mb = MeshBuilder::new();
     for axis in GizmoAxis::ALL {
@@ -171,6 +185,7 @@ pub fn rotate_gizmo_mesh(radius: f32, thickness: f32, segments: usize) -> MeshBu
 }
 
 /// Build the scale gizmo: three cubes sitting at the end of each axis.
+#[must_use]
 pub fn scale_gizmo_mesh(length: f32, cube: f32) -> MeshBuilder {
     let mut mb = MeshBuilder::new();
     for axis in GizmoAxis::ALL {
@@ -234,6 +249,7 @@ fn perpendicular(v: Vec3) -> Vec3 {
 
 /// The selection highlight: a wireframe unit cube drawn as twelve thin edge
 /// boxes, scaled to the node's bounds by the caller's model matrix.
+#[must_use]
 pub fn wireframe_cube_mesh(thickness: f32) -> MeshBuilder {
     let mut mb = MeshBuilder::new();
     let h = 0.5;
@@ -248,9 +264,18 @@ pub fn wireframe_cube_mesh(thickness: f32) -> MeshBuilder {
         Vec3::new(-h, h, h),
     ];
     let edges = [
-        [0, 1], [1, 2], [2, 3], [3, 0], // bottom face
-        [4, 5], [5, 6], [6, 7], [7, 4], // top face
-        [0, 4], [1, 5], [2, 6], [3, 7], // verticals
+        [0, 1],
+        [1, 2],
+        [2, 3],
+        [3, 0], // bottom face
+        [4, 5],
+        [5, 6],
+        [6, 7],
+        [7, 4], // top face
+        [0, 4],
+        [1, 5],
+        [2, 6],
+        [3, 7], // verticals
     ];
     for [a, b] in edges {
         box_between(&mut mb, corners[a], corners[b], thickness);
@@ -260,11 +285,16 @@ pub fn wireframe_cube_mesh(thickness: f32) -> MeshBuilder {
 
 /// The ground grid: 1-unit lines across `extent` units, with every tenth line
 /// drawn thicker. Built as thin quads in the XZ plane at y = 0.
+#[must_use]
 pub fn grid_mesh(extent: i32, thickness: f32) -> MeshBuilder {
     let mut mb = MeshBuilder::new();
     let e = extent as f32;
     for i in -extent..=extent {
-        let t = if i % 10 == 0 { thickness * 2.5 } else { thickness };
+        let t = if i % 10 == 0 {
+            thickness * 2.5
+        } else {
+            thickness
+        };
         let c = i as f32;
         // Line along X at z = c.
         mb.quad(

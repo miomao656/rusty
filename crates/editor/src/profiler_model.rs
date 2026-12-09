@@ -32,8 +32,9 @@ pub struct FrameRecord {
 
 impl FrameRecord {
     /// A record with no samples.
-    pub fn new(frame: u64, frame_ms: f32) -> FrameRecord {
-        FrameRecord {
+    #[must_use]
+    pub const fn new(frame: u64, frame_ms: f32) -> Self {
+        Self {
             frame,
             cpu: Vec::new(),
             gpu: Vec::new(),
@@ -73,8 +74,9 @@ pub struct ProfilerHistory {
 
 impl ProfilerHistory {
     /// A new history holding at most `cap` frames.
-    pub fn new(cap: usize) -> ProfilerHistory {
-        ProfilerHistory {
+    #[must_use]
+    pub fn new(cap: usize) -> Self {
+        Self {
             frames: Vec::new(),
             cap: cap.max(1),
         }
@@ -90,18 +92,29 @@ impl ProfilerHistory {
     }
 
     /// Number of frames held.
-    pub fn len(&self) -> usize {
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.frames.len()
+    }
+
+    /// True when no frame has been recorded.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.frames.is_empty()
     }
 
     /// The average and peak of every scope name, sorted by average descending.
     ///
     /// CPU and GPU samples of the same name are reported separately.
+    #[must_use]
     pub fn stats(&self) -> Vec<ScopeStat> {
         let mut names: Vec<(String, bool)> = Vec::new();
         for frame in &self.frames {
             for sample in frame.samples() {
-                if !names.iter().any(|(n, g)| *n == sample.name && *g == sample.gpu) {
+                if !names
+                    .iter()
+                    .any(|(n, g)| *n == sample.name && *g == sample.gpu)
+                {
                     names.push((sample.name.clone(), sample.gpu));
                 }
             }
@@ -123,18 +136,27 @@ impl ProfilerHistory {
                 }
                 ScopeStat {
                     name,
-                    average_ms: if count == 0 { 0.0 } else { total / count as f32 },
+                    average_ms: if count == 0 {
+                        0.0
+                    } else {
+                        total / count as f32
+                    },
                     peak_ms: peak,
                     count,
                     gpu,
                 }
             })
             .collect();
-        stats.sort_by(|a, b| b.average_ms.partial_cmp(&a.average_ms).unwrap_or(std::cmp::Ordering::Equal));
+        stats.sort_by(|a, b| {
+            b.average_ms
+                .partial_cmp(&a.average_ms)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         stats
     }
 
     /// The frame times of the last `frames` frames, oldest first.
+    #[must_use]
     pub fn frame_times(&self, frames: usize) -> Vec<f32> {
         let start = self.frames.len().saturating_sub(frames);
         self.frames[start..].iter().map(|f| f.frame_ms).collect()
@@ -142,7 +164,10 @@ impl ProfilerHistory {
 
     /// The peak frame time across the whole history, in milliseconds.
     pub fn peak_frame_ms(&self) -> f32 {
-        self.frames.iter().map(|f| f.frame_ms).fold(0.0f32, f32::max)
+        self.frames
+            .iter()
+            .map(|f| f.frame_ms)
+            .fold(0.0f32, f32::max)
     }
 }
 

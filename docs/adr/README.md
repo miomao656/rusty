@@ -101,7 +101,7 @@ lists costs one allocation per frame and removes the borrow entirely.
 
 **Decision.** The engine and the editor are held to 100% region, function and
 line coverage under `cargo llvm-cov`, enforced by the integration-test files in
-`crates/engine/tests/coverage_*.rs`.
+`crates/rusty/tests/coverage_*.rs`.
 
 **Forces.** A coverage number that is only reported drifts downward. Making it
 a gate means a new path that is not tested fails the build.

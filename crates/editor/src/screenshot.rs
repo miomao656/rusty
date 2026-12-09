@@ -25,7 +25,7 @@ pub fn write_bmp(path: &str, width: u32, height: u32, rgba: &[u8]) -> Result<(),
 
     // Each row is width * 3 bytes of BGR, padded up to a multiple of 4.
     let row_bytes = width * 3;
-    let padded_row_bytes = (row_bytes + 3) / 4 * 4;
+    let padded_row_bytes = row_bytes.div_ceil(4) * 4;
     let pixel_data_len = padded_row_bytes * height;
     let header_len = 14 + 40; // BITMAPFILEHEADER + BITMAPINFOHEADER
     let mut out = Vec::with_capacity(header_len + pixel_data_len);
@@ -65,10 +65,10 @@ pub fn write_bmp(path: &str, width: u32, height: u32, rgba: &[u8]) -> Result<(),
     }
 
     // Create the parent directory so the screenshot path can name a new folder.
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+    if let Some(parent) = std::path::Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
     }
     let mut file = std::fs::File::create(path)
         .map_err(|e| format!("could not create screenshot {path}: {e}"))?;
@@ -90,7 +90,7 @@ mod tests {
         rgba[0..4].copy_from_slice(&[255, 0, 0, 255]);
         rgba[4..8].copy_from_slice(&[0, 255, 0, 255]);
         rgba[8..12].copy_from_slice(&[0, 0, 255, 255]);
-        for px in rgba[12..].chunks_exact_mut(4) {
+        for px in rgba[12..].as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[255, 255, 255, 255]);
         }
 
@@ -113,7 +113,7 @@ mod tests {
 
         // Bottom-up pixel data: the first row in the file is the bottom image
         // row (white), the last row is the top image row (red, green, blue).
-        let row_bytes = (3 * 3 + 3) / 4 * 4; // 12 bytes, already aligned.
+        let row_bytes = ((3 * 3) as usize).div_ceil(4) * 4; // 12 bytes, already aligned.
         let bottom_row = &bytes[off_bits..off_bits + row_bytes];
         let top_row = &bytes[off_bits + row_bytes..off_bits + 2 * row_bytes];
         assert_eq!(bottom_row[0..3], [255, 255, 255]); // white bottom row

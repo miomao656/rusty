@@ -7,7 +7,7 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
-- **Workspace layout.** `crates/engine` (library), `crates/editor` (binary),
+- **Workspace layout.** `crates/rusty` (library), `crates/editor` (binary),
   `examples/{cube,particles,animation,raytracing,demo}` (binaries).
 - **Seam layer.** `plugin::Plugin` and `PluginRegistry` for extension;
   `render::passes::RenderPass` with stage-ordered graph placement;
@@ -23,7 +23,7 @@ Keep a Changelog; the versioning follows SemVer.
   `run_passes` / `clear_passes`, `AssetServer::add_loader` / `loader` /
   `load`, `SceneGraph::add_format` / `format` / `save_as` / `load_as`.
 - **Headless evidence path.** `Engine::render_view`, `Engine::read_pixels`,
-  `Engine::write_screenshot`, `engine::write_bmp`, `Renderer::ensure_offscreen`,
+  `Engine::write_screenshot`, `rusty::write_bmp`, `Renderer::ensure_offscreen`,
   `Renderer::readback`, `Renderer::readback_offscreen`, `Renderer::offscreen_view`,
   `Renderer::offscreen_texture`.
 - **Dynamic meshes.** `GpuMesh::dynamic`, `update_vertices`, `update_indices`,
@@ -40,7 +40,7 @@ Keep a Changelog; the versioning follows SemVer.
 
 - **The FPS gameplay layer is gone.** Weapons, bots, match, map, HUD and tuning
   were deleted; the engine material inside them was promoted into
-  `crates/engine`.
+  `crates/rusty`.
 - **`SceneView` owns its lists.** Draw, shadow-draw and light lists are owned
   `Vec`s rather than borrowed slices, which is what let `Engine::render` build
   and consume the view without double-borrowing the engine.

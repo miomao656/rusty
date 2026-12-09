@@ -5,13 +5,13 @@ You own the whole `examples/` tree: `cube`, `particles`, `animation` and
 and `src/main.rs`.
 Do not touch anything outside `examples/`.
 
-Read first: `crates/engine/src/lib.rs`, `crates/engine/src/engine.rs` (the API
-you drive), `crates/engine/src/render/mod.rs`, `crates/engine/src/render/backend.rs`,
-`crates/engine/src/render/renderer.rs`, `crates/engine/src/render/mesh.rs`,
-`crates/engine/src/scene/mod.rs`, `crates/engine/src/asset/mod.rs`,
-`crates/engine/src/ecs/mod.rs`, `crates/engine/src/math/mod.rs`.
+Read first: `crates/rusty/src/lib.rs`, `crates/rusty/src/engine.rs` (the API
+you drive), `crates/rusty/src/render/mod.rs`, `crates/rusty/src/render/backend.rs`,
+`crates/rusty/src/render/renderer.rs`, `crates/rusty/src/render/mesh.rs`,
+`crates/rusty/src/scene/mod.rs`, `crates/rusty/src/asset/mod.rs`,
+`crates/rusty/src/ecs/mod.rs`, `crates/rusty/src/math/mod.rs`.
 
-Every example crate depends only on `engine` and `winit`.
+Every example crate depends only on `rusty` and `winit`.
 
 ## Shared shape
 

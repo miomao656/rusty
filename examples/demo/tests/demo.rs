@@ -49,13 +49,20 @@ struct Bmp {
 }
 
 fn read_bmp(path: &Path) -> Bmp {
-    let bytes = fs::read(path).unwrap_or_else(|e| panic!("{} was not written: {e}", path.display()));
+    let bytes =
+        fs::read(path).unwrap_or_else(|e| panic!("{} was not written: {e}", path.display()));
     assert!(bytes.len() > 54, "bmp is only {} bytes", bytes.len());
     assert_eq!(&bytes[0..2], b"BM", "not a BMP");
     let width = u32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]);
     let height = u32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]);
     let header_size = u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as usize;
-    assert_eq!(header_size, bytes.len(), "header size {} vs file {}", header_size, bytes.len());
+    assert_eq!(
+        header_size,
+        bytes.len(),
+        "header size {} vs file {}",
+        header_size,
+        bytes.len()
+    );
     let offset = u32::from_le_bytes([bytes[10], bytes[11], bytes[12], bytes[13]]) as usize;
     Bmp {
         width,
@@ -68,7 +75,7 @@ fn read_bmp(path: &Path) -> Bmp {
 /// Distinct RGB triples in a BMP's pixel data.
 fn distinct_colours(bmp: &Bmp) -> usize {
     let mut seen = HashSet::new();
-    for chunk in bmp.pixels.chunks_exact(3) {
+    for chunk in bmp.pixels.as_chunks::<3>().0 {
         seen.insert((chunk[0], chunk[1], chunk[2]));
     }
     seen.len()
@@ -94,10 +101,27 @@ fn int_field(line: &str, key: &str) -> Option<i64> {
 /// 1. Builds an engine offscreen and runs 300 frames without panicking.
 #[test]
 fn runs_300_frames_offscreen_without_panicking() {
-    let stdout = run_checked(&["--offscreen", "--frames", "300", "--width", "160", "--height", "120"]);
-    assert!(stdout.contains("frames=300"), "missing frame count in:\n{stdout}");
-    assert!(stdout.contains("avg=") && stdout.contains("worst="), "missing tick timing in:\n{stdout}");
-    assert!(stdout.contains("demo: profiler "), "missing profiler line in:\n{stdout}");
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "300",
+        "--width",
+        "160",
+        "--height",
+        "120",
+    ]);
+    assert!(
+        stdout.contains("frames=300"),
+        "missing frame count in:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("avg=") && stdout.contains("worst="),
+        "missing tick timing in:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("demo: profiler "),
+        "missing profiler line in:\n{stdout}"
+    );
 }
 
 /// 2. Each of the four presets writes a non-empty BMP of the expected size.
@@ -121,48 +145,111 @@ fn each_preset_writes_a_bmp_of_the_expected_size() {
             path_str,
         ]);
         let bmp = read_bmp(&path);
-        assert_eq!((bmp.width, bmp.height), (120, 90), "{preset} bmp is {}x{}", bmp.width, bmp.height);
-        assert!(bmp.file_size > 54, "{preset} bmp is {} bytes", bmp.file_size);
+        assert_eq!(
+            (bmp.width, bmp.height),
+            (120, 90),
+            "{preset} bmp is {}x{}",
+            bmp.width,
+            bmp.height
+        );
+        assert!(
+            bmp.file_size > 54,
+            "{preset} bmp is {} bytes",
+            bmp.file_size
+        );
         assert!(!bmp.pixels.is_empty(), "{preset} bmp has no pixel data");
     }
 }
 
 /// 3. `--no-post` writes a BMP that differs from the post-processed one, proving
-/// the post stack actually runs.
+///    the post stack actually runs.
 #[test]
 fn no_post_differs_byte_for_byte_from_the_post_processed_frame() {
     let dir = scratch("post");
     let posted = dir.join("posted.bmp");
     let raw = dir.join("raw.bmp");
-    let mut posted_args: Vec<&str> =
-        vec!["--offscreen", "--frames", "120", "--width", "160", "--height", "120", "--preset", "wide"];
+    let mut posted_args: Vec<&str> = vec![
+        "--offscreen",
+        "--frames",
+        "120",
+        "--width",
+        "160",
+        "--height",
+        "120",
+        "--preset",
+        "wide",
+    ];
     posted_args.extend_from_slice(&["--screenshot", posted.to_str().unwrap()]);
     run_checked(&posted_args);
-    let mut raw_args: Vec<&str> =
-        vec!["--offscreen", "--frames", "120", "--width", "160", "--height", "120", "--preset", "wide"];
+    let mut raw_args: Vec<&str> = vec![
+        "--offscreen",
+        "--frames",
+        "120",
+        "--width",
+        "160",
+        "--height",
+        "120",
+        "--preset",
+        "wide",
+    ];
     raw_args.extend_from_slice(&["--no-post", "--screenshot", raw.to_str().unwrap()]);
     let raw_stdout = run_checked(&raw_args);
-    assert!(raw_stdout.contains("post=off"), "the raw run did not report post=off:\n{raw_stdout}");
+    assert!(
+        raw_stdout.contains("post=off"),
+        "the raw run did not report post=off:\n{raw_stdout}"
+    );
     let posted_bytes = fs::read(&posted).unwrap();
     let raw_bytes = fs::read(&raw).unwrap();
-    assert_eq!(posted_bytes.len(), raw_bytes.len(), "the two BMPs are different sizes");
-    assert_ne!(posted_bytes, raw_bytes, "the post-processed and raw BMPs are byte-identical");
+    assert_eq!(
+        posted_bytes.len(),
+        raw_bytes.len(),
+        "the two BMPs are different sizes"
+    );
+    assert_ne!(
+        posted_bytes, raw_bytes,
+        "the post-processed and raw BMPs are byte-identical"
+    );
     // The difference is in the pixels, not the header.
-    assert_eq!(&posted_bytes[0..54], &raw_bytes[0..54], "the headers differ");
+    assert_eq!(
+        &posted_bytes[0..54],
+        &raw_bytes[0..54],
+        "the headers differ"
+    );
 }
 
 /// 4. The overlay preset writes a BMP with more distinct colours than the clean
-/// preset, proving the overlay drew.
+///    preset, proving the overlay drew.
 #[test]
 fn the_overlay_preset_has_more_distinct_colours_than_the_clean_preset() {
     let dir = scratch("overlay");
     let clean = dir.join("clean.bmp");
     let overlay = dir.join("overlay.bmp");
-    let mut clean_args: Vec<&str> = vec!["--offscreen", "--frames", "120", "--width", "240", "--height", "180"];
+    let mut clean_args: Vec<&str> = vec![
+        "--offscreen",
+        "--frames",
+        "120",
+        "--width",
+        "240",
+        "--height",
+        "180",
+    ];
     clean_args.extend_from_slice(&["--preset", "wide", "--screenshot", clean.to_str().unwrap()]);
     run_checked(&clean_args);
-    let mut overlay_args: Vec<&str> = vec!["--offscreen", "--frames", "120", "--width", "240", "--height", "180"];
-    overlay_args.extend_from_slice(&["--preset", "overlay", "--screenshot", overlay.to_str().unwrap()]);
+    let mut overlay_args: Vec<&str> = vec![
+        "--offscreen",
+        "--frames",
+        "120",
+        "--width",
+        "240",
+        "--height",
+        "180",
+    ];
+    overlay_args.extend_from_slice(&[
+        "--preset",
+        "overlay",
+        "--screenshot",
+        overlay.to_str().unwrap(),
+    ]);
     run_checked(&overlay_args);
     let clean_colours = distinct_colours(&read_bmp(&clean));
     let overlay_colours = distinct_colours(&read_bmp(&overlay));
@@ -173,15 +260,27 @@ fn the_overlay_preset_has_more_distinct_colours_than_the_clean_preset() {
 }
 
 /// 5. The particle sim reports a non-zero alive count mid-run and zero after the
-/// lifetime expires.
+///    lifetime expires.
 #[test]
 fn the_particle_sim_reports_alive_particles_and_goes_zero_after_the_lifetime() {
     // 300 frames is five simulated seconds. The dust field is a 2.5 s burst
     // re-armed every five seconds, so it is alive at t=1 and dead at t=3 and
     // t=4; the embers emit continuously and are alive throughout.
-    let stdout = run_checked(&["--offscreen", "--frames", "300", "--width", "96", "--height", "72"]);
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "300",
+        "--width",
+        "96",
+        "--height",
+        "72",
+    ]);
     let lines = evidence_lines(&stdout);
-    assert!(lines.len() >= 4, "expected per-second lines, got {}:\n{stdout}", lines.len());
+    assert!(
+        lines.len() >= 4,
+        "expected per-second lines, got {}:\n{stdout}",
+        lines.len()
+    );
     let at = |prefix: &str| {
         lines
             .iter()
@@ -206,21 +305,38 @@ fn the_particle_sim_reports_alive_particles_and_goes_zero_after_the_lifetime() {
     );
     // And the embers are still alive then, so the zero is the dust's, not the
     // whole system's.
-    assert!(int_field(later, "embers").unwrap() > 0, "embers died with the dust: {later}");
+    assert!(
+        int_field(later, "embers").unwrap() > 0,
+        "embers died with the dust: {later}"
+    );
 }
 
 /// 6. The animator reports a clip name and a blend factor in 0..1.
 #[test]
 fn the_animator_reports_a_clip_name_and_a_blend_factor_in_range() {
-    let stdout = run_checked(&["--offscreen", "--frames", "300", "--width", "96", "--height", "72"]);
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "300",
+        "--width",
+        "96",
+        "--height",
+        "72",
+    ]);
     let lines = evidence_lines(&stdout);
     assert!(!lines.is_empty(), "no evidence lines in:\n{stdout}");
     let mut names = HashSet::new();
     for line in &lines {
-        assert!(line.contains("anim=banner "), "missing clip name in: {line}");
+        assert!(
+            line.contains("anim=banner "),
+            "missing clip name in: {line}"
+        );
         let blend = field(line, "blend").and_then(|v| v.parse::<f32>().ok());
         let blend = blend.unwrap_or_else(|| panic!("unparsable blend factor in: {line}"));
-        assert!(blend >= 0.0 && blend <= 1.0, "blend {blend} outside 0..1 in: {line}");
+        assert!(
+            (0.0..=1.0).contains(&blend),
+            "blend {blend} outside 0..1 in: {line}"
+        );
         // The clip name is the word after "anim=banner ".
         let name = line
             .split("anim=banner ")
@@ -232,20 +348,35 @@ fn the_animator_reports_a_clip_name_and_a_blend_factor_in_range() {
     }
     // The clips cross-fade, so more than one is played over five seconds.
     assert!(names.len() >= 2, "only one clip played: {names:?}");
-    assert!(names.contains("idle") && names.contains("gust"), "clips played: {names:?}");
+    assert!(
+        names.contains("idle") && names.contains("gust"),
+        "clips played: {names:?}"
+    );
 }
 
 /// 7. The physics world reports the bodies and colliders it was given, and a
-/// dropped body settles near the floor.
+///    dropped body settles near the floor.
 #[test]
 fn the_physics_world_reports_its_bodies_and_colliders_and_bodies_settle() {
-    let stdout = run_checked(&["--offscreen", "--frames", "300", "--width", "96", "--height", "72"]);
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "300",
+        "--width",
+        "96",
+        "--height",
+        "72",
+    ]);
     let lines = evidence_lines(&stdout);
     let last = lines.last().copied().expect("no evidence lines");
     // One static floor collider, four crates, two spheres and one kinematic
     // platform: seven bodies and eight colliders.
     assert_eq!(int_field(last, "bodies"), Some(7), "body count in: {last}");
-    assert_eq!(int_field(last, "colliders"), Some(8), "collider count in: {last}");
+    assert_eq!(
+        int_field(last, "colliders"),
+        Some(8),
+        "collider count in: {last}"
+    );
 
     let final_line = stdout
         .lines()
@@ -259,7 +390,10 @@ fn the_physics_world_reports_its_bodies_and_colliders_and_bodies_settle() {
     let heights: Vec<f32> = list
         .split(',')
         .filter(|s| !s.is_empty())
-        .map(|s| s.parse().unwrap_or_else(|e| panic!("unparsable height {s}: {e}")))
+        .map(|s| {
+            s.parse()
+                .unwrap_or_else(|e| panic!("unparsable height {s}: {e}"))
+        })
         .collect();
     // Four crates of half extent 26 and two spheres of radius 22, all dropped
     // onto the floor at z = 0.
@@ -274,14 +408,26 @@ fn the_physics_world_reports_its_bodies_and_colliders_and_bodies_settle() {
 }
 
 /// 8. The cluster grid reports a non-zero cluster count and culls at least one
-/// light into at least one cluster.
+///    light into at least one cluster.
 #[test]
 fn the_cluster_grid_reports_clusters_and_culls_lights_into_them() {
-    let stdout = run_checked(&["--offscreen", "--frames", "120", "--width", "240", "--height", "180"]);
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "120",
+        "--width",
+        "240",
+        "--height",
+        "180",
+    ]);
     let lines = evidence_lines(&stdout);
     let last = lines.last().copied().expect("no evidence lines");
     // 16 depth slices x 16 x 16 tiles.
-    assert_eq!(int_field(last, "cluster_grid"), Some(4096), "cluster grid in: {last}");
+    assert_eq!(
+        int_field(last, "cluster_grid"),
+        Some(4096),
+        "cluster grid in: {last}"
+    );
     let marked = int_field(last, "clusters_marked").expect("marked cluster count");
     let pairs = int_field(last, "light_pairs").expect("light pair count");
     assert!(marked > 0, "no light was culled into a cluster: {last}");
@@ -290,17 +436,28 @@ fn the_cluster_grid_reports_clusters_and_culls_lights_into_them() {
     let meshlets = int_field(last, "meshlets").expect("meshlet count");
     let visible = int_field(last, "meshlets_visible").expect("visible meshlet count");
     assert!(meshlets > 0, "no meshlets: {last}");
-    assert!(visible > 0 && visible <= meshlets, "meshlet cull is wrong: {last}");
+    assert!(
+        visible > 0 && visible <= meshlets,
+        "meshlet cull is wrong: {last}"
+    );
 }
 
 /// 9. The scene graph round-trips: save the demo scene to RON, load it into a
-/// fresh engine, and the node count and transforms match.
+///    fresh engine, and the node count and transforms match.
 #[test]
 fn the_scene_graph_round_trips_through_ron() {
     let dir = scratch("scene");
     let path = dir.join("demo.ron");
     let path_str = path.to_str().unwrap();
-    let mut save_args: Vec<&str> = vec!["--offscreen", "--frames", "5", "--width", "64", "--height", "48"];
+    let mut save_args: Vec<&str> = vec![
+        "--offscreen",
+        "--frames",
+        "5",
+        "--width",
+        "64",
+        "--height",
+        "48",
+    ];
     save_args.extend_from_slice(&["--save-scene", path_str]);
     let saved = run_checked(&save_args);
     assert!(path.exists(), "the scene was not written");
@@ -312,7 +469,10 @@ fn the_scene_graph_round_trips_through_ron() {
             .collect()
     };
     let saved_nodes = node_lines(&saved);
-    assert!(!saved_nodes.is_empty(), "no scene nodes printed in:\n{saved}");
+    assert!(
+        !saved_nodes.is_empty(),
+        "no scene nodes printed in:\n{saved}"
+    );
     let saved_count = saved
         .lines()
         .find(|l| l.contains("demo: scene_saved nodes="))
@@ -325,10 +485,21 @@ fn the_scene_graph_round_trips_through_ron() {
     );
 
     // A fresh process loads the file into a fresh engine.
-    let mut load_args: Vec<&str> = vec!["--offscreen", "--frames", "5", "--width", "64", "--height", "48"];
+    let mut load_args: Vec<&str> = vec![
+        "--offscreen",
+        "--frames",
+        "5",
+        "--width",
+        "64",
+        "--height",
+        "48",
+    ];
     load_args.extend_from_slice(&["--load-scene", path_str]);
     let loaded = run_checked(&load_args);
-    assert!(loaded.contains("demo: scene_loaded nodes="), "no loaded node count in:\n{loaded}");
+    assert!(
+        loaded.contains("demo: scene_loaded nodes="),
+        "no loaded node count in:\n{loaded}"
+    );
     let loaded_nodes = node_lines(&loaded);
     assert_eq!(loaded_nodes, saved_nodes, "the round-tripped scene differs");
     let loaded_count = loaded
@@ -340,10 +511,20 @@ fn the_scene_graph_round_trips_through_ron() {
 }
 
 /// 10. The renderer takes the ray-traced path when `Capabilities::ray_traced()`
-/// and the screen-space path otherwise, and the demo prints which it took.
+///     and the screen-space path otherwise, and the demo prints which it took.
+///
+///     The check runs the demo offscreen and reads which path it reported.
 #[test]
 fn the_renderer_takes_the_path_the_capabilities_allow() {
-    let stdout = run_checked(&["--offscreen", "--frames", "30", "--width", "96", "--height", "72"]);
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "30",
+        "--width",
+        "96",
+        "--height",
+        "72",
+    ]);
     let caps = stdout
         .lines()
         .find(|l| l.contains("demo: caps "))
@@ -351,8 +532,14 @@ fn the_renderer_takes_the_path_the_capabilities_allow() {
     let ray_tracing = field(caps, "ray_tracing").and_then(|v| v.parse::<bool>().ok());
     let ray_query = field(caps, "ray_query").and_then(|v| v.parse::<bool>().ok());
     let mesh_shaders = field(caps, "mesh_shaders").and_then(|v| v.parse::<bool>().ok());
-    assert!(ray_tracing.is_some() && ray_query.is_some() && mesh_shaders.is_some(), "caps line: {caps}");
-    assert!(caps.contains("adapter=") && caps.contains("backend="), "caps line lacks the adapter: {caps}");
+    assert!(
+        ray_tracing.is_some() && ray_query.is_some() && mesh_shaders.is_some(),
+        "caps line: {caps}"
+    );
+    assert!(
+        caps.contains("adapter=") && caps.contains("backend="),
+        "caps line lacks the adapter: {caps}"
+    );
 
     let supported = ray_tracing.unwrap() || ray_query.unwrap();
     // A 30-frame run is half a simulated second, so the reflection path is read
@@ -363,9 +550,15 @@ fn the_renderer_takes_the_path_the_capabilities_allow() {
         .unwrap_or_else(|| panic!("no final evidence line in:\n{stdout}"));
     let path = field(last, "reflections").expect("no reflection path");
     if supported {
-        assert_eq!(path, "ray-traced", "the adapter supports ray tracing but took {path}: {caps}");
+        assert_eq!(
+            path, "ray-traced",
+            "the adapter supports ray tracing but took {path}: {caps}"
+        );
     } else {
-        assert_eq!(path, "screen-space", "the adapter lacks ray tracing but took {path}: {caps}");
+        assert_eq!(
+            path, "screen-space",
+            "the adapter lacks ray tracing but took {path}: {caps}"
+        );
     }
     // The reflection measurement backs the path with real numbers.
     let final_line = stdout

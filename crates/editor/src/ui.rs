@@ -6,10 +6,10 @@
 //! panels read and write [`EditorApp`] directly, so selection, undo and the
 //! scene stay in one place.
 
-use engine::ecs::Entity;
-use engine::jobs::LogLevel;
-use engine::math::Vec3;
 use egui_dock::{DockArea, DockState, TabViewer};
+use rusty::ecs::Entity;
+use rusty::jobs::LogLevel;
+use rusty::math::Vec3;
 
 use crate::app::EditorApp;
 use crate::console;
@@ -37,27 +37,25 @@ pub fn run_ui(app: &mut EditorApp, dock: &mut DockState<Tab>) {
         });
     });
     // The preview window floats above the docking area when open.
-    if app.preview_open {
-        if let Some(handle) = app.preview_texture {
-            egui::Window::new("Texture preview")
-                .open(&mut app.preview_open)
-                .show(&ctx, |ui| {
-                    if let Some(data) = app.engine.assets.texture(handle) {
-                        let image = egui::ColorImage::from_rgba_unmultiplied(
-                            [data.width as usize, data.height as usize],
-                            &data.rgba,
-                        );
-                        let tex = ui.ctx().load_texture(
-                            "preview",
-                            image,
-                            egui::TextureOptions::LINEAR,
-                        );
-                        ui.image(&tex);
-                    } else {
-                        ui.label("preview unavailable");
-                    }
-                });
-        }
+    if app.preview_open
+        && let Some(handle) = app.preview_texture
+    {
+        egui::Window::new("Texture preview")
+            .open(&mut app.preview_open)
+            .show(&ctx, |ui| {
+                if let Some(data) = app.engine.assets.texture(handle) {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [data.width as usize, data.height as usize],
+                        &data.rgba,
+                    );
+                    let tex = ui
+                        .ctx()
+                        .load_texture("preview", image, egui::TextureOptions::LINEAR);
+                    ui.image(&tex);
+                } else {
+                    ui.label("preview unavailable");
+                }
+            });
     }
 }
 
@@ -93,7 +91,8 @@ impl TabViewer for EditorTabViewer<'_> {
 /// The menu bar: File, Edit, View and Play menus, plus the undo/redo shortcuts.
 pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
     // Undo/redo shortcuts, checked before the menus so they work anywhere.
-    let undo_requested = ui.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.command && !i.modifiers.shift);
+    let undo_requested =
+        ui.input(|i| i.key_pressed(egui::Key::Z) && i.modifiers.command && !i.modifiers.shift);
     let redo_requested = ui.input(|i| {
         (i.key_pressed(egui::Key::Z) && i.modifiers.command && i.modifiers.shift)
             || (i.key_pressed(egui::Key::Y) && i.modifiers.command)
@@ -112,7 +111,9 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                 ui.close();
             }
             if ui.button("Open scene (RON)").clicked() {
-                app.engine.log.info("open scene requested", app.engine.clock.time.elapsed);
+                app.engine
+                    .log
+                    .info("open scene requested", app.engine.clock.time.elapsed);
                 ui.close();
             }
             if ui.button("Save scene").clicked() {
@@ -131,7 +132,9 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     let json = crate::gltf_export::export_gltf(&app.engine.scene, e);
                     let path = format!("selected_{}.gltf", e.index);
                     let _ = std::fs::write(&path, json);
-                    app.engine.log.info(format!("exported {path}"), app.engine.clock.time.elapsed);
+                    app.engine
+                        .log
+                        .info(format!("exported {path}"), app.engine.clock.time.elapsed);
                 }
                 ui.close();
             }
@@ -278,7 +281,8 @@ pub fn hierarchy_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
 
             // Visibility toggle.
             let eye_rect = egui::Rect::from_min_size(rect.min, egui::vec2(16.0, rect.height()));
-            if ui.put(eye_rect, egui::Button::new(visibility_glyph(row.visible))).clicked() {
+            let eye_response = ui.put(eye_rect, egui::Button::new(visibility_glyph(row.visible)));
+            if eye_response.clicked() {
                 crate::scene_ops::set_visible(
                     &mut app.engine.scene,
                     &mut app.engine.world,
@@ -306,35 +310,52 @@ pub fn hierarchy_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
                 app.rename_buf = app.engine.scene.name(row.entity);
             }
 
+            // The eye button and the name label tile the row from edge to edge, so
+            // egui hands the pointer to one of them and never to the row's own
+            // allocation. Every row interaction therefore reads from whichever of
+            // the two owns the pointer this frame.
+            //
+            // The drop target uses `contains_pointer`, not `hovered`: while a drag
+            // is active egui reports the *dragged* widget as hovered, so `hovered`
+            // would pin the drop target to the row the drag started on.
+            let pointer_inside =
+                eye_response.contains_pointer() || label_response.contains_pointer();
+            let drag_started = eye_response.drag_started() || label_response.drag_started();
+            let drag_stopped = eye_response.drag_stopped() || label_response.drag_stopped();
+            let secondary_clicked =
+                eye_response.secondary_clicked() || label_response.secondary_clicked();
+
             // Drag to reparent: this row is the drag source when its drag starts,
             // and the drop target is whichever row is hovered when the drag ends.
-            if response.drag_started() {
+            if drag_started {
                 app.drag_source = Some(row.entity);
                 app.drag_hover = Some(row.entity);
             }
-            if app.drag_source.is_some() && response.hovered() {
+            if app.drag_source.is_some() && pointer_inside {
                 app.drag_hover = Some(row.entity);
             }
-            if response.drag_stopped() {
-                if let Some(source) = app.drag_source {
-                    if let Some(target) = app.drag_hover {
-                        if source != target {
-                            reparent = Some((source, target));
-                        }
-                    }
+            if drag_stopped {
+                if let Some(source) = app.drag_source
+                    && let Some(target) = app.drag_hover
+                    && source != target
+                {
+                    reparent = Some((source, target));
                 }
                 app.drag_source = None;
                 app.drag_hover = None;
             }
 
             // Right click opens the context menu for this row.
-            if response.secondary_clicked() {
+            if secondary_clicked {
                 app.select(Some(row.entity));
                 app.hierarchy_menu = Some(row.entity);
             }
 
             // Highlight the drop target during a drag.
-            if app.drag_source.is_some() && app.drag_hover == Some(row.entity) && row.entity != app.drag_source.unwrap() {
+            if app.drag_source.is_some()
+                && app.drag_hover == Some(row.entity)
+                && row.entity != app.drag_source.unwrap()
+            {
                 ui.painter().rect_stroke(
                     rect,
                     egui::CornerRadius::same(2),
@@ -347,26 +368,28 @@ pub fn hierarchy_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
 
     // Context menu for the right-clicked row.
     if let Some(entity) = app.hierarchy_menu {
-        let action = ui.horizontal(|ui| {
-            ui.label(format!("{}:", app.engine.scene.name(entity)));
-            let mut action = None;
-            if ui.button("Add child").clicked() {
-                action = Some(("add", entity));
-            }
-            if ui.button("Delete").clicked() {
-                action = Some(("delete", entity));
-            }
-            if ui.button("Duplicate").clicked() {
-                action = Some(("duplicate", entity));
-            }
-            if ui.button("Rename").clicked() {
-                action = Some(("rename", entity));
-            }
-            if ui.button("×").clicked() {
-                action = Some(("close", entity));
-            }
-            action
-        }).inner;
+        let action = ui
+            .horizontal(|ui| {
+                ui.label(format!("{}:", app.engine.scene.name(entity)));
+                let mut action = None;
+                if ui.button("Add child").clicked() {
+                    action = Some(("add", entity));
+                }
+                if ui.button("Delete").clicked() {
+                    action = Some(("delete", entity));
+                }
+                if ui.button("Duplicate").clicked() {
+                    action = Some(("duplicate", entity));
+                }
+                if ui.button("Rename").clicked() {
+                    action = Some(("rename", entity));
+                }
+                if ui.button("×").clicked() {
+                    action = Some(("close", entity));
+                }
+                action
+            })
+            .inner;
         match action {
             Some(("add", entity)) => add_child_target = Some(entity),
             Some(("delete", entity)) => delete_target = Some(entity),
@@ -456,8 +479,12 @@ pub fn hierarchy_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
 }
 
 /// The glyph drawn in the visibility toggle.
-fn visibility_glyph(visible: bool) -> &'static str {
-    if visible { "\u{1F441}" } else { "\u{1F441}\u{200D}\u{1F5E1}" }
+const fn visibility_glyph(visible: bool) -> &'static str {
+    if visible {
+        "\u{1F441}"
+    } else {
+        "\u{1F441}\u{200D}\u{1F5E1}"
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -529,15 +556,21 @@ pub fn inspector_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
         app.select(Some(result));
         app.dirty = true;
     }
-    if let Some(component) = add_target {
-        if inspector::add_default(app, entity, &component) {
-            app.dirty = true;
-        }
+    if let Some(component) = add_target
+        && inspector::add_default(app, entity, &component)
+    {
+        app.dirty = true;
     }
 }
 
 /// Draw one property row, dispatching on its kind.
-fn property_row(app: &mut EditorApp, ui: &mut egui::Ui, entity: engine::ecs::Entity, component: &str, row: &inspector::PropRow) {
+fn property_row(
+    app: &mut EditorApp,
+    ui: &mut egui::Ui,
+    entity: rusty::ecs::Entity,
+    component: &str,
+    row: &inspector::PropRow,
+) {
     let registry = &app.engine.registry;
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(&row.name).wrap_mode(egui::TextWrapMode::Truncate));
@@ -626,13 +659,17 @@ fn property_row(app: &mut EditorApp, ui: &mut egui::Ui, entity: engine::ecs::Ent
                     row.index,
                 ) as f32;
                 let changed = if row.kind == inspector::RowKind::Slider && desc.max > desc.min {
-                    ui.add(egui::Slider::new(&mut value, desc.min as f32..=desc.max as f32))
-                        .changed()
+                    ui.add(egui::Slider::new(
+                        &mut value,
+                        desc.min as f32..=desc.max as f32,
+                    ))
+                    .changed()
                 } else {
-                    ui.add(
-                        egui::DragValue::new(&mut value)
-                            .speed(if desc.step > 0.0 { desc.step as f32 } else { 0.01 }),
-                    )
+                    ui.add(egui::DragValue::new(&mut value).speed(if desc.step > 0.0 {
+                        desc.step as f32
+                    } else {
+                        0.01
+                    }))
                     .changed()
                 };
                 if changed {
@@ -644,7 +681,7 @@ fn property_row(app: &mut EditorApp, ui: &mut egui::Ui, entity: engine::ecs::Ent
                         entity,
                         component,
                         row.index,
-                        value as f64,
+                        f64::from(value),
                     );
                     app.dirty = true;
                 }
@@ -671,7 +708,11 @@ pub fn viewport_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
         }
         ui.separator();
         if ui
-            .button(if app.viewport.playing { "Pause" } else { "Play" })
+            .button(if app.viewport.playing {
+                "Pause"
+            } else {
+                "Play"
+            })
             .clicked()
         {
             app.viewport.playing = !app.viewport.playing;
@@ -709,8 +750,13 @@ pub fn viewport_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
 }
 
 /// Handle camera and gizmo input over the viewport rectangle.
-fn handle_viewport_input(app: &mut EditorApp, ui: &mut egui::Ui, response: &egui::Response, rect: egui::Rect) {
-    if !response.hovered() && !app.viewport.drag.is_some() {
+fn handle_viewport_input(
+    app: &mut EditorApp,
+    ui: &mut egui::Ui,
+    response: &egui::Response,
+    rect: egui::Rect,
+) {
+    if !response.hovered() && app.viewport.drag.is_none() {
         return;
     }
 
@@ -722,9 +768,14 @@ fn handle_viewport_input(app: &mut EditorApp, ui: &mut egui::Ui, response: &egui
     }
 
     // Middle mouse: orbit, or pan with shift held.
-    let middle = response.dragged() && ui.input(|i| i.pointer.button_down(egui::PointerButton::Middle));
+    let middle =
+        response.dragged() && ui.input(|i| i.pointer.button_down(egui::PointerButton::Middle));
     if middle {
-        let delta = ui.input(|i| i.pointer.press_origin().map(|o| i.pointer.latest_pos().map(|p| p - o)).flatten());
+        let delta = ui.input(|i| {
+            i.pointer
+                .press_origin()
+                .and_then(|o| i.pointer.latest_pos().map(|p| p - o))
+        });
         if let Some(delta) = delta {
             if ui.input(|i| i.modifiers.shift) {
                 app.viewport.camera.pan(-delta.x * 0.01, delta.y * 0.01);
@@ -740,42 +791,64 @@ fn handle_viewport_input(app: &mut EditorApp, ui: &mut egui::Ui, response: &egui
         let mut right = 0.0;
         let mut up = 0.0;
         ui.input(|i| {
-            if i.key_down(egui::Key::W) { forward += 1.0; }
-            if i.key_down(egui::Key::S) { forward -= 1.0; }
-            if i.key_down(egui::Key::D) { right += 1.0; }
-            if i.key_down(egui::Key::A) { right -= 1.0; }
-            if i.key_down(egui::Key::E) { up += 1.0; }
-            if i.key_down(egui::Key::Q) { up -= 1.0; }
+            if i.key_down(egui::Key::W) {
+                forward += 1.0;
+            }
+            if i.key_down(egui::Key::S) {
+                forward -= 1.0;
+            }
+            if i.key_down(egui::Key::D) {
+                right += 1.0;
+            }
+            if i.key_down(egui::Key::A) {
+                right -= 1.0;
+            }
+            if i.key_down(egui::Key::E) {
+                up += 1.0;
+            }
+            if i.key_down(egui::Key::Q) {
+                up -= 1.0;
+            }
         });
         if forward != 0.0 || right != 0.0 || up != 0.0 {
             let speed = app.viewport.camera.distance * 0.02;
-            app.viewport.camera.fly(forward * speed, right * speed, up * speed);
+            app.viewport
+                .camera
+                .fly(forward * speed, right * speed, up * speed);
         }
     }
 
     // Left mouse: gizmo drag.
     if let Some(cursor) = ui.input(|i| i.pointer.latest_pos()) {
         if response.clicked() && app.selected.is_some() {
-            let view_proj = app.viewport.camera.to_engine_camera(rect.width() / rect.height().max(1.0)).view_proj();
+            let view_proj = app
+                .viewport
+                .camera
+                .to_engine_camera(rect.width() / rect.height().max(1.0))
+                .view_proj();
             let center_world = app.selected_center();
-            if let Some(center_screen) = viewport::project(center_world, &view_proj, rect) {
-                if let Some(axis) = viewport::pick_gizmo_axis(cursor, center_screen, &view_proj, rect, 24.0) {
-                    let scene = &app.engine.scene;
-                    app.viewport.drag = Some(crate::gizmo::GizmoDrag {
-                        axis,
-                        mode: app.viewport.mode,
-                        entity: app.selected.unwrap(),
-                        start_position: scene.position(app.selected.unwrap()),
-                        start_rotation: scene.rotation(app.selected.unwrap()),
-                        start_scale: scene.scale(app.selected.unwrap()),
-                    });
-                }
+            if let Some(center_screen) = viewport::project(center_world, &view_proj, rect)
+                && let Some(axis) =
+                    viewport::pick_gizmo_axis(cursor, center_screen, &view_proj, rect, 24.0)
+                && let Some(entity) = app.selected
+            {
+                let scene = &app.engine.scene;
+                app.viewport.drag = Some(crate::gizmo::GizmoDrag {
+                    axis,
+                    mode: app.viewport.mode,
+                    entity,
+                    start_position: scene.position(entity),
+                    start_rotation: scene.rotation(entity),
+                    start_scale: scene.scale(entity),
+                });
             }
         }
         if let Some(drag) = app.viewport.drag {
-            if response.dragged() || ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary)) {
+            if response.dragged()
+                || ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary))
+            {
                 // Accumulate the drag; committed on release.
-                let delta = ui.input(|i| i.pointer.press_origin().map(|o| cursor - o).unwrap_or_default());
+                let delta = ui.input(|i| i.pointer.press_origin().map_or_default(|o| cursor - o));
                 let right = app.viewport.camera.right();
                 let up = right.cross(app.viewport.camera.dir()).normalized();
                 let world_delta = viewport::screen_drag_to_world(
@@ -787,10 +860,19 @@ fn handle_viewport_input(app: &mut EditorApp, ui: &mut egui::Ui, response: &egui
                     app.viewport.camera.fov_y,
                 );
                 let angle = delta.x * 0.01;
-                let scale_factor = 1.0 + delta.y * -0.01;
+                let scale_factor = delta.y.mul_add(-0.01, 1.0);
                 // Show the live drag by writing it straight to the scene.
-                let mut scene = std::mem::replace(&mut app.engine.scene, engine::scene::SceneGraph::new());
-                viewport::commit_gizmo_drag(&mut scene, &mut app.engine.world, &mut app.undo, &drag, world_delta, angle, scale_factor);
+                let mut scene =
+                    std::mem::replace(&mut app.engine.scene, rusty::scene::SceneGraph::new());
+                viewport::commit_gizmo_drag(
+                    &mut scene,
+                    &mut app.engine.world,
+                    &mut app.undo,
+                    &drag,
+                    world_delta,
+                    angle,
+                    scale_factor,
+                );
                 app.engine.scene = scene;
             } else {
                 // Release: the drag is already applied; push one undo entry by
@@ -803,7 +885,10 @@ fn handle_viewport_input(app: &mut EditorApp, ui: &mut egui::Ui, response: &egui
 
 /// Draw the axis triad in the corner of the viewport.
 fn draw_triad(app: &EditorApp, ui: &mut egui::Ui, rect: egui::Rect) {
-    let cam = app.viewport.camera.to_engine_camera(rect.width() / rect.height().max(1.0));
+    let cam = app
+        .viewport
+        .camera
+        .to_engine_camera(rect.width() / rect.height().max(1.0));
     let view_proj = cam.view_proj();
     let origin = egui::pos2(rect.max.x - 60.0, rect.max.y - 60.0);
     let scale = 40.0;
@@ -816,10 +901,7 @@ fn draw_triad(app: &EditorApp, ui: &mut egui::Ui, rect: egui::Rect) {
         let tip = view_proj.transform_point(axis * 1.0);
         let dir = egui::vec2(tip.x, -tip.y);
         let end = origin + dir * scale;
-        paint.line_segment(
-            [origin, end],
-            egui::Stroke::new(2.0, color),
-        );
+        paint.line_segment([origin, end], egui::Stroke::new(2.0, color));
     }
 }
 
@@ -878,16 +960,17 @@ pub fn content_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
     let mut spawn = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
         for row in rows {
-            let response = ui.selectable_label(false, format!("{} [{}]", row.name, row.kind.label()));
-            if response.double_clicked() {
-                if let Some(handle) = row.texture {
-                    preview = Some(handle);
-                }
+            let response =
+                ui.selectable_label(false, format!("{} [{}]", row.name, row.kind.label()));
+            if response.double_clicked()
+                && let Some(handle) = row.texture
+            {
+                preview = Some(handle);
             }
-            if response.clicked() {
-                if let Some(mesh) = row.mesh {
-                    spawn = Some(mesh);
-                }
+            if response.clicked()
+                && let Some(mesh) = row.mesh
+            {
+                spawn = Some(mesh);
             }
         }
     });
@@ -905,9 +988,11 @@ pub fn content_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
             &format!("mesh_{}", mesh.0),
             None,
         );
-        app.engine
-            .scene
-            .set_component(node, "MeshHandle", &format!("(mesh: {}, material: 0)", mesh.0));
+        app.engine.scene.set_component(
+            node,
+            "MeshHandle",
+            &format!("(mesh: {}, material: 0)", mesh.0),
+        );
         app.select(Some(node));
         app.dirty = true;
     }
@@ -928,10 +1013,18 @@ pub fn console_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
                 Some(level) => level.label(),
             })
             .show_ui(ui, |ui| {
-                if ui.selectable_label(app.console_min_level.is_none(), "All").clicked() {
+                if ui
+                    .selectable_label(app.console_min_level.is_none(), "All")
+                    .clicked()
+                {
                     app.console_min_level = None;
                 }
-                for level in [LogLevel::Trace, LogLevel::Info, LogLevel::Warn, LogLevel::Error] {
+                for level in [
+                    LogLevel::Trace,
+                    LogLevel::Info,
+                    LogLevel::Warn,
+                    LogLevel::Error,
+                ] {
                     if ui
                         .selectable_label(app.console_min_level == Some(level), level.label())
                         .clicked()
@@ -1015,13 +1108,16 @@ pub fn profiler_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
         egui::Color32::from_rgb(220, 220, 120),
     ];
     for (i, frame) in app.profiler.frames.iter().enumerate() {
-        let x = rect.min.x + i as f32 * column_width;
+        let x = (i as f32).mul_add(column_width, rect.min.x);
         let mut y = rect.max.y;
         for (s, scope) in frame.cpu.iter().enumerate() {
             let h = (scope.ms / max_ms) * rect.height();
             let color = palette[s % palette.len()];
             paint.rect_filled(
-                egui::Rect::from_min_size(egui::pos2(x, y - h), egui::vec2(column_width.max(1.0), h)),
+                egui::Rect::from_min_size(
+                    egui::pos2(x, y - h),
+                    egui::vec2(column_width.max(1.0), h),
+                ),
                 egui::CornerRadius::ZERO,
                 color,
             );
@@ -1034,20 +1130,22 @@ pub fn profiler_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical()
         .max_height(160.0)
         .show(ui, |ui| {
-            egui::Grid::new("profiler_table").striped(true).show(ui, |ui| {
-                ui.strong("Scope");
-                ui.strong("Avg ms");
-                ui.strong("Peak ms");
-                ui.strong("Count");
-                ui.end_row();
-                for stat in app.profiler.stats() {
-                    ui.label(&stat.name);
-                    ui.label(format!("{:.3}", stat.average_ms));
-                    ui.label(format!("{:.3}", stat.peak_ms));
-                    ui.label(stat.count.to_string());
+            egui::Grid::new("profiler_table")
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("Scope");
+                    ui.strong("Avg ms");
+                    ui.strong("Peak ms");
+                    ui.strong("Count");
                     ui.end_row();
-                }
-            });
+                    for stat in app.profiler.stats() {
+                        ui.label(&stat.name);
+                        ui.label(format!("{:.3}", stat.average_ms));
+                        ui.label(format!("{:.3}", stat.peak_ms));
+                        ui.label(stat.count.to_string());
+                        ui.end_row();
+                    }
+                });
         });
 
     ui.separator();
@@ -1059,17 +1157,24 @@ pub fn profiler_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
     );
     let paint = ui.painter_at(rect);
     let times = app.profiler.frame_times(app.profiler.cap);
-    let max_ms = times.iter().cloned().fold(0.0f32, f32::max).max(FRAME_BUDGET_MS * 1.5);
+    let max_ms = times
+        .iter()
+        .copied()
+        .fold(0.0f32, f32::max)
+        .max(FRAME_BUDGET_MS * 1.5);
     // Budget line.
-    let budget_y = rect.max.y - (FRAME_BUDGET_MS / max_ms) * rect.height();
+    let budget_y = (FRAME_BUDGET_MS / max_ms).mul_add(-rect.height(), rect.max.y);
     paint.line_segment(
-        [egui::pos2(rect.min.x, budget_y), egui::pos2(rect.max.x, budget_y)],
+        [
+            egui::pos2(rect.min.x, budget_y),
+            egui::pos2(rect.max.x, budget_y),
+        ],
         egui::Stroke::new(1.0, egui::Color32::from_rgb(240, 80, 80)),
     );
     // Frame bars.
     let column_width = rect.width() / times.len().max(1) as f32;
     for (i, ms) in times.iter().enumerate() {
-        let x = rect.min.x + i as f32 * column_width;
+        let x = (i as f32).mul_add(column_width, rect.min.x);
         let h = (*ms / max_ms) * rect.height();
         let color = if *ms > FRAME_BUDGET_MS {
             egui::Color32::from_rgb(240, 120, 80)
@@ -1077,7 +1182,10 @@ pub fn profiler_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
             egui::Color32::from_rgb(120, 200, 240)
         };
         paint.rect_filled(
-            egui::Rect::from_min_size(egui::pos2(x, rect.max.y - h), egui::vec2(column_width.max(1.0), h)),
+            egui::Rect::from_min_size(
+                egui::pos2(x, rect.max.y - h),
+                egui::vec2(column_width.max(1.0), h),
+            ),
             egui::CornerRadius::ZERO,
             color,
         );

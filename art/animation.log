@@ -1,0 +1,4 @@
+animation: t=1s clip=idle blend=1.000
+animation: t=2s clip=wave blend=0.000
+animation: t=3s clip=wave blend=1.000
+animation: frames=200 simulated=3.33s avg_tick=0.495ms worst_tick=2.420ms clip=wave blend=1.000

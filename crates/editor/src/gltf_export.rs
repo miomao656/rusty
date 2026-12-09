@@ -9,9 +9,9 @@
 //! emitted with `format!` and the base64 with a small local encoder, so the
 //! editor needs no JSON or base64 crate.
 
-use engine::ecs::Entity;
-use engine::math::Vec3;
-use engine::scene::SceneGraph;
+use rusty::ecs::Entity;
+use rusty::math::Vec3;
+use rusty::scene::SceneGraph;
 
 /// Build a glTF 2.0 JSON document for `entity`.
 ///
@@ -19,6 +19,7 @@ use engine::scene::SceneGraph;
 /// registered geometry when it has a `MeshHandle`, otherwise a unit cube. The
 /// buffer holds positions (VEC3 f32), normals (VEC3 f32) and indices (SCALAR
 /// u32), each in its own buffer view.
+#[must_use]
 pub fn export_gltf(scene: &SceneGraph, entity: Entity) -> String {
     let transform = scene.world_transform(entity);
     let (positions, normals, indices) = node_geometry(scene, entity);
@@ -96,10 +97,22 @@ pub fn export_gltf(scene: &SceneGraph, entity: Entity) -> String {
   ]
 }}"#,
         name = name,
-        m0 = transform.m[0], m4 = transform.m[4], m8 = transform.m[8], m12 = transform.m[12],
-        m1 = transform.m[1], m5 = transform.m[5], m9 = transform.m[9], m13 = transform.m[13],
-        m2 = transform.m[2], m6 = transform.m[6], m10 = transform.m[10], m14 = transform.m[14],
-        m3 = transform.m[3], m7 = transform.m[7], m11 = transform.m[11], m15 = transform.m[15],
+        m0 = transform.m[0],
+        m4 = transform.m[4],
+        m8 = transform.m[8],
+        m12 = transform.m[12],
+        m1 = transform.m[1],
+        m5 = transform.m[5],
+        m9 = transform.m[9],
+        m13 = transform.m[13],
+        m2 = transform.m[2],
+        m6 = transform.m[6],
+        m10 = transform.m[10],
+        m14 = transform.m[14],
+        m3 = transform.m[3],
+        m7 = transform.m[7],
+        m11 = transform.m[11],
+        m15 = transform.m[15],
         pcount = positions.len(),
         ncount = normals.len(),
         icount = indices.len(),
@@ -119,12 +132,11 @@ pub fn export_gltf(scene: &SceneGraph, entity: Entity) -> String {
 /// The geometry of `entity`: its registered mesh when it has a `MeshHandle`,
 /// otherwise a unit cube centred on the origin.
 fn node_geometry(scene: &SceneGraph, entity: Entity) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>) {
-    if let Some(ron) = scene.component(entity, "MeshHandle") {
-        if let Some((mesh, _material)) = parse_mesh_handle(&ron) {
-            if let Some(data) = scene_mesh(scene, mesh) {
-                return data;
-            }
-        }
+    if let Some(ron) = scene.component(entity, "MeshHandle")
+        && let Some((mesh, _material)) = parse_mesh_handle(&ron)
+        && let Some(data) = scene_mesh(scene, mesh)
+    {
+        return data;
     }
     unit_cube()
 }
@@ -142,9 +154,7 @@ fn parse_u32_field(ron: &str, key: &str) -> Option<u32> {
     let rest = &ron[start..];
     let colon = rest.find(':')?;
     let after = &rest[colon + 1..];
-    let end = after
-        .find(|c: char| c == ',' || c == ')')
-        .unwrap_or(after.len());
+    let end = after.find([',', ')']).unwrap_or(after.len());
     after[..end].trim().parse::<u32>().ok()
 }
 
@@ -154,7 +164,10 @@ fn parse_u32_field(ron: &str, key: &str) -> Option<u32> {
 /// viewport uploads geometry from the asset server, so the exporter recovers
 /// the geometry from the scene's registered meshes when available and falls
 /// back to a unit cube otherwise.
-fn scene_mesh(_scene: &SceneGraph, _mesh: u32) -> Option<(Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>)> {
+/// A mesh's geometry: positions, normals and triangle indices.
+type MeshGeometry = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>);
+
+const fn scene_mesh(_scene: &SceneGraph, _mesh: u32) -> Option<MeshGeometry> {
     None
 }
 
@@ -162,20 +175,56 @@ fn scene_mesh(_scene: &SceneGraph, _mesh: u32) -> Option<(Vec<[f32; 3]>, Vec<[f3
 fn unit_cube() -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>) {
     let h = 0.5f32;
     let positions = vec![
-        [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h], // +Z
-        [-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h], // -Z
-        [-h, h, -h], [-h, h, h], [h, h, h], [h, h, -h], // +Y
-        [-h, -h, -h], [-h, -h, h], [h, -h, h], [h, -h, -h], // -Y
-        [h, -h, -h], [h, -h, h], [h, h, h], [h, h, -h], // +X
-        [-h, -h, -h], [-h, -h, h], [-h, h, h], [-h, h, -h], // -X
+        [-h, -h, h],
+        [h, -h, h],
+        [h, h, h],
+        [-h, h, h], // +Z
+        [-h, -h, -h],
+        [h, -h, -h],
+        [h, h, -h],
+        [-h, h, -h], // -Z
+        [-h, h, -h],
+        [-h, h, h],
+        [h, h, h],
+        [h, h, -h], // +Y
+        [-h, -h, -h],
+        [-h, -h, h],
+        [h, -h, h],
+        [h, -h, -h], // -Y
+        [h, -h, -h],
+        [h, -h, h],
+        [h, h, h],
+        [h, h, -h], // +X
+        [-h, -h, -h],
+        [-h, -h, h],
+        [-h, h, h],
+        [-h, h, -h], // -X
     ];
     let normals = vec![
-        [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0],
-        [0.0, 0.0, -1.0], [0.0, 0.0, -1.0], [0.0, 0.0, -1.0], [0.0, 0.0, -1.0],
-        [0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0],
-        [0.0, -1.0, 0.0], [0.0, -1.0, 0.0], [0.0, -1.0, 0.0], [0.0, -1.0, 0.0],
-        [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0],
-        [-1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [-1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [0.0, 0.0, -1.0],
+        [0.0, 0.0, -1.0],
+        [0.0, 0.0, -1.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
     ];
     let mut indices = Vec::new();
     for face in 0..6 {
@@ -223,11 +272,11 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 
 /// Base64-encode `bytes` without line breaks.
 fn base64_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(B64[((n >> 18) & 0x3f) as usize] as char);
         out.push(B64[((n >> 12) & 0x3f) as usize] as char);

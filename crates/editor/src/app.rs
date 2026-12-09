@@ -10,11 +10,11 @@
 //! offscreen wgpu 30 screenshot target. The docking state lives in the caller so
 //! the app and the dock borrow disjointly while the UI is built.
 
-use engine::ecs::Entity;
-use engine::jobs::LogLevel;
-use engine::math::Vec3;
-use engine::Engine;
 use egui_dock::DockState;
+use rusty::Engine;
+use rusty::ecs::Entity;
+use rusty::jobs::LogLevel;
+use rusty::math::Vec3;
 
 /// A short alias for the wgpu 30 crate egui-wgpu renders through.
 use egui_wgpu::wgpu as wgpu30;
@@ -101,7 +101,7 @@ pub struct EditorApp {
     /// The path the content browser's import buttons read from.
     pub import_path: String,
     /// The texture shown in the preview window, if any.
-    pub preview_texture: Option<engine::asset::server::TextureHandle>,
+    pub preview_texture: Option<rusty::asset::server::TextureHandle>,
     /// True when the preview window is open.
     pub preview_open: bool,
     /// The content directory watcher.
@@ -124,17 +124,23 @@ impl EditorApp {
         screen_size: (u32, u32),
         offscreen: bool,
         window: Option<&winit::window::Window>,
-    ) -> EditorApp {
+    ) -> Self {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
 
         // The wgpu 30 device egui renders through, independent of the engine's
         // wgpu 31 device.
-        let ui_instance = egui_wgpu::wgpu::Instance::new(egui_wgpu::wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(ui_instance.request_adapter(&egui_wgpu::wgpu::RequestAdapterOptions::default()))
-            .expect("no wgpu 30 adapter for the editor UI");
-        let (ui_device, ui_queue) = pollster::block_on(adapter.request_device(&egui_wgpu::wgpu::DeviceDescriptor::default()))
-            .expect("no wgpu 30 device for the editor UI");
+        let ui_instance = egui_wgpu::wgpu::Instance::new(
+            egui_wgpu::wgpu::InstanceDescriptor::new_without_display_handle(),
+        );
+        let adapter = pollster::block_on(
+            ui_instance.request_adapter(&egui_wgpu::wgpu::RequestAdapterOptions::default()),
+        )
+        .expect("no wgpu 30 adapter for the editor UI");
+        let (ui_device, ui_queue) = pollster::block_on(
+            adapter.request_device(&egui_wgpu::wgpu::DeviceDescriptor::default()),
+        )
+        .expect("no wgpu 30 device for the editor UI");
 
         // The wgpu 30 surface, in windowed mode.
         let ui_surface = window.and_then(|w| {
@@ -144,8 +150,9 @@ impl EditorApp {
         });
         let ui_format = ui_surface
             .as_ref()
-            .map(|s| s.get_capabilities(&adapter).formats[0])
-            .unwrap_or(egui_wgpu::wgpu::TextureFormat::Bgra8UnormSrgb);
+            .map_or(egui_wgpu::wgpu::TextureFormat::Bgra8UnormSrgb, |s| {
+                s.get_capabilities(&adapter).formats[0]
+            });
         if let Some(surface) = ui_surface.as_ref() {
             let caps = surface.get_capabilities(&adapter);
             surface.configure(
@@ -164,7 +171,8 @@ impl EditorApp {
             );
         }
 
-        let egui_renderer = egui_wgpu::Renderer::new(&ui_device, ui_format, egui_wgpu::RendererOptions::default());
+        let egui_renderer =
+            egui_wgpu::Renderer::new(&ui_device, ui_format, egui_wgpu::RendererOptions::default());
 
         // The wgpu 31 texture the engine renders the 3D scene into.
         let (vw, vh) = screen_size;
@@ -185,7 +193,8 @@ impl EditorApp {
                 sample_count: 1,
                 dimension: egui_wgpu::wgpu::TextureDimension::D2,
                 format: ui_format,
-                usage: egui_wgpu::wgpu::TextureUsages::RENDER_ATTACHMENT | egui_wgpu::wgpu::TextureUsages::COPY_SRC,
+                usage: egui_wgpu::wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | egui_wgpu::wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
             let view = tex.create_view(&egui_wgpu::wgpu::TextureViewDescriptor::default());
@@ -194,7 +203,7 @@ impl EditorApp {
             (None, None)
         };
 
-        let app = EditorApp {
+        let app = Self {
             engine,
             ctx,
             ui_device,
@@ -236,12 +245,12 @@ impl EditorApp {
 
     /// Select a node everywhere: the inspector shows it, the viewport highlights
     /// it.
-    pub fn select(&mut self, entity: Option<Entity>) {
+    pub const fn select(&mut self, entity: Option<Entity>) {
         self.selected = entity;
     }
 
     /// The inspector's selection, which is the app's selection.
-    pub fn inspector_selection(&self) -> Option<Entity> {
+    pub const fn inspector_selection(&self) -> Option<Entity> {
         self.selected
     }
 
@@ -258,7 +267,9 @@ impl EditorApp {
 
     /// Render the engine's 3D scene into the wgpu 31 scene texture.
     pub fn render_scene(&mut self) {
-        let mut view = self.viewport.build_scene_view(&mut self.engine, self.selected);
+        let mut view = self
+            .viewport
+            .build_scene_view(&mut self.engine, self.selected);
         view.time = self.engine.clock.time.elapsed;
         self.engine.renderer.render(&view, Some(&self.scene_view));
     }
@@ -270,7 +281,7 @@ impl EditorApp {
         let queue = self.engine.gpu.queue.clone();
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scene readback"),
-            size: (w * h * 4) as u64,
+            size: u64::from(w * h * 4),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -305,7 +316,10 @@ impl EditorApp {
         });
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let _ = rx.recv();
-        let mapped = buffer.slice(..).get_mapped_range().expect("scene readback mapped");
+        let mapped = buffer
+            .slice(..)
+            .get_mapped_range()
+            .expect("scene readback mapped");
         let mut rgba = vec![0u8; mapped.len()];
         rgba.copy_from_slice(&mapped);
         drop(mapped);
@@ -341,14 +355,16 @@ impl EditorApp {
 
     /// Undo the last command.
     pub fn undo(&mut self) {
-        self.undo.undo(&mut self.engine.scene, &mut self.engine.world);
+        self.undo
+            .undo(&mut self.engine.scene, &mut self.engine.world);
         self.dirty = true;
         self.validate_selection();
     }
 
     /// Redo the last undone command.
     pub fn redo(&mut self) {
-        self.undo.redo(&mut self.engine.scene, &mut self.engine.world);
+        self.undo
+            .redo(&mut self.engine.scene, &mut self.engine.world);
         self.dirty = true;
         self.validate_selection();
     }
@@ -356,10 +372,10 @@ impl EditorApp {
     /// Clear the selection when it points at a node that no longer exists, so a
     /// rebuild-style undo or redo never leaves a stale selection.
     pub fn validate_selection(&mut self) {
-        if let Some(e) = self.selected {
-            if !self.engine.scene.contains(e) {
-                self.selected = None;
-            }
+        if let Some(e) = self.selected
+            && !self.engine.scene.contains(e)
+        {
+            self.selected = None;
         }
     }
 
@@ -376,7 +392,9 @@ impl EditorApp {
         self.selected = None;
         self.scene_path = None;
         self.dirty = false;
-        self.engine.log.info("new scene", self.engine.clock.time.elapsed);
+        self.engine
+            .log
+            .info("new scene", self.engine.clock.time.elapsed);
     }
 
     /// Open the scene at `path`.
@@ -386,24 +404,28 @@ impl EditorApp {
         self.selected = None;
         self.scene_path = Some(path.to_string());
         self.dirty = false;
-        self.engine
-            .log
-            .info(format!("opened scene {path}"), self.engine.clock.time.elapsed);
+        self.engine.log.info(
+            format!("opened scene {path}"),
+            self.engine.clock.time.elapsed,
+        );
         Ok(())
     }
 
     /// Save the scene to its current path, or to `path` when given.
     pub fn save_scene(&mut self, path: Option<&str>) -> Result<(), String> {
-        let target = path.map(|s| s.to_string()).or(self.scene_path.clone());
+        let target = path
+            .map(std::string::ToString::to_string)
+            .or(self.scene_path.clone());
         let Some(target) = target else {
             return Err("no scene path; use Save scene as".to_string());
         };
         self.engine.save_scene(&target)?;
         self.scene_path = Some(target.clone());
         self.dirty = false;
-        self.engine
-            .log
-            .info(format!("saved scene {target}"), self.engine.clock.time.elapsed);
+        self.engine.log.info(
+            format!("saved scene {target}"),
+            self.engine.clock.time.elapsed,
+        );
         Ok(())
     }
 
@@ -450,14 +472,15 @@ pub struct Args {
 
 impl Args {
     /// Parse the command line, falling back to defaults for anything absent.
-    pub fn parse() -> Args {
-        Args::parse_from(std::env::args().skip(1))
+    #[must_use]
+    pub fn parse() -> Self {
+        Self::parse_from(std::env::args().skip(1))
     }
 
     /// Parse `iter` — the arguments after the program name — falling back to
     /// defaults for anything absent or malformed. Unknown flags are ignored.
-    pub fn parse_from<I: Iterator<Item = String>>(mut iter: I) -> Args {
-        let mut args = Args {
+    pub fn parse_from<I: Iterator<Item = String>>(mut iter: I) -> Self {
+        let mut args = Self {
             offscreen: false,
             frames: 1,
             screenshot: None,
@@ -508,7 +531,9 @@ pub fn resize_ui(app: &mut EditorApp, width: u32, height: u32) {
     let (w, h) = (width.max(1), height.max(1));
     let format = app.engine.gpu.surface_format;
     app.scene_texture = app.engine.gpu.color_texture(w, h, format, 1);
-    app.scene_view = app.scene_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    app.scene_view = app
+        .scene_texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
     app.viewport_size = (w, h);
 }
 
@@ -520,7 +545,7 @@ pub fn run_windowed_frame(
     app: &mut EditorApp,
     dock: &mut DockState<tab::Tab>,
     scale_factor: f32,
-    events: &mut Vec<winit::event::Event<()>>,
+    events: &mut [winit::event::Event<()>],
     width: u32,
     height: u32,
 ) {
@@ -528,22 +553,26 @@ pub fn run_windowed_frame(
         return;
     }
     let scale = scale_factor;
-    let mut raw = egui::RawInput::default();
-    raw.screen_rect = Some(egui::Rect::from_min_size(
-        egui::pos2(0.0, 0.0),
-        egui::vec2(width as f32 / scale, height as f32 / scale),
-    ));
+    let mut raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(width as f32 / scale, height as f32 / scale),
+        )),
+        ..egui::RawInput::default()
+    };
     for event in events.iter() {
-        if let winit::event::Event::WindowEvent { event, .. } = event {
-            if let Some(egui_event) = winit_to_egui(event, scale) {
-                raw.events.push(egui_event);
-            }
+        if let winit::event::Event::WindowEvent { event, .. } = event
+            && let Some(egui_event) = winit_to_egui(event, scale)
+        {
+            raw.events.push(egui_event);
         }
     }
 
     app.tick();
     if app.watcher.poll() {
-        app.engine.log.info("content changed", app.engine.clock.time.elapsed);
+        app.engine
+            .log
+            .info("content changed", app.engine.clock.time.elapsed);
     }
     app.render_scene();
     app.upload_viewport();
@@ -562,13 +591,21 @@ pub fn run_windowed_frame(
         return;
     };
     let frame = match surface.get_current_texture() {
-        wgpu30::CurrentSurfaceTexture::Success(f) | wgpu30::CurrentSurfaceTexture::Suboptimal(f) => f,
+        wgpu30::CurrentSurfaceTexture::Success(f)
+        | wgpu30::CurrentSurfaceTexture::Suboptimal(f) => f,
         _ => return,
     };
     let view = frame
         .texture
         .create_view(&wgpu30::TextureViewDescriptor::default());
-    render_egui(app, output, &view, (width, height), pixels_per_point, [0.1, 0.11, 0.12, 1.0]);
+    render_egui(
+        app,
+        output,
+        &view,
+        (width, height),
+        pixels_per_point,
+        [0.1, 0.11, 0.12, 1.0],
+    );
     app.ui_queue.present(frame);
     app.record_profiler_frame();
 }
@@ -590,7 +627,8 @@ pub fn render_egui(
     // Apply the texture deltas egui emitted this frame.
     for (id, deltas) in output.textures_delta.set.drain() {
         for delta in deltas {
-            app.egui_renderer.update_texture(&device, &queue, id, &delta);
+            app.egui_renderer
+                .update_texture(&device, &queue, id, &delta);
         }
     }
     for id in output.textures_delta.free.drain() {
@@ -603,9 +641,13 @@ pub fn render_egui(
     let mut encoder = device.create_command_encoder(&wgpu30::CommandEncoderDescriptor {
         label: Some("egui encoder"),
     });
-    let user_cmd_bufs = app
-        .egui_renderer
-        .update_buffers(&device, &queue, &mut encoder, &paint_jobs, &screen_descriptor);
+    let user_cmd_bufs = app.egui_renderer.update_buffers(
+        &device,
+        &queue,
+        &mut encoder,
+        &paint_jobs,
+        &screen_descriptor,
+    );
     {
         let pass = encoder.begin_render_pass(&wgpu30::RenderPassDescriptor {
             label: Some("egui pass"),
@@ -614,10 +656,10 @@ pub fn render_egui(
                 resolve_target: None,
                 ops: wgpu30::Operations {
                     load: wgpu30::LoadOp::Clear(wgpu30::Color {
-                        r: clear[0] as f64,
-                        g: clear[1] as f64,
-                        b: clear[2] as f64,
-                        a: clear[3] as f64,
+                        r: f64::from(clear[0]),
+                        g: f64::from(clear[1]),
+                        b: f64::from(clear[2]),
+                        a: f64::from(clear[3]),
                     }),
                     store: wgpu30::StoreOp::Store,
                 },
@@ -637,7 +679,11 @@ pub fn render_egui(
 }
 
 /// Build the egui-wgpu screen descriptor for a given pixel size and scale.
-pub fn wgpu30_screen_descriptor(size: (u32, u32), pixels_per_point: f32) -> egui_wgpu::ScreenDescriptor {
+#[must_use]
+pub const fn wgpu30_screen_descriptor(
+    size: (u32, u32),
+    pixels_per_point: f32,
+) -> egui_wgpu::ScreenDescriptor {
     egui_wgpu::ScreenDescriptor {
         size_in_pixels: [size.0, size.1],
         pixels_per_point,
@@ -646,6 +692,7 @@ pub fn wgpu30_screen_descriptor(size: (u32, u32), pixels_per_point: f32) -> egui
 
 /// Convert one winit window event into an egui event, scaling positions by
 /// `scale`.
+#[must_use]
 pub fn winit_to_egui(event: &winit::event::WindowEvent, scale: f32) -> Option<egui::Event> {
     use winit::event::{ElementState, MouseScrollDelta};
 
@@ -666,17 +713,19 @@ pub fn winit_to_egui(event: &winit::event::WindowEvent, scale: f32) -> Option<eg
                 modifiers: egui::Modifiers::default(),
             })
         }
-        winit::event::WindowEvent::MouseInput { state, button, .. } => Some(egui::Event::PointerButton {
-            pos: egui::pos2(0.0, 0.0),
-            button: match button {
-                winit::event::MouseButton::Left => egui::PointerButton::Primary,
-                winit::event::MouseButton::Right => egui::PointerButton::Secondary,
-                winit::event::MouseButton::Middle => egui::PointerButton::Middle,
-                _ => egui::PointerButton::Extra1,
-            },
-            pressed: *state == ElementState::Pressed,
-            modifiers: egui::Modifiers::default(),
-        }),
+        winit::event::WindowEvent::MouseInput { state, button, .. } => {
+            Some(egui::Event::PointerButton {
+                pos: egui::pos2(0.0, 0.0),
+                button: match button {
+                    winit::event::MouseButton::Left => egui::PointerButton::Primary,
+                    winit::event::MouseButton::Right => egui::PointerButton::Secondary,
+                    winit::event::MouseButton::Middle => egui::PointerButton::Middle,
+                    _ => egui::PointerButton::Extra1,
+                },
+                pressed: *state == ElementState::Pressed,
+                modifiers: egui::Modifiers::default(),
+            })
+        }
         winit::event::WindowEvent::KeyboardInput { event, .. } => {
             let pressed = event.state == ElementState::Pressed;
             if let Some(text) = &event.text {
@@ -699,6 +748,7 @@ pub fn winit_to_egui(event: &winit::event::WindowEvent, scale: f32) -> Option<eg
 }
 
 /// Map a winit logical key to an egui key.
+#[must_use]
 pub fn egui_key(key: &winit::keyboard::Key) -> Option<egui::Key> {
     use egui::Key;
     use winit::keyboard::{Key as WinitKey, NamedKey};
@@ -749,4 +799,36 @@ pub fn egui_key(key: &winit::keyboard::Key) -> Option<egui::Key> {
         }
         _ => None,
     }
+}
+
+/// Handle one winit window event on the editor's behalf: close, resize and
+/// every other window event the engine cares about. The event is pushed onto
+/// `events` so the frame that follows sees it as egui input. Returns true when
+/// the event loop should exit.
+///
+/// The window id is passed in rather than the window itself so the whole
+/// handler can be driven from a test with a dummy id; `main.rs` passes the
+/// live window's id.
+pub fn windowed_event(
+    app: &mut EditorApp,
+    window_id: winit::window::WindowId,
+    event: winit::event::WindowEvent,
+    events: &mut Vec<winit::event::Event<()>>,
+) -> bool {
+    let exit = match &event {
+        winit::event::WindowEvent::CloseRequested => true,
+        winit::event::WindowEvent::Resized(size) => {
+            let (w, h) = (size.width.max(1), size.height.max(1));
+            app.engine.resize(w, h);
+            app.viewport_size = (w, h);
+            resize_ui(app, w, h);
+            false
+        }
+        other => {
+            app.engine.handle_event(other);
+            false
+        }
+    };
+    events.push(winit::event::Event::WindowEvent { event, window_id });
+    exit
 }

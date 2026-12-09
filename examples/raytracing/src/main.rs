@@ -12,14 +12,14 @@
 //! pass, so the screenshot shows the objects with contact shadows and a
 //! reflective plane either way.
 
-use engine::asset::texture::TexId;
-use engine::ecs::World;
-use engine::jobs::Scheduler;
-use engine::render::mesh::{GpuMesh, MeshBuilder, Vertex};
-use engine::render::raytrace::{TlasData, build_blas, build_tlas, occluded, trace};
-use engine::render::{Camera, Draw, Material, SceneView};
-use engine::rng::Rng;
-use engine::{Engine, Mat4, Vec3};
+use rusty::asset::texture::TexId;
+use rusty::ecs::World;
+use rusty::jobs::Scheduler;
+use rusty::render::mesh::{GpuMesh, MeshBuilder, Vertex};
+use rusty::render::raytrace::{TlasData, build_blas, build_tlas, occluded, trace};
+use rusty::render::{Camera, Draw, Material, SceneView};
+use rusty::rng::Rng;
+use rusty::{Engine, Mat4, Vec3};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -47,8 +47,8 @@ struct Args {
 }
 
 impl Args {
-    fn parse() -> Args {
-        let mut a = Args {
+    fn parse() -> Self {
+        let mut a = Self {
             offscreen: false,
             frames: 200,
             width: 960,
@@ -104,7 +104,7 @@ struct State {
     /// Whether the ray-traced path is available.
     ray_traced: bool,
     /// Bounding boxes of the five objects, for the AABB fallback.
-    aabbs: [engine::math::Aabb; 5],
+    aabbs: [rusty::math::Aabb; 5],
     /// Plane sample points used to measure shadows and reflections.
     samples: Vec<Vec3>,
     shadowed: usize,
@@ -114,7 +114,7 @@ struct State {
 }
 
 impl State {
-    fn new(engine: &mut Engine, seed: u64) -> State {
+    fn new(engine: &mut Engine, seed: u64) -> Self {
         let device = &engine.gpu.device;
         let mut rng = Rng::new(seed);
 
@@ -126,10 +126,30 @@ impl State {
         let mut plane_mb = MeshBuilder::new();
         let uv = |x: f32, y: f32| [x / 96.0, y / 96.0];
         plane_mb.quad(
-            Vertex::new(Vec3::new(-PLANE, -PLANE, 0.0), Vec3::Z, uv(-PLANE, -PLANE), Vec3::X),
-            Vertex::new(Vec3::new(PLANE, -PLANE, 0.0), Vec3::Z, uv(PLANE, -PLANE), Vec3::X),
-            Vertex::new(Vec3::new(PLANE, PLANE, 0.0), Vec3::Z, uv(PLANE, PLANE), Vec3::X),
-            Vertex::new(Vec3::new(-PLANE, PLANE, 0.0), Vec3::Z, uv(-PLANE, PLANE), Vec3::X),
+            Vertex::new(
+                Vec3::new(-PLANE, -PLANE, 0.0),
+                Vec3::Z,
+                uv(-PLANE, -PLANE),
+                Vec3::X,
+            ),
+            Vertex::new(
+                Vec3::new(PLANE, -PLANE, 0.0),
+                Vec3::Z,
+                uv(PLANE, -PLANE),
+                Vec3::X,
+            ),
+            Vertex::new(
+                Vec3::new(PLANE, PLANE, 0.0),
+                Vec3::Z,
+                uv(PLANE, PLANE),
+                Vec3::X,
+            ),
+            Vertex::new(
+                Vec3::new(-PLANE, PLANE, 0.0),
+                Vec3::Z,
+                uv(-PLANE, PLANE),
+                Vec3::X,
+            ),
         );
 
         let sphere_blas = build_blas(&positions(&sphere_mb), &sphere_mb.indices);
@@ -137,26 +157,36 @@ impl State {
         let plane_blas = build_blas(&positions(&plane_mb), &plane_mb.indices);
 
         // Materials: polished metal spheres, painted boxes, a mirror plane.
-        let sphere_mat = engine
-            .renderer
-            .add_material(Material::new(TexId::MetalPlate).tinted([1.6, 1.6, 1.7, 1.0]).rough(0.15).metal(1.0));
-        let box_mat = engine
-            .renderer
-            .add_material(Material::new(TexId::HexPanel).tinted([1.4, 0.9, 0.4, 1.0]).rough(0.4).metal(0.6));
-        let plane_mat = engine
-            .renderer
-            .add_material(Material::new(TexId::Tile).tinted([0.7, 0.75, 0.85, 1.0]).rough(0.1).metal(1.0));
+        let sphere_mat = engine.renderer.add_material(
+            Material::new(TexId::MetalPlate)
+                .tinted([1.6, 1.6, 1.7, 1.0])
+                .rough(0.15)
+                .metal(1.0),
+        );
+        let box_mat = engine.renderer.add_material(
+            Material::new(TexId::HexPanel)
+                .tinted([1.4, 0.9, 0.4, 1.0])
+                .rough(0.4)
+                .metal(0.6),
+        );
+        let plane_mat = engine.renderer.add_material(
+            Material::new(TexId::Tile)
+                .tinted([0.7, 0.75, 0.85, 1.0])
+                .rough(0.1)
+                .metal(1.0),
+        );
 
         // One mesh per object so each can carry its own transform; the scene
         // shader bakes transforms into vertices, so boxes are dynamic.
         let mut objects = Vec::new();
-        let mut aabbs = [engine::math::Aabb::empty(); 5];
+        let mut aabbs = [rusty::math::Aabb::empty(); 5];
         for (i, &x) in OBJECT_X.iter().enumerate() {
             let is_box = i == 0 || i == 4;
             let pos = Vec3::new(x, 0.0, if is_box { BOX_HALF.z } else { SPHERE_R });
             let mesh = if is_box {
                 let m = engine.renderer.add_mesh(GpuMesh::dynamic(device, 24, 36));
-                engine.renderer.meshes[m as usize].update_indices(&engine.gpu.queue, &box_mb.indices);
+                engine.renderer.meshes[m as usize]
+                    .update_indices(&engine.gpu.queue, &box_mb.indices);
                 m
             } else {
                 let mut mb = MeshBuilder::new();
@@ -164,16 +194,26 @@ impl State {
                 engine.renderer.add_mesh(GpuMesh::new(device, &mb))
             };
             let mat = if is_box { box_mat } else { sphere_mat };
-            objects.push(Object { mesh, material: mat, pos, is_box, angle: rng.range(0.0, 1.0) });
-            let half = if is_box { BOX_HALF } else { Vec3::ONE * SPHERE_R };
-            aabbs[i] = engine::math::Aabb::from_center_extents(pos, half);
+            objects.push(Object {
+                mesh,
+                material: mat,
+                pos,
+                is_box,
+                angle: rng.range(0.0, 1.0),
+            });
+            let half = if is_box {
+                BOX_HALF
+            } else {
+                Vec3::ONE * SPHERE_R
+            };
+            aabbs[i] = rusty::math::Aabb::from_center_extents(pos, half);
         }
         let plane_mesh = engine.renderer.add_mesh(GpuMesh::new(device, &plane_mb));
 
         // Top-level structure: one instance per object plus the plane.
         let mut instances: Vec<(usize, Mat4)> = Vec::new();
         for (i, obj) in objects.iter().enumerate() {
-            let blas_index = if obj.is_box { 1 } else { 0 };
+            let blas_index = usize::from(obj.is_box);
             let matrix = Mat4::translation(obj.pos) * Mat4::rotation_z(obj.angle);
             instances.push((blas_index, matrix));
             let _ = i;
@@ -193,10 +233,10 @@ impl State {
             sx += 20.0;
         }
 
-        State {
+        Self {
             objects,
             plane_mesh,
-            plane_mat: plane_mat,
+            plane_mat,
             sim_time: 0.0,
             tlas,
             ray_traced: false,
@@ -252,23 +292,25 @@ impl State {
             return false;
         }
         let dir = to_target / length;
-        let ray = engine::math::Ray::new(origin, dir);
-        self.aabbs.iter().any(|b| b.ray_cast(&ray, length - 1e-3).is_some())
+        let ray = rusty::math::Ray::new(origin, dir);
+        self.aabbs
+            .iter()
+            .any(|b| b.ray_cast(&ray, length - 1e-3).is_some())
     }
 
     /// AABB fallback trace for the reflection ray.
     fn aabb_trace(&self, origin: Vec3, dir: Vec3, max_t: f32) -> bool {
-        let ray = engine::math::Ray::new(origin, dir);
+        let ray = rusty::math::Ray::new(origin, dir);
         self.aabbs.iter().any(|b| b.ray_cast(&ray, max_t).is_some())
     }
 
     /// Re-bake the rotating boxes' vertices and refresh the TLAS instance matrices.
     fn update(&mut self, engine: &mut Engine) {
-        for obj in self.objects.iter_mut() {
+        for obj in &mut self.objects {
             if !obj.is_box {
                 continue;
             }
-            obj.angle += STEP * 0.6;
+            obj.angle = STEP.mul_add(0.6, obj.angle);
             let model = Mat4::translation(obj.pos) * Mat4::rotation_z(obj.angle);
             let normal = model.normal_matrix();
             let mut mb = MeshBuilder::new();
@@ -276,8 +318,12 @@ impl State {
             let mut verts = Vec::with_capacity(mb.vertices.len());
             for v in &mb.vertices {
                 let pos = model.transform_point(Vec3::new(v.pos[0], v.pos[1], v.pos[2]));
-                let nrm = normal.transform_dir(Vec3::new(v.normal[0], v.normal[1], v.normal[2])).normalized();
-                let tan = normal.transform_dir(Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2])).normalized();
+                let nrm = normal
+                    .transform_dir(Vec3::new(v.normal[0], v.normal[1], v.normal[2]))
+                    .normalized();
+                let tan = normal
+                    .transform_dir(Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2]))
+                    .normalized();
                 verts.push(Vertex::new(pos, nrm, v.uv, tan));
             }
             let mesh = &mut engine.renderer.meshes[obj.mesh as usize];
@@ -289,7 +335,8 @@ impl State {
         // the same rotation as the raster path.
         for (idx, obj) in self.objects.iter().enumerate() {
             if obj.is_box {
-                self.tlas.instances[idx].1 = Mat4::translation(obj.pos) * Mat4::rotation_z(obj.angle);
+                self.tlas.instances[idx].1 =
+                    Mat4::translation(obj.pos) * Mat4::rotation_z(obj.angle);
             }
         }
         self.tlas.rebuild_bounds();
@@ -304,11 +351,19 @@ impl State {
             } else {
                 Mat4::translation(obj.pos)
             };
-            let d = Draw { mesh: obj.mesh, material: obj.material, model };
+            let d = Draw {
+                mesh: obj.mesh,
+                material: obj.material,
+                model,
+            };
             draws.push(d);
             shadow_draws.push(d);
         }
-        let plane = Draw { mesh: self.plane_mesh, material: self.plane_mat, model: Mat4::IDENTITY };
+        let plane = Draw {
+            mesh: self.plane_mesh,
+            material: self.plane_mat,
+            model: Mat4::IDENTITY,
+        };
         draws.push(plane);
         shadow_draws.push(plane);
         SceneView {
@@ -325,7 +380,10 @@ impl State {
 }
 
 fn positions(mb: &MeshBuilder) -> Vec<[f32; 3]> {
-    mb.vertices.iter().map(|v| [v.pos[0], v.pos[1], v.pos[2]]).collect()
+    mb.vertices
+        .iter()
+        .map(|v| [v.pos[0], v.pos[1], v.pos[2]])
+        .collect()
 }
 
 fn rt_system(state: Arc<Mutex<State>>) -> impl Fn(&mut World, f32, &mut Scheduler) + Send + Sync {
@@ -346,12 +404,22 @@ fn print_capabilities(engine: &Engine) {
     let c = &engine.caps;
     println!(
         "raytracing: ray_tracing_pipelines={} ray_query={} mesh_shaders={} compute={} adapter={} device={} backend={}",
-        c.ray_tracing_pipelines, c.ray_query, c.mesh_shaders, c.compute, c.adapter_name, c.device_type, c.backend
+        c.ray_tracing_pipelines,
+        c.ray_query,
+        c.mesh_shaders,
+        c.compute,
+        c.adapter_name,
+        c.device_type,
+        c.backend
     );
 }
 
 fn print_path(state: &State) {
-    let path = if state.ray_traced { "ray-traced" } else { "raster-fallback" };
+    let path = if state.ray_traced {
+        "ray-traced"
+    } else {
+        "raster-fallback"
+    };
     println!(
         "raytracing: path={path} instances={} shadow_samples={} shadowed={} reflections={}",
         state.tlas.instance_count(),
@@ -372,7 +440,9 @@ fn run_offscreen(args: &Args) {
     print_path(&state);
 
     let state = Arc::new(Mutex::new(state));
-    engine.world.schedule_system("raytracing", vec![], rt_system(Arc::clone(&state)));
+    engine
+        .world
+        .schedule_system("raytracing", vec![], rt_system(Arc::clone(&state)));
 
     let mut total_ms = 0.0f64;
     let mut worst_ms = 0.0f32;
@@ -393,14 +463,20 @@ fn run_offscreen(args: &Args) {
 
     if let Some(path) = &args.screenshot {
         ensure_parent(path);
-        engine.write_screenshot(path).unwrap_or_else(|e| fail(&format!("screenshot: {e}")));
+        engine
+            .write_screenshot(path)
+            .unwrap_or_else(|e| fail(&format!("screenshot: {e}")));
     }
     let s = state.lock().unwrap();
     println!(
         "{NAME}: frames={frames} simulated={:.2}s avg_tick={:.3}ms worst_tick={worst_ms:.3}ms path={} shadowed={}/{} reflections={}",
         s.sim_time,
-        total_ms / frames as f64,
-        if s.ray_traced { "ray-traced" } else { "raster-fallback" },
+        total_ms / f64::from(frames),
+        if s.ray_traced {
+            "ray-traced"
+        } else {
+            "raster-fallback"
+        },
         s.shadowed,
         s.sample_count,
         s.reflections
@@ -408,10 +484,10 @@ fn run_offscreen(args: &Args) {
 }
 
 fn ensure_parent(path: &str) {
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+    if let Some(parent) = std::path::Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
     }
 }
 
@@ -430,13 +506,18 @@ impl ApplicationHandler for App {
             .create_window(WindowAttributes::default().with_title(NAME))
             .unwrap_or_else(|e| fail(&format!("window: {e}")));
         let display = el.owned_display_handle();
-        let mut engine =
-            Engine::new(Some(window), Some(display), self.args.width, self.args.height, STEP, 2);
-        let size = engine
-            .window
-            .as_ref()
-            .map(|w| w.inner_size())
-            .unwrap_or(winit::dpi::PhysicalSize::new(self.args.width, self.args.height));
+        let mut engine = Engine::new(
+            Some(window),
+            Some(display),
+            self.args.width,
+            self.args.height,
+            STEP,
+            2,
+        );
+        let size = engine.window.as_ref().map_or(
+            winit::dpi::PhysicalSize::new(self.args.width, self.args.height),
+            winit::window::Window::inner_size,
+        );
         engine.resize(size.width.max(1), size.height.max(1));
         let mut state = State::new(&mut engine, self.args.seed);
         camera_for(&mut engine);
@@ -445,13 +526,17 @@ impl ApplicationHandler for App {
         print_capabilities(&engine);
         print_path(&state);
         let state = Arc::new(Mutex::new(state));
-        engine.world.schedule_system("raytracing", vec![], rt_system(Arc::clone(&state)));
+        engine
+            .world
+            .schedule_system("raytracing", vec![], rt_system(Arc::clone(&state)));
         self.engine = Some(engine);
         self.state = Some(state);
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let Some(engine) = self.engine.as_mut() else { return };
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(size) => engine.resize(size.width.max(1), size.height.max(1)),
@@ -460,7 +545,9 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-        let Some(engine) = self.engine.as_mut() else { return };
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
         let state = self.state.as_ref().unwrap();
         engine.simulate(STEP);
         {
@@ -488,8 +575,14 @@ fn copy_args(args: &Args) -> Args {
 
 fn run_windowed(args: &Args) {
     let event_loop = EventLoop::new().unwrap_or_else(|e| fail(&format!("event loop: {e}")));
-    let mut app = App { engine: None, state: None, args: copy_args(args) };
-    event_loop.run_app(&mut app).unwrap_or_else(|e| fail(&format!("run: {e}")));
+    let mut app = App {
+        engine: None,
+        state: None,
+        args: copy_args(args),
+    };
+    event_loop
+        .run_app(&mut app)
+        .unwrap_or_else(|e| fail(&format!("run: {e}")));
 }
 
 fn main() {

@@ -67,7 +67,7 @@ fn all_four_examples_run_headless_and_write_a_bmp() {
         assert_eq!(&bytes[0..2], b"BM", "{name} bmp is not a BMP");
         let width = u32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]);
         let height = u32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]);
-        assert_eq!((width, height), (120, 90), "{name} bmp is {}x{}", width, height);
+        assert_eq!((width, height), (120, 90), "{name} bmp is {width}x{height}");
         let _ = fs::remove_file(&bmp);
     }
 }

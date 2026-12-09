@@ -4,16 +4,16 @@ You own `examples/demo/`: its `Cargo.toml` and `src/main.rs`, plus a `tests/`
 file. Do not touch anything outside `examples/demo/`.
 
 Read first: `docs/examples-spec.md` for the shared shape, then
-`crates/engine/src/lib.rs`, `crates/engine/src/engine.rs` (the `Engine`,
+`crates/rusty/src/lib.rs`, `crates/rusty/src/engine.rs` (the `Engine`,
 `Capabilities`, `render_view`, `write_screenshot`, `write_bmp` API),
-`crates/engine/src/render/mod.rs` and every module you intend to exercise:
+`crates/rusty/src/render/mod.rs` and every module you intend to exercise:
 `backend`, `camera`, `mesh`, `meshlet`, `material`, `shadow`, `sky`, `cluster`,
 `post`, `raytrace`, `particles`, `anim`, `profiler`, `render_graph`, `overlay`,
-`renderer`; plus `crates/engine/src/ecs/mod.rs`, `scene/mod.rs`,
+`renderer`; plus `crates/rusty/src/ecs/mod.rs`, `scene/mod.rs`,
 `asset/mod.rs`, `physics/mod.rs`, `audio/mod.rs`, `reflect.rs`, `jobs.rs`,
 `time.rs`, `input.rs`.
 
-Dependencies: `engine` and `winit` only, exactly like the other examples.
+Dependencies: `rusty` and `winit` only, exactly like the other examples.
 
 ## What the demo is
 

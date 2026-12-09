@@ -1,0 +1,4 @@
+particles: t=1s alive=204
+particles: t=2s alive=404
+particles: t=3s alive=503
+particles: frames=200 simulated=3.33s avg_tick=0.496ms worst_tick=2.422ms alive=504

@@ -106,7 +106,7 @@ that asserts the Rust sizes. Two traps cost real time and are now covered:
 
 Every binary accepts `--offscreen --frames N --screenshot PATH`. It renders into
 an offscreen target in the swapchain format, reads the pixels back through
-`Engine::read_pixels`, and writes a 24-bit BMP through `engine::write_bmp`. It
+`Engine::read_pixels`, and writes a 24-bit BMP through `rusty::write_bmp`. It
 prints frame counts, simulated seconds, average and worst tick milliseconds, and
 whatever the binary is measuring, then exits zero. That output is the evidence
 that the engine runs; the windowed path is the same code with a swapchain in

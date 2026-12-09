@@ -6,8 +6,8 @@
 pub mod app;
 pub mod console;
 pub mod content;
-pub mod gltf_export;
 pub mod gizmo;
+pub mod gltf_export;
 pub mod hierarchy;
 pub mod inspector;
 pub mod profiler_model;
