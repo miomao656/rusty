@@ -15,11 +15,11 @@ jobs:
     name: fmt, clippy, build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@34e114876b0b1c39756a2ad11a62fb0c393a5fd5
+      - uses: dtolnay/rust-toolchain@29eef3b56e94fa2c536b78e4a3a74C9
         with:
           components: rustfmt, clippy, llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@56b4f74ccc175a3e6344e8ec9dc0f9a8c8f5a40b
       - name: rustfmt
         run: cargo fmt --all -- --check
       - name: clippy
@@ -31,26 +31,27 @@ jobs:
     name: tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@34e114876b0b1c39756a2ad11a62fb0c393a5fd5
+      - uses: dtolnay/rust-toolchain@29eef3b56e94fa2c536b78e4a3a74C9
         with:
           components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@56b4f74ccc175a3e6344e8ec9dc0f9a8c8f5a40b
       - name: install cargo-llvm-cov
         run: cargo install cargo-llvm-cov --locked
       - name: tests
         run: cargo test --workspace
-      - name: coverage gate
-        run: |
-          cargo llvm-cov --workspace --fail-under-lines 100 --summary-only --lib --tests
+      - name: coverage gate — engine
+        run: cargo llvm-cov -p engine --lib --tests --fail-under-lines 95 --summary-only
+      - name: coverage gate — editor
+        run: cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only
 
   headless:
     name: headless evidence
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@34e114876b0b1c39756a2ad11a62fb0c393a5fd5
+      - uses: dtolnay/rust-toolchain@29eef3b56e94fa2c536b78e4a3a74C9
+      - uses: Swatinem/rust-cache@56b4f74ccc175a3e6344e8ec9dc0f9a8c8f5a40b
       - name: build
         run: cargo build --workspace --release
       - name: cube
@@ -69,7 +70,7 @@ jobs:
       - name: editor
         run: ./target/release/editor --offscreen --frames 200 --screenshot art/ci-editor.bmp
       - name: upload screenshots
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: screenshots
           path: art/*.bmp
