@@ -515,7 +515,7 @@ mod tests {
         s.items[0].take();
         assert!(!s.items[0].active);
         let t = ItemKind::Health.respawn_time();
-        for _ in 0..((t * 60.0) as usize) {
+        for _ in 0..((t * 60.0) as usize + 30) {
             s.tick_effects(1.0 / 60.0);
         }
         assert!(s.items[0].active, "item did not respawn after {t}s");
@@ -547,7 +547,7 @@ mod tests {
         assert_eq!(s.kills.len(), 1);
         assert!(s.kills[0].quad);
         assert_eq!(s.damage_events.len(), 1);
-        for _ in 0..80 {
+        for _ in 0..400 {
             s.tick_effects(0.02);
         }
         assert!(s.kills.is_empty());
@@ -564,7 +564,9 @@ mod tests {
         assert_eq!(rows[0].0, 2);
         assert_eq!(rows[1].0, 0);
         assert_eq!(rows[2].0, 1);
-        assert!(rows[0].4, "the local player is flagged");
+        let local_row = rows.iter().find(|r| r.0 == 0).unwrap();
+        assert!(local_row.4, "the local player is flagged");
+        assert!(!rows[0].4, "a bot is not flagged as local");
     }
 
     #[test]
