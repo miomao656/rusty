@@ -58,6 +58,11 @@ const ATLAS_W: u32 = 128;
 const ATLAS_H: u32 = 128;
 /// Cells packed per atlas row.
 const CELLS_PER_ROW: u32 = 16;
+
+/// Glyph cell width in texels.
+pub const CELL_W: u32 = 8;
+/// Glyph cell height in texels.
+pub const CELL_H: u32 = 16;
 /// First character of the table.
 const FIRST_CH: u32 = 32;
 /// Last character of the table (inclusive).
