@@ -627,8 +627,21 @@ fn a_directory_that_cannot_be_read_is_still_watched() {
 
     let mut reloader = rusty::asset::hot_reload::HotReloader::new();
     let result = reloader.watch(locked.to_str().unwrap());
-    result.expect("an unreadable directory is still watchable");
-    assert_eq!(reloader.watched(), Some(locked.as_path()));
+    #[cfg(target_os = "macos")]
+    {
+        // FSEvents watches the parent, so an unreadable directory is still
+        // watchable and the seed simply cannot list it.
+        result.expect("an unreadable directory is still watchable");
+        assert_eq!(reloader.watched(), Some(locked.as_path()));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // inotify has to open the directory to watch it, so a 0o000 directory
+        // cannot be watched at all. The reloader reports that rather than
+        // pretending the watch succeeded.
+        let err = result.expect_err("inotify cannot watch an unreadable directory");
+        assert!(err.contains("Permission denied"), "{err}");
+    }
     // Seeding could not list it, so the pre-existing file reads as a creation.
     reloader.unwatch();
 
