@@ -30,13 +30,42 @@ Keep a Changelog; the versioning follows SemVer.
   `set_index_count`, `vertex_capacity`, `index_capacity`.
 - **Engine owns the window.** `Engine::window` keeps the winit window alive for
   the engine's lifetime so the surface stays valid.
-- **CI.** fmt, clippy with `-D warnings`, the full test suite, a
-  `--fail-under-lines 100` coverage gate, and a headless job that runs every
+- **CI.** fmt, clippy with `-D warnings`, the full test suite, a per-crate
+  `--fail-under-lines 95` coverage gate, and a headless job that runs every
   binary and uploads its screenshots.
 - **Documentation.** `docs/architecture.md`, `docs/adr/README.md` with ten
   decision records, `docs/plan.md`, `docs/balance.md`, and the seven lane specs.
 
 ### Changed
+
+- **The engine crate is named `rusty`.** `crates/engine` becomes
+  `crates/rusty`; the package and lib are `rusty`. The crate's inner
+  `pub mod engine` is unchanged, so in-crate paths stay `crate::engine::…` and
+  external ones are `rusty::engine::…`.
+- **`app::windowed_event`** is extracted from `main.rs` so the windowed loop's
+  event handling is testable with a dummy `WindowId`.
+- **Lint levels live in the workspace `Cargo.toml`.** `clippy.toml` rejects a
+  `[lints.*]` table outright, so the tables that were in it never ran; they are
+  now `[workspace.lints.*]`, scoped to `clippy::all`, with the pedantic,
+  nursery and cargo groups and their exemption list recorded as comments.
+- **`verify.sh` runs two coverage gates at 95**, matching CI, and builds the
+  release binaries the headless steps run.
+
+### Fixed
+
+- **Hierarchy rows never saw a click.** `ui.rs` allocated each row with
+  `allocate_response(…, click_and_drag())` and then `ui.put` an eye Button and a
+  selectable Label on top of it; those tile the row edge to edge, so egui handed
+  every press, drag and hover to the children and the row's own response never
+  fired. Right-click, drag-to-reparent and hover all silently did nothing.
+- **The reparent drop target was pinned to the source row.** egui reports the
+  *dragged* widget as `hovered` for the duration of a drag, so the drop target
+  never moved off the row the drag started on. It now uses `contains_pointer`.
+- **Misaligned component dereference in the ECS.** `World::archetype_for` packed
+  components back to back with no padding, so a component needing 8-byte
+  alignment landed on a 4-aligned address and `Query1::iter` dereferenced it
+  misaligned, aborting with SIGABRT. Alignment is recorded at registration and
+  every slot is padded to it.
 
 - **The FPS gameplay layer is gone.** Weapons, bots, match, map, HUD and tuning
   were deleted; the engine material inside them was promoted into
