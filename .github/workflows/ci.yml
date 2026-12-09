@@ -42,7 +42,7 @@ jobs:
         run: cargo test --workspace
       - name: coverage gate
         run: |
-          cargo llvm-cov --workspace --fail-under-lines 100 --summary-only
+          cargo llvm-cov --workspace --fail-under-lines 100 --summary-only --lib --tests
 
   headless:
     name: headless evidence

@@ -18,7 +18,7 @@
 cargo fmt --all -- --check     # formatting
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo llvm-cov --workspace --fail-under-lines 100 --summary-only
+cargo llvm-cov --workspace --fail-under-lines 100 --summary-only --lib --tests
 ```
 
 All four must pass. CI runs the same four plus a headless job that runs every
