@@ -1,0 +1,75 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -Dwarnings
+
+jobs:
+  check:
+    name: fmt, clippy, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - name: rustfmt
+        run: cargo fmt --all -- --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: build
+        run: cargo build --workspace --all-targets
+
+  test:
+    name: tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - name: install cargo-llvm-cov
+        run: cargo install cargo-llvm-cov --locked
+      - name: tests
+        run: cargo test --workspace
+      - name: coverage gate
+        run: |
+          cargo llvm-cov --workspace --fail-under-lines 100 --summary-only
+
+  headless:
+    name: headless evidence
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: build
+        run: cargo build --workspace --release
+      - name: cube
+        run: ./target/release/cube --offscreen --frames 200 --screenshot art/ci-cube.bmp
+      - name: particles
+        run: ./target/release/particles --offscreen --frames 200 --screenshot art/ci-particles.bmp
+      - name: animation
+        run: ./target/release/animation --offscreen --frames 200 --screenshot art/ci-animation.bmp
+      - name: raytracing
+        run: ./target/release/raytracing --offscreen --frames 200 --screenshot art/ci-raytracing.bmp
+      - name: demo
+        run: |
+          for p in wide pool colonnade overlay; do
+            ./target/release/demo --offscreen --frames 240 --preset $p --screenshot art/ci-demo-$p.bmp
+          done
+      - name: editor
+        run: ./target/release/editor --offscreen --frames 200 --screenshot art/ci-editor.bmp
+      - name: upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: art/*.bmp
