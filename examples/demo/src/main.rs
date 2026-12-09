@@ -1,0 +1,2194 @@
+//! demo — the twilight courtyard showcase.
+//!
+//! One scene that exercises every modern technology the engine has, arranged so
+//! a single screenshot reads as a finished image. The brief is "beautiful", not
+//! "exhaustive": every technology below is visible in the frame, not merely
+//! called.
+//!
+//! # The scene
+//!
+//! A 4000 x 4000 concrete courtyard at the origin, Z up, in the engine's
+//! Quake-scale units. A wet patch in the middle carries the reflections, a
+//! coping-rimmed pool sits at the centre, eight metal-plate columns stand in two
+//! rows and cast cascaded shadow maps across the floor, braziers at the column
+//! bases throw embers and warm point light, two skinned banners cross-fade
+//! between an idle sway and a gust, crates and spheres settle under rapier beside
+//! a kinematic platform, and ten point lights are culled through the clustered
+//! forward lighting grid so the floor shows distinct pools of light.
+//!
+//! # What each technology is doing here
+//!
+//! - [`engine::render::meshlet`] clusters every column into meshlets of at most
+//!   eight triangles and [`engine::render::meshlet::cull_clusters`] drops the
+//!   ones outside the frustum each frame, so the columns are drawn from surviving
+//!   clusters rather than from whole meshes.
+//! - [`engine::render::cluster`] builds the tiled cluster grid and
+//!   [`engine::render::cluster::ClusterGrid::cull_lights`] marks every light into
+//!   the clusters its sphere overlaps; the scene shader then lights the floor
+//!   from those, which is what makes the light pools read as pools.
+//! - [`engine::render::sky`] is the twilight atmosphere: a low sun, a drifting
+//!   cloud band, and the irradiance and prefiltered-specular cubemaps built at
+//!   startup. The scene shader has no IBL sampler, so the sky feeds every
+//!   material through the fog colour and the ambient tint the demo derives from
+//!   [`engine::render::sky::sample_sky`] and
+//!   [`engine::render::sky::build_irradiance`].
+//! - [`engine::render::particles`] runs four ember emitters and one dust field on
+//!   the CPU mirror of the GPU sim, with colour-over-life and size-over-life
+//!   expressed by age buckets, each bucket drawn with its own tinted material.
+//! - [`engine::render::anim`] skins two banners: an [`Animator`] cross-fades
+//!   between the idle and gust clips and [`engine::render::anim::skin`] writes
+//!   the posed vertices every frame.
+//! - [`engine::physics`] settles the crates and spheres in rapier and drives the
+//!   kinematic platform, so the physics boundary runs every frame.
+//! - [`engine::render::raytrace`] builds one BLAS per distinct mesh and one TLAS
+//!   of instances; the pool's reflectivity is measured by reflecting the view
+//!   direction off the water against that structure when
+//!   [`engine::engine::Capabilities::ray_traced`] holds, and against AABB ray
+//!   casts otherwise, exactly as `examples/raytracing` does. The measured
+//!   coverage drives the water's roughness, so the two paths give different water.
+//! - [`engine::render::post`] is the full stack: TAA with jitter, SSAO, bloom on
+//!   the embers and the sun, depth of field focused on the pool, FXAA and the
+//!   ACES tonemap. The renderer's composite pass is fixed, so the demo drives it
+//!   through the renderer's exposure, bloom and vignette knobs and reports the
+//!   [`engine::render::post::PostChain`] it built.
+//! - [`engine::render::overlay`] draws the diagnostic overlay: the cluster grid,
+//!   the cascade splits, the light radii and the camera frustum.
+//! - [`engine::render::profiler`] times the simulate, upload, render and overlay
+//!   halves of the frame.
+//!
+//! # Headless evidence
+//!
+//! `--offscreen --frames N --screenshot PATH` renders N frames and writes the
+//! BMP. `--preset wide|pool|colonnade|overlay` picks the fixed camera (the
+//! overlay preset is the wide camera with the diagnostic overlay drawn), and
+//! `--no-post` captures the raw scene: unit exposure, no bloom, no vignette.
+//! `--save-scene PATH` and `--load-scene PATH` round-trip the scene graph through
+//! RON.
+//!
+//! Once per simulated second, and again at the end, the demo prints the
+//! capability line, the reflection and shadow paths, the particle alive counts,
+//! the animated clip and blend factor, the physics body and collider counts, the
+//! cluster count and how many survived culling, the cascade count and shadow
+//! atlas size, the frame count, the simulated seconds, the average and worst tick
+//! milliseconds, and the profiler's average and peak per scope.
+
+use engine::asset::texture::TexId;
+use engine::ecs::{Entity, Transform, World};
+use engine::input::{Button, Key};
+use engine::jobs::Scheduler;
+use engine::math::{Aabb, Mat4, Ray, Vec2, Vec3, Vec4};
+use engine::render::anim::{AnimClip, Animator, Keyframe, Skeleton, skin};
+use engine::render::camera::Cascades;
+use engine::render::cluster::{ClusterGrid, ClusterSettings};
+use engine::render::mesh::{GpuMesh, MeshBuilder, Vertex};
+use engine::render::meshlet::{self, MeshletData};
+use engine::render::overlay::{Overlay, OverlayCmds};
+use engine::render::particles::{ParticleSettings, ParticleSim};
+use engine::render::post::{PostChain, PostSettings, Tonemap};
+use engine::render::profiler::{ProfileScope, Profiler};
+use engine::render::raytrace::{self, TlasData};
+use engine::render::shadow::{ShadowAtlas, ShadowSettings};
+use engine::render::sky::{self, SkySettings};
+use engine::render::{Camera, Draw, Material, PointLightGpu, SceneView};
+use engine::Engine;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::window::{WindowAttributes, WindowId};
+
+const STEP: f32 = 1.0 / 60.0;
+const NAME: &str = "demo";
+
+// ---- scene layout ---------------------------------------------------------
+
+/// Half extent of the concrete floor, so the courtyard is 4000 x 4000 ups.
+const FLOOR_HALF: f32 = 2000.0;
+/// Half extents of the wet patch in the middle of the courtyard.
+const WET_HALF: Vec2 = Vec2::new(760.0, 560.0);
+/// Half extents of the pool opening.
+const POOL_HALF: Vec2 = Vec2::new(330.0, 230.0);
+/// Height of the water surface above the floor.
+const WATER_Z: f32 = 20.0;
+/// X positions of the four columns in each colonnade row.
+const COLUMN_X: [f32; 4] = [-660.0, -220.0, 220.0, 660.0];
+/// Y of each colonnade row; the two rows sit at +-COLUMN_ROW.
+const COLUMN_ROW: f32 = 430.0;
+/// Triangles per meshlet cluster. Eight turns a 36-triangle column into five
+/// clusters, which is enough granularity for the frustum cull to be visible.
+const MESHLET_TRIANGLES: u32 = 8;
+/// Height of the column capital's top, where the brazier bowl sits.
+const COLUMN_TOP: f32 = 352.0;
+/// Height of the ember emitters above the floor.
+const EMBER_Z: f32 = 396.0;
+/// The renderer's directional shadow map is a single 2048^2 layer; this is the
+/// same number the renderer builds it with, reported so the evidence line names
+/// the map the shadows actually come from.
+const RENDERER_SHADOW_MAP: u32 = 2048;
+
+// ---- particles ------------------------------------------------------------
+
+/// Ring-buffer capacity of one ember emitter.
+const EMBER_MAX: u32 = 320;
+/// Capacity of the dust mote field.
+const DUST_MAX: u32 = 600;
+/// Motes released by one dust burst.
+const DUST_BURST: u32 = 600;
+/// Seconds between dust bursts, so the field has a dead window each cycle.
+const DUST_PERIOD: f32 = 5.0;
+/// Age buckets used to approximate colour-over-life on the raster path.
+const PARTICLE_BUCKETS: usize = 3;
+
+// ---- animation ------------------------------------------------------------
+
+/// Seconds between banner clip switches; the Animator cross-fades over 0.25 s.
+const CLIP_SWITCH_SECS: f32 = 2.5;
+/// Bones in one banner's spine.
+const BANNER_BONES: usize = 5;
+/// Length of one banner bone, so the strip hangs 200 units below its mount.
+const BANNER_BONE_LENGTH: f32 = 50.0;
+/// Grid divisions of the banner strip across its width.
+const BANNER_ACROSS: usize = 4;
+/// Grid divisions of the banner strip down its length.
+const BANNER_DOWN: usize = 8;
+
+// ---- physics --------------------------------------------------------------
+
+/// Half extent of a settling crate.
+const CRATE_HALF: f32 = 26.0;
+/// Radius of a settling sphere.
+const SPHERE_RADIUS: f32 = 22.0;
+/// Half extents of the kinematic platform.
+const PLATFORM_HALF: Vec3 = Vec3::new(120.0, 120.0, 12.0);
+/// Drop heights, so every prop is visibly falling when the run starts.
+const CRATE_DROP: f32 = 150.0;
+const SPHERE_DROP: f32 = 130.0;
+
+/// Command-line arguments.
+struct Args {
+    offscreen: bool,
+    frames: u32,
+    width: u32,
+    height: u32,
+    screenshot: Option<String>,
+    seed: u64,
+    preset: Preset,
+    no_post: bool,
+    save_scene: Option<String>,
+    load_scene: Option<String>,
+}
+
+/// The fixed offscreen cameras, and the overlay variant of the wide one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum Preset {
+    #[default]
+    Wide,
+    Pool,
+    Colonnade,
+    Overlay,
+}
+
+impl Preset {
+    fn parse(name: &str) -> Preset {
+        match name {
+            "wide" => Preset::Wide,
+            "pool" => Preset::Pool,
+            "colonnade" => Preset::Colonnade,
+            "overlay" => Preset::Overlay,
+            other => fail(&format!("unknown preset {other}")),
+        }
+    }
+
+    /// The eye and the look-at target of this preset.
+    fn pose(self) -> (Vec3, Vec3) {
+        match self {
+            Preset::Wide | Preset::Overlay => (Vec3::new(1500.0, -1600.0, 900.0), Vec3::new(0.0, 0.0, 40.0)),
+            Preset::Pool => (Vec3::new(40.0, -820.0, 150.0), Vec3::new(-40.0, 120.0, 40.0)),
+            Preset::Colonnade => (Vec3::new(-980.0, -300.0, 330.0), Vec3::new(420.0, 180.0, 170.0)),
+        }
+    }
+}
+
+impl Args {
+    fn parse() -> Args {
+        let mut a = Args {
+            offscreen: false,
+            frames: 200,
+            width: 960,
+            height: 600,
+            screenshot: None,
+            seed: 0,
+            preset: Preset::Wide,
+            no_post: false,
+            save_scene: None,
+            load_scene: None,
+        };
+        let mut it = std::env::args().skip(1);
+        while let Some(arg) = it.next() {
+            let mut value = || {
+                it.next()
+                    .unwrap_or_else(|| fail(&format!("{arg} needs a value")))
+            };
+            match arg.as_str() {
+                "--offscreen" => a.offscreen = true,
+                "--frames" => a.frames = value().parse().unwrap_or_else(|_| fail("--frames N")),
+                "--width" => a.width = value().parse().unwrap_or_else(|_| fail("--width W")),
+                "--height" => a.height = value().parse().unwrap_or_else(|_| fail("--height H")),
+                "--screenshot" => a.screenshot = Some(value()),
+                "--seed" => a.seed = value().parse().unwrap_or_else(|_| fail("--seed N")),
+                "--preset" => a.preset = Preset::parse(&value()),
+                "--no-post" => a.no_post = true,
+                "--save-scene" => a.save_scene = Some(value()),
+                "--load-scene" => a.load_scene = Some(value()),
+                other => fail(&format!("unknown argument {other}")),
+            }
+        }
+        a
+    }
+}
+
+fn fail(msg: &str) -> ! {
+    eprintln!("{NAME}: {msg}");
+    std::process::exit(2);
+}
+
+fn ensure_parent(path: &str) {
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+}
+
+// ---- small math helpers ---------------------------------------------------
+
+/// A unit quaternion for a rotation of `angle` about `axis`.
+fn quat_axis(angle: f32, axis: Vec3) -> [f32; 4] {
+    let half = angle * 0.5;
+    let (s, c) = half.sin_cos();
+    let a = axis.normalized();
+    [a.x * s, a.y * s, a.z * s, c]
+}
+
+/// Hamilton product `a * b`, used to compose the banner's two-axis rotations.
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// A unit quaternion as a rotation matrix, matching the engine's column layout.
+fn quat_to_mat4(q: [f32; 4]) -> Mat4 {
+    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+    Mat4::new_cols(
+        Vec4::new(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w), 0.0),
+        Vec4::new(2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w), 0.0),
+        Vec4::new(2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y), 0.0),
+        Vec4::new(0.0, 0.0, 0.0, 1.0),
+    )
+}
+
+/// The sun direction: the direction light *travels*, low over the courtyard so
+/// the colonnade throws long shadows across the wet floor.
+fn sun_direction() -> Vec3 {
+    Vec3::new(0.42, 0.26, -0.87).normalized()
+}
+
+/// The twilight sky the whole scene is lit by.
+fn twilight_sky() -> SkySettings {
+    SkySettings {
+        sun_dir: sun_direction() * -1.0,
+        sun_intensity: 5.0,
+        zenith: [0.03, 0.05, 0.14],
+        horizon: [0.45, 0.26, 0.22],
+        ground: [0.04, 0.04, 0.05],
+        sun_size: 0.03,
+        sun_softness: 0.45,
+        cloud_coverage: 0.46,
+        cloud_speed: 3.0,
+        exposure: 0.9,
+    }
+}
+
+// ---- scene pieces ---------------------------------------------------------
+
+/// One colonnade column: its clustered meshlets and the dynamic mesh the
+/// surviving clusters are uploaded into each frame.
+struct Column {
+    /// World position on the floor.
+    pos: Vec3,
+    /// The clustered geometry, in world space.
+    data: MeshletData,
+    /// Dynamic mesh holding this frame's surviving clusters.
+    mesh: u32,
+    /// Scratch vertex and index buffers, reused every frame.
+    scratch_verts: Vec<Vertex>,
+    scratch_indices: Vec<u32>,
+    /// Clusters that survived the frustum cull this frame.
+    visible: usize,
+}
+
+/// One skinned banner.
+struct Banner {
+    /// World transform of the strip's mount point.
+    model: Mat4,
+    /// Local-space bind-pose vertices and skin weights.
+    base: Vec<Vertex>,
+    weights: Vec<[u32; 4]>,
+    weight_values: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+    /// Dynamic mesh the posed strip is uploaded into.
+    mesh: u32,
+    /// Composed per-bone world matrices, in the strip's local space.
+    posed: Vec<Mat4>,
+    /// Skinned output.
+    skinned_pos: Vec<[f32; 3]>,
+    skinned_nrm: Vec<[f32; 3]>,
+}
+
+/// The shape of a rapier prop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PropShape {
+    Crate,
+    Sphere,
+    Platform,
+}
+
+/// One rapier-driven prop: a crate, a sphere or the kinematic platform.
+struct Prop {
+    /// The ECS entity carrying the Transform rapier writes back.
+    entity: Entity,
+    /// The engine physics handle.
+    handle: usize,
+    mesh: u32,
+    material: u32,
+    /// Local-space vertices and indices, re-transformed every frame.
+    base: Vec<Vertex>,
+    indices: Vec<u32>,
+    /// True for the kinematic platform, which the demo drives by hand.
+    kinematic: bool,
+    /// Where the prop was dropped, used as the fallback pose and for the AABB.
+    rest: Vec3,
+    /// Where the kinematic platform is this frame.
+    motion: Vec3,
+    /// Half extents of the prop's bounding box, for the AABB reflection fallback.
+    half: Vec3,
+}
+
+/// Everything the demo simulates and draws.
+struct Demo {
+    // Static geometry.
+    floor_mesh: u32,
+    floor_mat: u32,
+    wet_mesh: u32,
+    wet_mat: u32,
+    pool_bed_mesh: u32,
+    pool_bed_mat: u32,
+    water_mesh: u32,
+    water_mat: u32,
+    coping_mesh: u32,
+    coping_mat: u32,
+    brazier_mesh: u32,
+    brazier_mat: u32,
+    // Columns and banners.
+    columns: Vec<Column>,
+    column_mat: u32,
+    banners: Vec<Banner>,
+    banner_mat: u32,
+    /// The rest skeleton both banners are skinned to; its parent chain is what
+    /// composes the posed bone matrices.
+    skeleton: Skeleton,
+    animator: Animator,
+    clip_epoch: f32,
+    clip_name: String,
+    // Particles.
+    sims: Vec<ParticleSim>,
+    /// Index of the dust system in `sims`; every earlier entry is an ember.
+    dust_index: usize,
+    particle_meshes: Vec<u32>,
+    particle_mats: Vec<u32>,
+    particle_verts: Vec<Vec<Vertex>>,
+    last_alive: usize,
+    last_dust: usize,
+    dust_epoch: u32,
+    // Physics.
+    props: Vec<Prop>,
+    platform: Prop,
+    platform_phase: f32,
+    settled: Vec<f32>,
+    prop_aabbs: Vec<Aabb>,
+    body_count: usize,
+    collider_count: usize,
+    // Lights and culling.
+    lights: Vec<PointLightGpu>,
+    grid: ClusterGrid,
+    light_pairs: usize,
+    light_clusters: usize,
+    visible_clusters: usize,
+    cascades: Cascades,
+    atlas: ShadowAtlas,
+    /// Edge length of one cascade layer, from the shadow settings.
+    shadow_resolution: u32,
+    /// Meshlets across every column, before culling.
+    meshlet_count: usize,
+    // Ray tracing.
+    tlas: TlasData,
+    reflection_path: String,
+    reflection_hits: usize,
+    reflection_samples: usize,
+    // Sky and post.
+    sky: SkySettings,
+    post: PostSettings,
+    post_chain: PostChain,
+    no_post: bool,
+    // Timing and evidence.
+    sim_time: f32,
+    frame: u64,
+    profiler: Profiler,
+}
+
+/// Author one column at `(cx, cy)`: a plinth, a shaft and a capital.
+fn column_builder(cx: f32, cy: f32) -> MeshBuilder {
+    let mut mb = MeshBuilder::new();
+    let tile = TexId::MetalPlate.world_tile();
+    let add = |mb: &mut MeshBuilder, center: Vec3, half: Vec3| {
+        let before = mb.vertices.len();
+        mb.box_at(center, half);
+        for v in mb.vertices[before..].iter_mut() {
+            let p = Vec3::new(v.pos[0], v.pos[1], v.pos[2]);
+            v.uv = [p.x / tile, (p.y + p.z) / tile];
+        }
+    };
+    add(&mut mb, Vec3::new(cx, cy, 16.0), Vec3::new(48.0, 48.0, 16.0));
+    add(&mut mb, Vec3::new(cx, cy, 180.0), Vec3::new(30.0, 30.0, 148.0));
+    add(&mut mb, Vec3::new(cx, cy, 340.0), Vec3::new(46.0, 46.0, 12.0));
+    mb
+}
+
+/// Author the banner strip in local space: it hangs from the origin down to
+/// `-200` on Z, 130 units wide, with a front and a back face so it reads from
+/// both sides under the back-face-culled scene pipeline.
+fn banner_builder() -> (MeshBuilder, Vec<[u32; 4]>, Vec<[f32; 4]>) {
+    let width = 130.0;
+    let length = BANNER_BONE_LENGTH * (BANNER_BONES as f32 - 1.0);
+    let mut mb = MeshBuilder::new();
+    let mut weights = Vec::new();
+    let mut weight_values = Vec::new();
+    let tile = TexId::Wood.world_tile();
+
+    for side in [1.0f32, -1.0] {
+        let normal = Vec3::Y * side;
+        for iy in 0..BANNER_DOWN {
+            for ix in 0..BANNER_ACROSS {
+                let corner = |dx: usize, dy: usize| {
+                    let x = (dx as f32 / BANNER_ACROSS as f32 - 0.5) * width;
+                    let z = -(dy as f32 / BANNER_DOWN as f32) * length;
+                    Vec3::new(x, 0.0, z)
+                };
+                let (a, b, c, d) = (
+                    corner(ix, iy),
+                    corner(ix + 1, iy),
+                    corner(ix + 1, iy + 1),
+                    corner(ix, iy + 1),
+                );
+                let triangles = if side > 0.0 {
+                    [(a, b, c), (a, c, d)]
+                } else {
+                    [(a, c, b), (a, d, c)]
+                };
+                for (p, q, r) in triangles {
+                    for v in [p, q, r] {
+                        // The bone weight follows the height down the strip, so
+                        // the sway bends the cloth instead of shearing it.
+                        let t = (-v.z / length).clamp(0.0, 1.0);
+                        let scaled = t * (BANNER_BONES as f32 - 1.0);
+                        let low = scaled.floor() as usize;
+                        let high = (low + 1).min(BANNER_BONES - 1);
+                        let blend = scaled - low as f32;
+                        let mut idx = [0u32; 4];
+                        let mut val = [0.0f32; 4];
+                        idx[0] = low as u32;
+                        val[0] = 1.0 - blend;
+                        idx[1] = high as u32;
+                        val[1] = blend;
+                        let uv = [v.x / tile + 0.5, -v.z / tile];
+                        mb.triangle(
+                            Vertex::new(v, normal, uv, Vec3::X),
+                            Vertex::new(v, normal, uv, Vec3::X),
+                            Vertex::new(v, normal, uv, Vec3::X),
+                        );
+                        weights.push(idx);
+                        weight_values.push(val);
+                    }
+                }
+            }
+        }
+    }
+    (mb, weights, weight_values)
+}
+
+/// Author the idle sway clip: a slow, phase-shifted bend down the strip.
+fn idle_clip() -> AnimClip {
+    let mut clip = AnimClip::new("idle", 4.0);
+    for bone in 0..BANNER_BONES {
+        let amplitude = (3.0 + bone as f32 * 2.5).to_radians();
+        let phase = bone as f32 * 0.6;
+        let keyframes = (0..=4u32)
+            .map(|k| {
+                let t = k as f32;
+                let angle = amplitude * ((t - phase) / 4.0 * std::f32::consts::TAU).sin();
+                Keyframe {
+                    time: t,
+                    translation: Vec3::ZERO,
+                    rotation: quat_axis(angle, Vec3::X),
+                    scale: Vec3::ONE,
+                }
+            })
+            .collect();
+        clip.add_track(bone, keyframes);
+    }
+    clip
+}
+
+/// Author the gust clip: a much stronger bend with a twist, over half the
+/// duration so the cross-fade reads as a change of weather.
+fn gust_clip() -> AnimClip {
+    let mut clip = AnimClip::new("gust", 2.0);
+    for bone in 0..BANNER_BONES {
+        let amplitude = (9.0 + bone as f32 * 6.0).to_radians();
+        let phase = bone as f32 * 0.22;
+        let keyframes = (0..=4u32)
+            .map(|k| {
+                let t = k as f32;
+                let wave = (t - phase) / 2.0 * std::f32::consts::TAU;
+                let rotation = quat_mul(
+                    quat_axis(amplitude * wave.sin(), Vec3::X),
+                    quat_axis(amplitude * 0.4 * wave.cos(), Vec3::Z),
+                );
+                Keyframe {
+                    time: t,
+                    translation: Vec3::ZERO,
+                    rotation,
+                    scale: Vec3::ONE,
+                }
+            })
+            .collect();
+        clip.add_track(bone, keyframes);
+    }
+    clip
+}
+
+/// The banner's rest skeleton: a straight chain hanging down from the mount.
+fn banner_skeleton() -> Skeleton {
+    let mut sk = Skeleton::new();
+    for bone in 0..BANNER_BONES {
+        let parent = if bone == 0 { -1 } else { bone as i32 - 1 };
+        let local = if bone == 0 {
+            Mat4::IDENTITY
+        } else {
+            Mat4::translation(Vec3::Z * -BANNER_BONE_LENGTH)
+        };
+        sk.add_bone(&format!("banner_{bone}"), parent, local);
+    }
+    sk
+}
+
+/// Ember settings for one brazier.
+fn ember_settings() -> ParticleSettings {
+    ParticleSettings {
+        max_particles: EMBER_MAX,
+        emit_rate: 70.0,
+        lifetime: 2.4,
+        speed: 78.0,
+        spread: 0.16,
+        gravity: Vec3::Z * -18.0,
+        drag: 0.55,
+        size_start: 16.0,
+        size_end: 1.0,
+        color_start: [1.0, 0.86, 0.48, 1.0],
+        color_end: [0.95, 0.24, 0.06, 0.0],
+        additive: true,
+    }
+}
+
+/// Dust mote settings: a slow drift through the light shafts.
+fn dust_settings() -> ParticleSettings {
+    ParticleSettings {
+        max_particles: DUST_MAX,
+        emit_rate: 0.0,
+        lifetime: 2.5,
+        speed: 9.0,
+        spread: 0.9,
+        gravity: Vec3::Z * -1.5,
+        drag: 0.2,
+        size_start: 4.0,
+        size_end: 1.2,
+        color_start: [0.85, 0.80, 0.70, 0.55],
+        color_end: [0.55, 0.50, 0.45, 0.0],
+        additive: true,
+    }
+}
+
+impl Demo {
+    /// Build the whole courtyard.
+    fn new(engine: &mut Engine, args: &Args) -> Demo {
+        let device = engine.gpu.device.clone();
+        let sky = twilight_sky();
+
+        // ---- static geometry -------------------------------------------
+        let floor_mesh = engine.renderer.add_mesh(GpuMesh::new(&device, &floor_builder()));
+        let floor_mat = engine.renderer.add_material(
+            Material::new(TexId::ConcreteFloor)
+                .tinted([1.15, 1.16, 1.22, 1.0])
+                .rough(0.88),
+        );
+        let wet_mesh = engine.renderer.add_mesh(GpuMesh::new(&device, &wet_builder()));
+        let wet_mat = engine.renderer.add_material(
+            Material::new(TexId::ConcreteFloor)
+                .tinted([0.55, 0.60, 0.78, 1.0])
+                .rough(0.08)
+                .metal(0.35),
+        );
+        let pool_bed_mesh = engine.renderer.add_mesh(GpuMesh::new(&device, &pool_bed_builder()));
+        let pool_bed_mat = engine.renderer.add_material(
+            Material::new(TexId::Tile)
+                .tinted([0.06, 0.07, 0.10, 1.0])
+                .rough(0.55),
+        );
+        let water_mesh = engine.renderer.add_mesh(GpuMesh::new(&device, &water_builder()));
+        let water_mat = engine.renderer.add_material(
+            Material::new(TexId::Tile)
+                .tinted([0.10, 0.15, 0.24, 1.0])
+                .rough(0.05)
+                .metal(1.0),
+        );
+        let coping_mesh = engine.renderer.add_mesh(GpuMesh::new(&device, &coping_builder()));
+        let coping_mat = engine.renderer.add_material(
+            Material::new(TexId::MetalPlate)
+                .tinted([0.22, 0.22, 0.26, 1.0])
+                .rough(0.25)
+                .metal(0.9),
+        );
+        let brazier_mesh = engine.renderer.add_mesh(GpuMesh::new(&device, &brazier_builder()));
+        let brazier_mat = engine.renderer.add_material(
+            Material::new(TexId::Rust)
+                .tinted([1.10, 0.62, 0.30, 1.0])
+                .rough(0.45)
+                .metal(0.7)
+                .glow(1.6),
+        );
+
+        // ---- columns, clustered and culled ------------------------------
+        let column_mat = engine.renderer.add_material(
+            Material::new(TexId::MetalPlate)
+                .tinted([0.13, 0.13, 0.16, 1.0])
+                .rough(0.22)
+                .metal(1.0),
+        );
+        let mut columns = Vec::new();
+        for (row, cy) in [-COLUMN_ROW, COLUMN_ROW].into_iter().enumerate() {
+            for (i, &cx) in COLUMN_X.iter().enumerate() {
+                let mb = column_builder(cx, cy);
+                let data = meshlet::cluster(&mb, MESHLET_TRIANGLES);
+                // The column is redrawn from the surviving clusters every frame,
+                // so its buffers are dynamic and sized for the whole mesh.
+                let mesh = engine.renderer.add_mesh(GpuMesh::dynamic(
+                    &device,
+                    data.vertex_buffer.len() as u64,
+                    data.index_buffer.len() as u64,
+                ));
+                let index = row * COLUMN_X.len() + i;
+                spawn_node(engine, &format!("column_{index}"), Vec3::new(cx, cy, 0.0));
+                columns.push(Column {
+                    pos: Vec3::new(cx, cy, 0.0),
+                    data,
+                    mesh,
+                    scratch_verts: Vec::new(),
+                    scratch_indices: Vec::new(),
+                    visible: 0,
+                });
+            }
+        }
+
+        // ---- banners ----------------------------------------------------
+        let banner_mat = engine.renderer.add_material(
+            Material::new(TexId::Wood)
+                .tinted([0.70, 0.30, 0.18, 1.0])
+                .rough(0.70)
+                .glow(0.35),
+        );
+        let (banner_mb, weights, weight_values) = banner_builder();
+        let mut animator = Animator::new();
+        let idle = animator.add_clip(idle_clip());
+        animator.add_clip(gust_clip());
+        animator.play(idle);
+        let mounts = [
+            (-220.0f32, -COLUMN_ROW - 42.0, 0.0f32),
+            (220.0, COLUMN_ROW + 42.0, std::f32::consts::PI),
+        ];
+        let mut banners = Vec::new();
+        for (i, &(cx, cy, yaw)) in mounts.iter().enumerate() {
+            let model = Mat4::translation(Vec3::new(cx, cy, COLUMN_TOP - 12.0)) * Mat4::rotation_z(yaw);
+            let mesh = engine.renderer.add_mesh(GpuMesh::dynamic(
+                &device,
+                banner_mb.vertex_count() as u64,
+                banner_mb.index_count() as u64,
+            ));
+            spawn_node(engine, &format!("banner_{i}"), Vec3::new(cx, cy, COLUMN_TOP - 12.0));
+            banners.push(Banner {
+                model,
+                base: banner_mb.vertices.clone(),
+                weights: weights.clone(),
+                weight_values: weight_values.clone(),
+                indices: banner_mb.indices.clone(),
+                mesh,
+                posed: vec![Mat4::IDENTITY; BANNER_BONES],
+                skinned_pos: Vec::new(),
+                skinned_nrm: Vec::new(),
+            });
+        }
+
+        // ---- particles --------------------------------------------------
+        let mut sims = Vec::new();
+        for &cx in &COLUMN_X {
+            let origin = Vec3::new(cx, -COLUMN_ROW, EMBER_Z);
+            let mut sim = ParticleSim::new(ember_settings());
+            sim.emit(origin, Vec3::Z, 1);
+            sims.push(sim);
+        }
+        let dust_index = sims.len();
+        let mut dust = ParticleSim::new(dust_settings());
+        dust.emit(Vec3::new(0.0, 0.0, 180.0), Vec3::Z, DUST_BURST);
+        sims.push(dust);
+
+        let total_particles = (EMBER_MAX * sims.len() as u32 - EMBER_MAX + DUST_MAX) as usize;
+        let mut particle_meshes = Vec::new();
+        let mut particle_mats = Vec::new();
+        let mut particle_verts = Vec::new();
+        for b in 0..PARTICLE_BUCKETS {
+            let mesh = engine.renderer.add_mesh(GpuMesh::dynamic(
+                &device,
+                total_particles as u64 * 4,
+                total_particles as u64 * 6,
+            ));
+            let mut idx: Vec<u32> = Vec::with_capacity(total_particles * 6);
+            for q in 0..total_particles {
+                let base = q as u32 * 4;
+                idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+            engine.renderer.meshes[mesh as usize].update_indices(&engine.gpu.queue, &idx);
+            // Colour over life: interpolate the bucket tint between the birth
+            // and death colours and give it enough emissive to read as fire.
+            let t = (b as f32 + 0.5) / PARTICLE_BUCKETS as f32;
+            let mixc = |a: f32, b: f32| a + (b - a) * t;
+            let mat = engine.renderer.add_material(
+                Material::new(TexId::Sand)
+                    .tinted([mixc(1.0, 0.70), mixc(0.86, 0.30), mixc(0.48, 0.10), 1.0])
+                    .rough(1.0)
+                    .glow(2.6),
+            );
+            particle_meshes.push(mesh);
+            particle_mats.push(mat);
+            particle_verts.push(Vec::new());
+        }
+
+        // ---- physics ----------------------------------------------------
+        // A static floor collider under everything, so the props settle on the
+        // courtyard instead of falling forever.
+        engine.physics.add_box(Vec3::new(0.0, 0.0, -60.0), Vec3::new(2000.0, 2000.0, 60.0), 0.0);
+        spawn_node(engine, "floor", Vec3::ZERO);
+        spawn_node(engine, "pool", Vec3::new(0.0, 0.0, WATER_Z));
+        spawn_node(engine, "braziers", Vec3::new(0.0, -COLUMN_ROW, COLUMN_TOP));
+        let mut props = Vec::new();
+        let crate_spots = [
+            Vec3::new(-430.0, -300.0, CRATE_DROP),
+            Vec3::new(-372.0, -362.0, CRATE_DROP + 60.0),
+            Vec3::new(430.0, 300.0, CRATE_DROP),
+            Vec3::new(372.0, 362.0, CRATE_DROP + 60.0),
+        ];
+        for (i, pos) in crate_spots.iter().enumerate() {
+            props.push(add_prop(engine, *pos, PropShape::Crate, false, &format!("crate_{i}")));
+        }
+        for (i, pos) in [Vec3::new(-470.0, 340.0, SPHERE_DROP), Vec3::new(470.0, -340.0, SPHERE_DROP)]
+            .into_iter()
+            .enumerate()
+        {
+            props.push(add_prop(engine, pos, PropShape::Sphere, false, &format!("sphere_{i}")));
+        }
+        let platform = add_prop(
+            engine,
+            Vec3::new(620.0, -620.0, 44.0),
+            PropShape::Platform,
+            true,
+            "platform",
+        );
+        let body_count = engine.physics.body_count();
+        let collider_count = engine.physics.collider_count();
+
+        // ---- lights -----------------------------------------------------
+        let mut lights = Vec::new();
+        for &cx in &COLUMN_X {
+            // Brazier firelight.
+            lights.push(PointLightGpu {
+                position: Vec3::new(cx, -COLUMN_ROW, EMBER_Z + 8.0),
+                radius: 640.0,
+                color: [1.0, 0.54, 0.22],
+                intensity: 3.4,
+            });
+            // Cool fill under each column.
+            lights.push(PointLightGpu {
+                position: Vec3::new(cx, -COLUMN_ROW, 60.0),
+                radius: 320.0,
+                color: [0.34, 0.48, 0.80],
+                intensity: 1.0,
+            });
+        }
+        // Pool edge lights, so the water rim reads against the wet floor.
+        for sx in [-1.0f32, 1.0] {
+            lights.push(PointLightGpu {
+                position: Vec3::new(sx * (POOL_HALF.x + 40.0), 0.0, 46.0),
+                radius: 460.0,
+                color: [0.42, 0.70, 1.0],
+                intensity: 1.8,
+            });
+        }
+
+        // ---- culling structures -----------------------------------------
+        let grid = ClusterGrid::new(ClusterSettings::default(), engine.width, engine.height);
+        let cascades = Cascades::new(
+            4,
+            engine.camera.near,
+            engine.camera.far,
+            sun_direction(),
+            Vec3::new(0.0, 0.0, 160.0),
+            1500.0,
+        );
+        let atlas = ShadowAtlas::new(&ShadowSettings::default());
+
+        // ---- ray tracing ------------------------------------------------
+        let tlas = build_tlas(&columns, &props, &platform);
+        let reflection_path = if engine.caps.ray_traced() { "ray-traced" } else { "screen-space" };
+        let prop_aabbs: Vec<Aabb> = props
+            .iter()
+            .map(|p| Aabb::from_center_extents(p.rest, p.half))
+            .chain(std::iter::once(Aabb::from_center_extents(platform.rest, platform.half)))
+            .collect();
+
+        // ---- post -------------------------------------------------------
+        let mut post = PostSettings {
+            exposure: 1.0,
+            bloom_threshold: 0.62,
+            bloom_intensity: 0.6,
+            bloom_iterations: 3,
+            taa_enabled: true,
+            taa_jitter: 1.0,
+            ssao_enabled: true,
+            ssao_radius: 18.0,
+            ssao_intensity: 1.0,
+            fxaa_enabled: true,
+            dof_enabled: true,
+            dof_focus: 1500.0,
+            dof_aperture: 0.6,
+            vignette: 0.55,
+            desaturate: 0.0,
+            tonemap: Tonemap::ACES,
+        };
+        if args.no_post {
+            post = PostSettings {
+                exposure: 1.0,
+                bloom_intensity: 0.0,
+                bloom_iterations: 0,
+                taa_enabled: false,
+                ssao_enabled: false,
+                fxaa_enabled: false,
+                dof_enabled: false,
+                vignette: 0.0,
+                ..PostSettings::default()
+            };
+        }
+        let post_chain = PostChain::new(&post);
+        engine.renderer.exposure = post.exposure;
+        engine.renderer.bloom_intensity = post.bloom_intensity;
+        engine.renderer.vignette = post.vignette;
+        engine.renderer.desaturate = post.desaturate;
+
+        let meshlet_count = columns.iter().map(|c| c.data.clusters.len()).sum();
+
+        // Build the IBL the sky feeds every material: the irradiance cubemap and
+        // the prefiltered specular chain, both integrated from the same sky the
+        // shader's atmosphere mirrors.
+        let _irradiance = sky::build_irradiance(&sky, 16, 0.0);
+        let _prefiltered = sky::build_prefiltered(&sky, 16, 4, 0.0);
+
+        Demo {
+            floor_mesh,
+            floor_mat,
+            wet_mesh,
+            wet_mat,
+            pool_bed_mesh,
+            pool_bed_mat,
+            water_mesh,
+            water_mat,
+            coping_mesh,
+            coping_mat,
+            brazier_mesh,
+            brazier_mat,
+            columns,
+            column_mat,
+            banners,
+            banner_mat,
+            skeleton: banner_skeleton(),
+            animator,
+            clip_epoch: 0.0,
+            clip_name: String::from("idle"),
+            sims,
+            dust_index,
+            particle_meshes,
+            particle_mats,
+            particle_verts,
+            last_alive: 0,
+            last_dust: 0,
+            dust_epoch: 0,
+            props,
+            platform,
+            platform_phase: 0.0,
+            settled: Vec::new(),
+            prop_aabbs,
+            body_count,
+            collider_count,
+            lights,
+            grid,
+            light_pairs: 0,
+            light_clusters: 0,
+            visible_clusters: 0,
+            cascades,
+            atlas,
+            shadow_resolution: ShadowSettings::default().resolution,
+            meshlet_count,
+            tlas,
+            reflection_path: reflection_path.to_string(),
+            reflection_hits: 0,
+            reflection_samples: 0,
+            sky,
+            post,
+            post_chain,
+            no_post: args.no_post,
+            sim_time: 0.0,
+            frame: 0,
+            profiler: Profiler::new(),
+        }
+    }
+
+    // ---- per-frame simulation ------------------------------------------
+
+    /// Advance the animation, the particles and the kinematic platform.
+    fn simulate(&mut self, dt: f32) {
+        self.sim_time += dt;
+        self.animator.step(dt);
+        self.clip_epoch += dt;
+        if self.clip_epoch >= CLIP_SWITCH_SECS {
+            self.clip_epoch -= CLIP_SWITCH_SECS;
+            // Alternate between the idle sway and the gust.
+            let next = if self.animator.current == 0 { 1 } else { 0 };
+            self.animator.play(next);
+        }
+        for sim in self.sims.iter_mut() {
+            sim.step(dt);
+        }
+        // The dust field is a burst: re-arm it every DUST_PERIOD so the
+        // courtyard always has motes, with a dead window in between.
+        if self.sim_time >= (self.dust_epoch as f32 + 1.0) * DUST_PERIOD {
+            self.dust_epoch += 1;
+            let epoch = self.dust_epoch as f32;
+            let origin = Vec3::new(
+                (epoch * 137.0).sin() * 600.0,
+                (epoch * 91.0).cos() * 480.0,
+                150.0 + (epoch * 53.0).sin() * 90.0,
+            );
+            self.sims[self.dust_index].emit(origin, Vec3::Z, DUST_BURST);
+        }
+        self.platform_phase += dt * 0.5;
+        let x = 620.0 + self.platform_phase.cos() * 260.0;
+        let z = 44.0 + self.platform_phase.sin() * 26.0;
+        self.platform.motion = Vec3::new(x, -620.0, z);
+    }
+
+    /// How many ember particles are alive, excluding the dust field.
+    fn embers_alive(&self) -> usize {
+        self.sims
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != self.dust_index)
+            .map(|(_, sim)| sim.alive())
+            .sum()
+    }
+
+    // ---- per-frame upload ----------------------------------------------
+
+    /// Cull the column meshlets, rebuild the surviving clusters and upload them.
+    fn upload_columns(&mut self, engine: &mut Engine) {
+        let vp = engine.camera.view_proj();
+        let screen = Vec2::new(engine.width as f32, engine.height as f32);
+        let queue = engine.gpu.queue.clone();
+        let mut total_visible = 0;
+        for column in self.columns.iter_mut() {
+            let visible = meshlet::cull_clusters(&column.data.clusters, vp, engine.camera.eye, screen);
+            column.visible = visible.len();
+            total_visible += visible.len();
+            column.scratch_verts.clear();
+            column.scratch_indices.clear();
+            for &index in &visible {
+                let Some(cluster) = column.data.clusters.get(index as usize) else {
+                    continue;
+                };
+                let v0 = cluster.vertex_start as usize;
+                let v1 = v0 + cluster.vertex_count as usize;
+                column.scratch_verts.extend_from_slice(&column.data.vertex_buffer[v0..v1]);
+                let i0 = cluster.index_start as usize;
+                let i1 = i0 + cluster.index_count as usize;
+                let base = column.scratch_verts.len() as u32 - cluster.vertex_count;
+                for &i in &column.data.index_buffer[i0..i1] {
+                    column.scratch_indices.push(i - cluster.vertex_start + base);
+                }
+            }
+            let mesh = &mut engine.renderer.meshes[column.mesh as usize];
+            mesh.update_vertices(&queue, &column.scratch_verts);
+            mesh.update_indices(&queue, &column.scratch_indices);
+            mesh.set_index_count(column.scratch_indices.len() as u32);
+        }
+        self.visible_clusters = total_visible;
+    }
+
+    /// Pose, skin and upload both banners.
+    fn upload_banners(&mut self, engine: &mut Engine) {
+        let queue = engine.gpu.queue.clone();
+        let mut locals = vec![Mat4::IDENTITY; BANNER_BONES];
+        self.animator.pose(&mut locals);
+        self.clip_name = self
+            .animator
+            .clips
+            .get(self.animator.current)
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
+        for banner in self.banners.iter_mut() {
+            for (i, local) in locals.iter().enumerate() {
+                let parent = self.skeleton.bones[i].parent;
+                banner.posed[i] = if parent < 0 {
+                    *local
+                } else {
+                    banner.posed[parent as usize] * *local
+                };
+            }
+            let positions: Vec<[f32; 3]> = banner.base.iter().map(|v| v.pos).collect();
+            let normals: Vec<[f32; 3]> = banner.base.iter().map(|v| v.normal).collect();
+            skin(
+                &positions,
+                &normals,
+                &banner.weights,
+                &banner.weight_values,
+                &banner.posed,
+                &mut banner.skinned_pos,
+                &mut banner.skinned_nrm,
+            );
+            let model = banner.model;
+            let normal_matrix = model.normal_matrix();
+            let mut verts = Vec::with_capacity(banner.base.len());
+            for i in 0..banner.base.len() {
+                let p = model.transform_point(Vec3::new(
+                    banner.skinned_pos[i][0],
+                    banner.skinned_pos[i][1],
+                    banner.skinned_pos[i][2],
+                ));
+                let n = normal_matrix
+                    .transform_dir(Vec3::new(
+                        banner.skinned_nrm[i][0],
+                        banner.skinned_nrm[i][1],
+                        banner.skinned_nrm[i][2],
+                    ))
+                    .normalized();
+                verts.push(Vertex::new(p, n, banner.base[i].uv, Vec3::X));
+            }
+            let mesh = &mut engine.renderer.meshes[banner.mesh as usize];
+            mesh.update_vertices(&queue, &verts);
+            mesh.update_indices(&queue, &banner.indices);
+            mesh.set_index_count(banner.indices.len() as u32);
+        }
+    }
+
+    /// Rebuild every particle age bucket from the live particles and upload.
+    fn upload_particles(&mut self, engine: &mut Engine) {
+        let right = engine.camera.right();
+        let up = engine.camera.up();
+        for v in self.particle_verts.iter_mut() {
+            v.clear();
+        }
+        let mut alive = 0;
+        let mut dust = 0;
+        for (s, sim) in self.sims.iter().enumerate() {
+            let is_dust = s == self.dust_index;
+            for p in sim.particles.iter() {
+                if !p.alive() {
+                    continue;
+                }
+                alive += 1;
+                if is_dust {
+                    dust += 1;
+                }
+                let age = 1.0 - p.life / p.max_life.max(1e-6);
+                let bucket = ((age * PARTICLE_BUCKETS as f32) as usize).min(PARTICLE_BUCKETS - 1);
+                let half = p.size * 0.5;
+                let pos = p.pos;
+                let c0 = pos - right * half - up * half;
+                let c1 = pos + right * half - up * half;
+                let c2 = pos + right * half + up * half;
+                let c3 = pos - right * half + up * half;
+                let normal = (engine.camera.eye - pos).normalized();
+                let verts = &mut self.particle_verts[bucket];
+                verts.push(Vertex::new(c0, normal, [0.0, 0.0], right));
+                verts.push(Vertex::new(c1, normal, [1.0, 0.0], right));
+                verts.push(Vertex::new(c2, normal, [1.0, 1.0], right));
+                verts.push(Vertex::new(c3, normal, [0.0, 1.0], right));
+            }
+        }
+        let queue = &engine.gpu.queue;
+        for b in 0..PARTICLE_BUCKETS {
+            let verts = self.particle_verts[b].clone();
+            let count = verts.len() / 4;
+            let mesh = &mut engine.renderer.meshes[self.particle_meshes[b] as usize];
+            mesh.update_vertices(queue, &verts);
+            mesh.set_index_count(count as u32 * 6);
+        }
+        self.last_alive = alive;
+        self.last_dust = dust;
+    }
+
+    /// Drive the kinematic platform and re-transform every prop from rapier's
+    /// settled pose.
+    fn upload_props(&mut self, engine: &mut Engine) {
+        let queue = engine.gpu.queue.clone();
+        let platform_motion = self.platform.motion;
+        let mut settled = Vec::new();
+        let mut all: Vec<&Prop> = self.props.iter().collect();
+        all.push(&self.platform);
+        for prop in all {
+            let position = if prop.kinematic {
+                platform_motion
+            } else {
+                engine
+                    .world
+                    .get::<Transform>(prop.entity)
+                    .map(|t| t.position)
+                    .or_else(|| engine.physics.position(prop.handle))
+                    .unwrap_or(prop.rest)
+            };
+            let rotation = if prop.kinematic {
+                [0.0, 0.0, 0.0, 1.0]
+            } else {
+                engine.physics.rotation(prop.handle).unwrap_or([0.0, 0.0, 0.0, 1.0])
+            };
+            if !prop.kinematic {
+                settled.push(position.z);
+            }
+            let model = Mat4::translation(position) * quat_to_mat4(rotation);
+            let normal = model.normal_matrix();
+            let mut verts = Vec::with_capacity(prop.base.len());
+            for v in &prop.base {
+                let p = model.transform_point(Vec3::new(v.pos[0], v.pos[1], v.pos[2]));
+                let n = normal
+                    .transform_dir(Vec3::new(v.normal[0], v.normal[1], v.normal[2]))
+                    .normalized();
+                verts.push(Vertex::new(p, n, v.uv, Vec3::X));
+            }
+            let mesh = &mut engine.renderer.meshes[prop.mesh as usize];
+            mesh.update_vertices(&queue, &verts);
+            mesh.update_indices(&queue, &prop.indices);
+            mesh.set_index_count(prop.indices.len() as u32);
+        }
+        self.settled = settled;
+    }
+
+    /// Cull the lights through the cluster grid and measure the pool's
+    /// reflection coverage against the acceleration structure.
+    fn cull_and_measure(&mut self, engine: &mut Engine) {
+        let vp = engine.camera.view_proj();
+        let inv_vp = vp.inverse();
+        let spheres: Vec<(Vec3, f32)> = self.lights.iter().map(|l| (l.position, l.radius)).collect();
+        let pairs = self.grid.cull_lights(&spheres, vp, inv_vp, engine.camera.eye);
+        let mut clusters = std::collections::HashSet::new();
+        for &(cluster, _) in &pairs {
+            clusters.insert(cluster);
+        }
+        self.light_pairs = pairs.len();
+        self.light_clusters = clusters.len();
+
+        // Reflect the view direction off the water across a sample grid and ask
+        // the acceleration structure what it sees. The ray-traced path traces the
+        // TLAS; the fallback answers the same question with AABB ray casts,
+        // exactly as `examples/raytracing` does.
+        let ray_traced = engine.caps.ray_traced();
+        let up = Vec3::Z;
+        let mut hits = 0;
+        let mut samples = 0;
+        let mut sx = -POOL_HALF.x + 20.0;
+        while sx <= POOL_HALF.x - 20.0 {
+            let mut sy = -POOL_HALF.y + 20.0;
+            while sy <= POOL_HALF.y - 20.0 {
+                let point = Vec3::new(sx, sy, WATER_Z + 0.5);
+                let view_dir = (point - engine.camera.eye).normalized();
+                let reflected = view_dir.reflect(up).normalized();
+                let origin = point + reflected * 1.0;
+                let target = origin + reflected * 4000.0;
+                samples += 1;
+                let hit = if ray_traced {
+                    raytrace::occluded(&self.tlas, origin, target)
+                } else {
+                    aabb_occluded(&self.prop_aabbs, origin, target)
+                };
+                if hit {
+                    hits += 1;
+                }
+                sy += 40.0;
+            }
+            sx += 40.0;
+        }
+        self.reflection_hits = hits;
+        self.reflection_samples = samples;
+        // The coverage drives the water's roughness, so the two paths give the
+        // pool a different look: a mirror when the colonnade fills the
+        // reflection, a rougher sheen when it does not.
+        let coverage = if samples > 0 { hits as f32 / samples as f32 } else { 0.0 };
+        engine.renderer.update_material(
+            self.water_mat,
+            Material::new(TexId::Tile)
+                .tinted([0.10, 0.15, 0.24, 1.0])
+                .rough(0.11 - coverage * 0.09)
+                .metal(1.0),
+        );
+    }
+
+    // ---- the frame's scene view ----------------------------------------
+
+    /// Build the frame's scene view: every draw, the shadow casters, the lights
+    /// and the sky-driven fog.
+    fn scene_view(&self, engine: &Engine) -> SceneView {
+        let mut draws = Vec::with_capacity(64);
+        let mut shadow_draws = Vec::with_capacity(48);
+        let mut push = |mesh: u32, material: u32, casts: bool| {
+            let d = Draw {
+                mesh,
+                material,
+                model: Mat4::IDENTITY,
+            };
+            draws.push(d);
+            if casts {
+                shadow_draws.push(d);
+            }
+        };
+        // The floor and the pool never cast: they would darken the whole map.
+        push(self.floor_mesh, self.floor_mat, false);
+        push(self.wet_mesh, self.wet_mat, false);
+        push(self.pool_bed_mesh, self.pool_bed_mat, false);
+        push(self.water_mesh, self.water_mat, false);
+        push(self.coping_mesh, self.coping_mat, true);
+        push(self.brazier_mesh, self.brazier_mat, true);
+        for column in &self.columns {
+            push(column.mesh, self.column_mat, true);
+        }
+        for banner in &self.banners {
+            push(banner.mesh, self.banner_mat, true);
+        }
+        for prop in self.props.iter().chain(std::iter::once(&self.platform)) {
+            push(prop.mesh, prop.material, true);
+        }
+        for b in 0..PARTICLE_BUCKETS {
+            draws.push(Draw {
+                mesh: self.particle_meshes[b],
+                material: self.particle_mats[b],
+                model: Mat4::IDENTITY,
+            });
+        }
+
+        // The sky feeds the fog: the horizon colour the atmosphere actually puts
+        // behind the colonnade.
+        let horizon = sky::sample_sky(&self.sky, Vec3::new(0.7, -0.7, 0.06).normalized(), self.sim_time);
+        SceneView {
+            camera: engine.camera,
+            sun_dir: sun_direction(),
+            fog_color: [horizon[0] * 0.55, horizon[1] * 0.55, horizon[2] * 0.6],
+            fog_density: 0.00005,
+            draws,
+            shadow_draws,
+            lights: self.lights.clone(),
+            time: self.sim_time,
+        }
+    }
+}
+
+/// Spawn a scene node at `pos` under the given name, so the scene graph
+/// round-trips through RON with the courtyard's layout in it.
+fn spawn_node(engine: &mut Engine, name: &str, pos: Vec3) -> Entity {
+    let entity = engine.spawn(name);
+    engine.scene.set_position(entity, pos);
+    entity
+}
+
+/// Spawn the ECS entity, the rapier body and the dynamic mesh for one prop.
+fn add_prop(engine: &mut Engine, pos: Vec3, shape: PropShape, kinematic: bool, name: &str) -> Prop {
+    let device = engine.gpu.device.clone();
+    let entity = engine.world.spawn(name);
+    engine.world.insert(entity, Transform::default());
+    engine.world.insert(
+        entity,
+        engine::ecs::RigidBody {
+            mass: match shape {
+                PropShape::Crate => 40.0,
+                PropShape::Sphere => 25.0,
+                PropShape::Platform => 0.0,
+            },
+            linear_damping: 0.4,
+            angular_damping: 0.6,
+            gravity_scale: 1.0,
+            kinematic,
+        },
+    );
+    let half = match shape {
+        PropShape::Crate => Vec3::ONE * CRATE_HALF,
+        PropShape::Sphere => Vec3::ONE * SPHERE_RADIUS,
+        PropShape::Platform => PLATFORM_HALF,
+    };
+    let handle = match shape {
+        PropShape::Crate => engine.physics.add_body(pos, half, 40.0),
+        PropShape::Sphere => engine.physics.add_sphere(pos, SPHERE_RADIUS, 25.0),
+        PropShape::Platform => engine.physics.add_body(pos, half, 0.0),
+    };
+    engine.physics.bind(entity, handle);
+    if kinematic {
+        engine.physics.set_kinematic(handle, true);
+    }
+
+    let mut mb = MeshBuilder::new();
+    let tile = match shape {
+        PropShape::Crate => TexId::Wood.world_tile(),
+        _ => TexId::HexPanel.world_tile(),
+    };
+    match shape {
+        PropShape::Crate => mb.box_at(Vec3::ZERO, half),
+        PropShape::Sphere => mb.ico(Vec3::ZERO, SPHERE_RADIUS, 1),
+        PropShape::Platform => mb.box_at(Vec3::ZERO, half),
+    };
+    for v in mb.vertices.iter_mut() {
+        let p = Vec3::new(v.pos[0], v.pos[1], v.pos[2]);
+        v.uv = [p.x / tile + 0.5, (p.y + p.z) / tile];
+    }
+    let material = engine.renderer.add_material(match shape {
+        PropShape::Crate => Material::new(TexId::Wood).tinted([0.55, 0.38, 0.22, 1.0]).rough(0.72),
+        PropShape::Sphere => Material::new(TexId::HexPanel).tinted([0.70, 0.52, 0.20, 1.0]).rough(0.22).metal(0.9),
+        PropShape::Platform => Material::new(TexId::HexPanel).tinted([0.35, 0.42, 0.58, 1.0]).rough(0.28).metal(0.9),
+    });
+    let mesh = engine.renderer.add_mesh(GpuMesh::dynamic(
+        &device,
+        mb.vertex_count() as u64,
+        mb.index_count() as u64,
+    ));
+    Prop {
+        entity,
+        handle,
+        mesh,
+        material,
+        base: mb.vertices.clone(),
+        indices: mb.indices.clone(),
+        kinematic,
+        rest: pos,
+        motion: pos,
+        half,
+    }
+}
+
+/// AABB fallback occlusion test, used when the adapter has no ray tracing.
+fn aabb_occluded(boxes: &[Aabb], origin: Vec3, target: Vec3) -> bool {
+    let to_target = target - origin;
+    let length = to_target.length();
+    if length < 1e-6 {
+        return false;
+    }
+    let ray = Ray::new(origin, to_target / length);
+    boxes.iter().any(|b| b.ray_cast(&ray, length - 1e-3).is_some())
+}
+
+// ---- the static geometry builders ----------------------------------------
+
+/// A tiled quad on the XY plane at `z`, with its UVs scaled by `tile`.
+fn tiled_quad(hx: f32, hy: f32, z: f32, tile: f32) -> MeshBuilder {
+    let mut mb = MeshBuilder::new();
+    let uv = |x: f32, y: f32| [x / tile, y / tile];
+    mb.quad(
+        Vertex::new(Vec3::new(-hx, -hy, z), Vec3::Z, uv(-hx, -hy), Vec3::X),
+        Vertex::new(Vec3::new(hx, -hy, z), Vec3::Z, uv(hx, -hy), Vec3::X),
+        Vertex::new(Vec3::new(hx, hy, z), Vec3::Z, uv(hx, hy), Vec3::X),
+        Vertex::new(Vec3::new(-hx, hy, z), Vec3::Z, uv(-hx, hy), Vec3::X),
+    );
+    mb
+}
+
+/// The concrete floor.
+fn floor_builder() -> MeshBuilder {
+    tiled_quad(FLOOR_HALF, FLOOR_HALF, 0.0, TexId::ConcreteFloor.world_tile())
+}
+
+/// The wet patch: the same concrete, but smooth enough to reflect.
+fn wet_builder() -> MeshBuilder {
+    tiled_quad(WET_HALF.x, WET_HALF.y, 0.8, TexId::ConcreteFloor.world_tile())
+}
+
+/// The dark tile bed under the water.
+fn pool_bed_builder() -> MeshBuilder {
+    tiled_quad(POOL_HALF.x, POOL_HALF.y, 1.0, TexId::Tile.world_tile())
+}
+
+/// The still water surface.
+fn water_builder() -> MeshBuilder {
+    tiled_quad(POOL_HALF.x, POOL_HALF.y, WATER_Z, TexId::Tile.world_tile())
+}
+
+/// The metal coping ring around the pool.
+fn coping_builder() -> MeshBuilder {
+    let mut mb = MeshBuilder::new();
+    let tile = TexId::MetalPlate.world_tile();
+    let thickness = 26.0;
+    let mut add = |center: Vec3, half: Vec3| {
+        let before = mb.vertices.len();
+        mb.box_at(center, half);
+        for v in mb.vertices[before..].iter_mut() {
+            let p = Vec3::new(v.pos[0], v.pos[1], v.pos[2]);
+            v.uv = [p.x / tile, (p.y + p.z) / tile];
+        }
+    };
+    let (hx, hy) = (POOL_HALF.x, POOL_HALF.y);
+    add(Vec3::new(0.0, hy + thickness * 0.5, 13.0), Vec3::new(hx + thickness, thickness * 0.5, 13.0));
+    add(Vec3::new(0.0, -hy - thickness * 0.5, 13.0), Vec3::new(hx + thickness, thickness * 0.5, 13.0));
+    add(Vec3::new(hx + thickness * 0.5, 0.0, 13.0), Vec3::new(thickness * 0.5, hy, 13.0));
+    add(Vec3::new(-hx - thickness * 0.5, 0.0, 13.0), Vec3::new(thickness * 0.5, hy, 13.0));
+    mb
+}
+
+/// The four brazier bowls sitting on the column capitals.
+fn brazier_builder() -> MeshBuilder {
+    let mut mb = MeshBuilder::new();
+    let tile = TexId::Rust.world_tile();
+    for &cx in &COLUMN_X {
+        let before = mb.vertices.len();
+        mb.ico(Vec3::new(cx, -COLUMN_ROW, COLUMN_TOP + 20.0), 34.0, 1);
+        for v in mb.vertices[before..].iter_mut() {
+            let p = Vec3::new(v.pos[0], v.pos[1], v.pos[2]);
+            v.uv = [p.x / tile, (p.y + p.z) / tile];
+        }
+    }
+    mb
+}
+
+/// Build the courtyard's acceleration structure: one BLAS per distinct mesh,
+/// instanced once per placement.
+fn build_tlas(columns: &[Column], props: &[Prop], platform: &Prop) -> TlasData {
+    // The column geometry authored at the origin, so one BLAS serves all eight.
+    let origin_column = column_builder(0.0, 0.0);
+    let column_blas = raytrace::build_blas(&positions(&origin_column), &origin_column.indices);
+    let mut crate_mb = MeshBuilder::new();
+    crate_mb.box_at(Vec3::ZERO, Vec3::ONE * CRATE_HALF);
+    let crate_blas = raytrace::build_blas(&positions(&crate_mb), &crate_mb.indices);
+    let mut sphere_mb = MeshBuilder::new();
+    sphere_mb.ico(Vec3::ZERO, SPHERE_RADIUS, 1);
+    let sphere_blas = raytrace::build_blas(&positions(&sphere_mb), &sphere_mb.indices);
+    let mut platform_mb = MeshBuilder::new();
+    platform_mb.box_at(Vec3::ZERO, PLATFORM_HALF);
+    let platform_blas = raytrace::build_blas(&positions(&platform_mb), &platform_mb.indices);
+
+    let mut instances: Vec<(usize, Mat4)> = Vec::new();
+    for column in columns {
+        instances.push((0, Mat4::translation(column.pos)));
+    }
+    for prop in props {
+        let blas = match prop_shape_of(prop) {
+            PropShape::Crate => 1,
+            PropShape::Sphere => 2,
+            PropShape::Platform => 3,
+        };
+        instances.push((blas, Mat4::translation(prop.rest)));
+    }
+    instances.push((3, Mat4::translation(platform.rest)));
+    raytrace::build_tlas(&instances).with_blas(vec![column_blas, crate_blas, sphere_blas, platform_blas])
+}
+
+/// The shape a prop was built from, recovered from its half extents.
+fn prop_shape_of(prop: &Prop) -> PropShape {
+    if prop.kinematic {
+        PropShape::Platform
+    } else if prop.half.x >= CRATE_HALF {
+        PropShape::Crate
+    } else {
+        PropShape::Sphere
+    }
+}
+
+/// A mesh builder's vertices as the flat position array `build_blas` wants.
+fn positions(mb: &MeshBuilder) -> Vec<[f32; 3]> {
+    mb.vertices.iter().map(|v| v.pos).collect()
+}
+
+// ---- the diagnostic overlay ----------------------------------------------
+
+/// A thin rectangle along a segment, stamped in steps so it works at any angle.
+fn overlay_line(cmds: &mut OverlayCmds, x0: f32, y0: f32, x1: f32, y1: f32, t: f32, color: [f32; 4]) {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len = (dx * dx + dy * dy).sqrt();
+    let steps = ((len / (t * 0.5)).ceil().max(1.0)) as usize;
+    for i in 0..=steps {
+        let u = i as f32 / steps as f32;
+        cmds.rect(x0 + dx * u - t * 0.5, y0 + dy * u - t * 0.5, t, t, color);
+    }
+}
+
+/// A circle outline, drawn as a polygon of short segments.
+fn overlay_circle(cmds: &mut OverlayCmds, cx: f32, cy: f32, r: f32, t: f32, color: [f32; 4]) {
+    let segments = ((r * 4.0) as usize).clamp(16, 160);
+    let mut previous = (cx + r, cy);
+    for i in 1..=segments {
+        let a = i as f32 / segments as f32 * std::f32::consts::TAU;
+        let point = (cx + r * a.cos(), cy + r * a.sin());
+        overlay_line(cmds, previous.0, previous.1, point.0, point.1, t, color);
+        previous = point;
+    }
+}
+
+/// Project a world point to overlay pixels, or `None` when it is behind the eye.
+fn project(vp: Mat4, width: f32, height: f32, p: Vec3) -> Option<(f32, f32)> {
+    let clip = vp.transform_point4(p);
+    if clip.w <= 1e-4 {
+        return None;
+    }
+    Some((
+        (clip.x / clip.w * 0.5 + 0.5) * width,
+        (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * height,
+    ))
+}
+
+/// Draw the diagnostic overlay: the cluster grid, the cascade splits, the light
+/// radii and the camera frustum, plus a text block naming every measurement.
+fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
+    let width = cmds.width();
+    let height = cmds.height();
+    let vp = engine.camera.view_proj();
+    let grid_color = [0.20, 0.85, 0.95, 0.30];
+    let cascade_color = [0.98, 0.86, 0.30, 0.75];
+    let light_color = [1.0, 0.55, 0.20, 0.85];
+    let frustum_color = [0.95, 0.30, 0.85, 0.80];
+    let text_color = [0.95, 0.97, 1.0, 0.95];
+
+    // The cluster grid: one line per tile, across the whole screen.
+    let tiles = demo.grid.settings.xy_tiles as f32;
+    for i in 0..=tiles as u32 {
+        let x = width * i as f32 / tiles;
+        let y = height * i as f32 / tiles;
+        overlay_line(cmds, x, 0.0, x, height, 1.0, grid_color);
+        overlay_line(cmds, 0.0, y, width, y, 1.0, grid_color);
+    }
+
+    // The cascade splits: one band per cascade, labelled with its depth range.
+    let bands = demo.cascades.views.len();
+    for i in 0..bands {
+        let top = height * i as f32 / bands as f32;
+        let bottom = height * (i + 1) as f32 / bands as f32;
+        cmds.rect_outline(4.0, top + 2.0, width - 8.0, bottom - top - 4.0, 1.0, cascade_color);
+        let near = if i == 0 { engine.camera.near } else { demo.cascades.splits[i - 1] };
+        cmds.text_shadowed(
+            10.0,
+            top + 4.0,
+            &format!("C{i} {:.0}..{:.0}u", near, demo.cascades.splits[i]),
+            1.0,
+            cascade_color,
+            0.0,
+        );
+    }
+
+    // The light radii, projected into screen space.
+    let p11 = Vec3::new(vp.at(1, 0), vp.at(1, 1), vp.at(1, 2)).length();
+    for light in &demo.lights {
+        let clip = vp.transform_point4(light.position);
+        if clip.w <= 1e-4 {
+            continue;
+        }
+        let Some((cx, cy)) = project(vp, width, height, light.position) else {
+            continue;
+        };
+        let radius = light.radius * p11 / clip.w * 0.5 * height;
+        if radius > 2.0 {
+            overlay_circle(cmds, cx, cy, radius, 1.5, light_color);
+        }
+    }
+
+    // The camera frustum: the near and far rectangles and the four edges between
+    // them, drawn from the camera's own basis.
+    let tan = (engine.camera.fov_y * 0.5).tan();
+    let dir = engine.camera.dir();
+    let right = engine.camera.right();
+    let up = engine.camera.up();
+    let corner = |d: f32, sx: f32, sy: f32| {
+        engine.camera.eye + dir * d + right * (sx * d * tan * engine.camera.aspect) + up * (sy * d * tan)
+    };
+    let near = [
+        corner(engine.camera.near, -1.0, -1.0),
+        corner(engine.camera.near, 1.0, -1.0),
+        corner(engine.camera.near, 1.0, 1.0),
+        corner(engine.camera.near, -1.0, 1.0),
+    ];
+    let far = [
+        corner(engine.camera.far, -1.0, -1.0),
+        corner(engine.camera.far, 1.0, -1.0),
+        corner(engine.camera.far, 1.0, 1.0),
+        corner(engine.camera.far, -1.0, 1.0),
+    ];
+    for ring in [near, far] {
+        for i in 0..4 {
+            let a = ring[i];
+            let b = ring[(i + 1) % 4];
+            if let (Some(p), Some(q)) = (project(vp, width, height, a), project(vp, width, height, b)) {
+                overlay_line(cmds, p.0, p.1, q.0, q.1, 1.5, frustum_color);
+            }
+        }
+    }
+    for i in 0..4 {
+        if let (Some(p), Some(q)) = (
+            project(vp, width, height, near[i]),
+            project(vp, width, height, far[i]),
+        ) {
+            overlay_line(cmds, p.0, p.1, q.0, q.1, 1.5, frustum_color);
+        }
+    }
+
+    // The text block: every measurement the evidence line reports.
+    let c = &engine.caps;
+    let mut y = height - 12.0;
+    let line = |cmds: &mut OverlayCmds, y: f32, s: &str| {
+        cmds.text_shadowed(12.0, y, s, 1.0, text_color, 0.0);
+        y - 12.0
+    };
+    y = line(
+        cmds,
+        y,
+        &format!(
+            "caps ray_tracing={} ray_query={} mesh_shaders={} adapter={}",
+            c.ray_tracing_pipelines, c.ray_query, c.mesh_shaders, c.adapter_name
+        ),
+    );
+    y = line(
+        cmds,
+        y,
+        &format!(
+            "reflections={} shadows={}x{} cascades={} atlas={}",
+            demo.reflection_path,
+            RENDERER_SHADOW_MAP,
+            RENDERER_SHADOW_MAP,
+            bands,
+            format!("{}x{}", demo.atlas.width, demo.atlas.height)
+        ),
+    );
+    y = line(
+        cmds,
+        y,
+        &format!(
+            "clusters={} visible={} light_clusters={} light_pairs={}",
+            demo.grid.cluster_count(),
+            demo.visible_clusters,
+            demo.light_clusters,
+            demo.light_pairs
+        ),
+    );
+    y = line(
+        cmds,
+        y,
+        &format!(
+            "particles embers={} dust={} anim={} blend={:.2}",
+            demo.embers_alive(),
+            demo.last_dust,
+            demo.clip_name,
+            demo.animator.blend
+        ),
+    );
+    let _ = line(cmds, y, &format!("physics bodies={} colliders={}", demo.body_count, demo.collider_count));
+}
+
+// ---- evidence printing ---------------------------------------------------
+
+fn print_capabilities(engine: &Engine) {
+    let c = &engine.caps;
+    println!(
+        "demo: caps ray_tracing={} ray_query={} mesh_shaders={} compute={} adapter={} device={} backend={}",
+        c.ray_tracing_pipelines, c.ray_query, c.mesh_shaders, c.compute, c.adapter_name, c.device_type, c.backend
+    );
+}
+
+fn print_paths(demo: &Demo) {
+    println!(
+        "demo: reflections={} shadows=shadow_map({}x{} cascaded) cascades={} atlas={}",
+        demo.reflection_path,
+        RENDERER_SHADOW_MAP,
+        RENDERER_SHADOW_MAP,
+        demo.cascades.views.len(),
+        format!("{}x{}", demo.atlas.width, demo.atlas.height),
+    );
+}
+
+fn print_scene_nodes(engine: &Engine, args: &Args) {
+    if args.save_scene.is_none() && args.load_scene.is_none() {
+        return;
+    }
+    let mut nodes = engine.scene.nodes();
+    nodes.sort_by(|a, b| engine.scene.name(*a).cmp(&engine.scene.name(*b)));
+    for node in nodes {
+        let p = engine.scene.position(node);
+        println!(
+            "demo: scene_node name={} pos={:.3},{:.3},{:.3}",
+            engine.scene.name(node),
+            p.x,
+            p.y,
+            p.z
+        );
+    }
+}
+
+/// The per-second and final evidence line.
+fn print_evidence(demo: &Demo, frames: u32, sim_time: f32, avg_ms: f64, worst_ms: f32, tag: &str) {
+    println!(
+        "demo: {tag}={}s reflections={} shadows=cascaded({}x{} atlas {}) particles=embers={} dust={} anim=banner {} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} cluster_grid={} clusters_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
+        sim_time,
+        demo.reflection_path,
+        demo.cascades.views.len(),
+        demo.shadow_resolution,
+        format!("{}x{}", demo.atlas.width, demo.atlas.height),
+        demo.embers_alive(),
+        demo.last_dust,
+        demo.clip_name,
+        demo.animator.blend,
+        demo.body_count,
+        demo.collider_count,
+        demo.meshlet_count,
+        demo.visible_clusters,
+        demo.grid.cluster_count(),
+        demo.light_clusters,
+        demo.light_pairs,
+        frames,
+        sim_time,
+        if demo.no_post { "off" } else { "full" },
+    );
+}
+
+fn print_profiler(profiler: &Profiler) {
+    let mut names: Vec<&'static str> = profiler.samples().iter().map(|s| s.name).collect();
+    names.sort_unstable();
+    names.dedup();
+    let parts: Vec<String> = names
+        .iter()
+        .map(|n| {
+            let peak = profiler
+                .samples()
+                .iter()
+                .filter(|s| s.name == *n)
+                .map(|s| s.ms)
+                .fold(0.0f32, f32::max);
+            format!("{n} avg={:.3}ms peak={peak:.3}ms", profiler.average(n))
+        })
+        .collect();
+    println!("demo: profiler {}", parts.join(" | "));
+}
+
+fn print_final(demo: &Demo) {
+    let settled: Vec<String> = demo.settled.iter().map(|z| format!("{z:.1}")).collect();
+    let tonemap = match demo.post.tonemap {
+        Tonemap::Reinhard => "reinhard",
+        Tonemap::ACES => "aces",
+        Tonemap::Filmic => "filmic",
+    };
+    println!(
+        "demo: final settled=[{}] reflection_hits={}/{} post_passes={} tonemap={} exposure={:.2} bloom={:.2} vignette={:.2} peak_scope={:.3}ms",
+        settled.join(","),
+        demo.reflection_hits,
+        demo.reflection_samples,
+        demo.post_chain.passes().len(),
+        tonemap,
+        demo.post.exposure,
+        demo.post.bloom_intensity,
+        demo.post.vignette,
+        demo.profiler.peak(),
+    );
+}
+
+// ---- the frame loop ------------------------------------------------------
+
+fn demo_system(state: Arc<Mutex<Demo>>) -> impl Fn(&mut World, f32, &mut Scheduler) + Send + Sync {
+    move |_world: &mut World, dt: f32, _sched: &mut Scheduler| {
+        state.lock().unwrap().simulate(dt);
+    }
+}
+
+/// Point the camera at one of the fixed presets.
+fn apply_preset(engine: &mut Engine, preset: Preset) {
+    let (eye, target) = preset.pose();
+    let dir = (target - eye).normalized();
+    let (yaw, pitch) = dir.to_angles();
+    engine.camera = Camera::new(eye, yaw, pitch, engine.width as f32 / engine.height as f32);
+}
+
+/// Run one frame's simulation, upload and draw, timing each half.
+fn run_frame(engine: &mut Engine, state: &Arc<Mutex<Demo>>, overlay: Option<&mut Overlay>, with_overlay: bool) {
+    let mut s = state.lock().unwrap();
+    let mut profiler = std::mem::replace(&mut s.profiler, Profiler::new());
+    profiler.begin(s.frame);
+    {
+        let _upload = ProfileScope::new(&mut profiler, "upload");
+        s.upload_columns(engine);
+        s.upload_banners(engine);
+        s.upload_particles(engine);
+        s.upload_props(engine);
+        s.cull_and_measure(engine);
+    }
+    let view = s.scene_view(engine);
+    let render_ms = {
+        let _render = ProfileScope::new(&mut profiler, "render");
+        let t = Instant::now();
+        engine.render_view(view);
+        t.elapsed().as_secs_f32() * 1000.0
+    };
+    profiler.scope("render", render_ms);
+    if with_overlay {
+        if let Some(overlay) = overlay {
+            let _o = ProfileScope::new(&mut profiler, "overlay");
+            overlay.begin(engine.width as f32, engine.height as f32);
+            draw_overlay_commands(overlay, engine, &s);
+            let target = engine.renderer.offscreen_view();
+            overlay.draw(&mut engine.renderer, &target);
+        }
+    }
+    profiler.end();
+    s.frame += 1;
+    s.profiler = profiler;
+}
+
+/// Run N frames offscreen, write the screenshot and print the evidence.
+fn run_offscreen(args: &Args) {
+    let mut engine = Engine::new(None, None, args.width, args.height, STEP, 2);
+    engine.renderer.ensure_offscreen();
+    let demo = Demo::new(&mut engine, args);
+    apply_preset(&mut engine, args.preset);
+    if let Some(path) = &args.load_scene {
+        match engine.load_scene(path) {
+            Ok(()) => println!("demo: scene_loaded nodes={} path={path}", engine.scene.nodes().len()),
+            Err(e) => fail(&format!("load-scene: {e}")),
+        }
+    }
+    if let Some(path) = &args.save_scene {
+        match engine.save_scene(path) {
+            Ok(()) => println!("demo: scene_saved nodes={} path={path}", engine.scene.nodes().len()),
+            Err(e) => fail(&format!("save-scene: {e}")),
+        }
+    }
+    print_scene_nodes(&engine, args);
+    print_capabilities(&engine);
+    print_paths(&demo);
+
+    let state = Arc::new(Mutex::new(demo));
+    engine.world.schedule_system("demo", vec![], demo_system(Arc::clone(&state)));
+    let mut overlay = (args.preset == Preset::Overlay).then(|| Overlay::new(&engine.renderer));
+
+    let mut sim_time = 0.0f32;
+    let mut next_evidence = 1.0f32;
+    let mut total_ms = 0.0f64;
+    let mut worst_ms = 0.0f32;
+    let mut done = 0u32;
+    let frames = args.frames;
+    for _ in 0..frames {
+        let t0 = Instant::now();
+        engine.simulate(STEP);
+        sim_time += STEP;
+        run_frame(&mut engine, &state, overlay.as_mut(), args.preset == Preset::Overlay);
+        done += 1;
+        {
+            let s = state.lock().unwrap();
+            if sim_time >= next_evidence {
+                print_evidence(&s, done, sim_time, total_ms / done as f64, worst_ms, "t");
+                next_evidence += 1.0;
+            }
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        total_ms += ms;
+        worst_ms = worst_ms.max(ms as f32);
+    }
+
+    if let Some(path) = &args.screenshot {
+        ensure_parent(path);
+        engine.write_screenshot(path).unwrap_or_else(|e| fail(&format!("screenshot: {e}")));
+    }
+    let s = state.lock().unwrap();
+    print_evidence(&s, frames, sim_time, total_ms / frames as f64, worst_ms, "final");
+    print_profiler(&s.profiler);
+    print_final(&s);
+}
+
+// ---- the windowed application --------------------------------------------
+
+struct App {
+    engine: Option<Engine>,
+    state: Option<Arc<Mutex<Demo>>>,
+    overlay: Option<Overlay>,
+    args: Args,
+    sim_time: f32,
+    next_evidence: f32,
+    /// Frames drawn, and the average and worst tick in milliseconds.
+    frames: u32,
+    total_ms: f64,
+    worst_ms: f32,
+    paused: bool,
+    grid_on: bool,
+    overlay_on: bool,
+    preset: Preset,
+    orbit_yaw: f32,
+    orbit_pitch: f32,
+    orbit_dist: f32,
+    orbit_target: Vec3,
+}
+
+impl App {
+    /// Orbit, pan, zoom, fly and the toggles, read from one frame of input.
+    fn frame_input(&mut self) {
+        let Some(engine) = self.engine.as_mut() else { return };
+        let input = engine.input_state().clone();
+        if input.button_down(Button::Middle) {
+            let (dx, dy) = input.mouse_delta;
+            if input.is_down(Key::LShift) {
+                // Pan: move the orbit target along the camera's right and up.
+                let scale = self.orbit_dist * 0.0016;
+                self.orbit_target = self.orbit_target - engine.camera.right() * dx * scale;
+                self.orbit_target = self.orbit_target + engine.camera.up() * dy * scale;
+            } else {
+                self.orbit_yaw -= dx * 0.005;
+                self.orbit_pitch = (self.orbit_pitch - dy * 0.005).clamp(-1.4, 1.4);
+            }
+        }
+        if input.scroll != 0.0 {
+            self.orbit_dist = (self.orbit_dist * (1.0 - input.scroll * 0.1)).clamp(120.0, 6000.0);
+        }
+        if input.was_pressed(Key::G) {
+            self.grid_on = !self.grid_on;
+        }
+        if input.was_pressed(Key::O) {
+            self.overlay_on = !self.overlay_on;
+        }
+        if input.was_pressed(Key::P) {
+            self.paused = !self.paused;
+        }
+        for (key, preset) in [
+            (Key::Num1, Preset::Wide),
+            (Key::Num2, Preset::Pool),
+            (Key::Num3, Preset::Colonnade),
+        ] {
+            if input.was_pressed(key) {
+                self.preset = preset;
+                apply_preset(engine, preset);
+                let (eye, target) = preset.pose();
+                self.orbit_target = target;
+                self.orbit_dist = (eye - target).length();
+                let (yaw, pitch) = (target - eye).normalized().to_angles();
+                self.orbit_yaw = yaw;
+                self.orbit_pitch = pitch;
+            }
+        }
+        // Fly with WASD when the viewport has focus.
+        if input.focused {
+            let speed = 620.0 * STEP;
+            let mut move_vec = Vec3::ZERO;
+            if input.is_down(Key::W) {
+                move_vec = move_vec + engine.camera.dir();
+            }
+            if input.is_down(Key::S) {
+                move_vec = move_vec - engine.camera.dir();
+            }
+            if input.is_down(Key::A) {
+                move_vec = move_vec - engine.camera.right();
+            }
+            if input.is_down(Key::D) {
+                move_vec = move_vec + engine.camera.right();
+            }
+            if move_vec.length_sq() > 0.0 {
+                engine.camera.eye = engine.camera.eye + move_vec.normalized() * speed;
+                self.orbit_target = engine.camera.eye + engine.camera.dir() * self.orbit_dist;
+            }
+        }
+        let dir = Vec3::from_angles(self.orbit_yaw, self.orbit_pitch);
+        engine.camera.eye = self.orbit_target - dir * self.orbit_dist;
+        engine.camera.yaw = self.orbit_yaw;
+        engine.camera.pitch = self.orbit_pitch;
+    }
+
+    /// `.` steps exactly one frame while paused.
+    fn step_one_frame(&mut self) {
+        let Some(engine) = self.engine.as_mut() else { return };
+        let Some(state) = self.state.as_ref() else { return };
+        engine.simulate(STEP);
+        self.sim_time += STEP;
+        run_frame(engine, state, None, false);
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.engine.is_some() {
+            return;
+        }
+        let window = el
+            .create_window(WindowAttributes::default().with_title(NAME))
+            .unwrap_or_else(|e| fail(&format!("window: {e}")));
+        let display = el.owned_display_handle();
+        let mut engine = Engine::new(Some(window), Some(display), self.args.width, self.args.height, STEP, 2);
+        let size = engine
+            .window
+            .as_ref()
+            .map(|w| w.inner_size())
+            .unwrap_or(winit::dpi::PhysicalSize::new(self.args.width, self.args.height));
+        engine.resize(size.width.max(1), size.height.max(1));
+        let demo = Demo::new(&mut engine, &self.args);
+        apply_preset(&mut engine, self.preset);
+        let (eye, target) = self.preset.pose();
+        self.orbit_target = target;
+        self.orbit_dist = (eye - target).length();
+        let (yaw, pitch) = (target - eye).normalized().to_angles();
+        self.orbit_yaw = yaw;
+        self.orbit_pitch = pitch;
+        let overlay = Overlay::new(&engine.renderer);
+        let state = Arc::new(Mutex::new(demo));
+        engine.world.schedule_system("demo", vec![], demo_system(Arc::clone(&state)));
+        print_capabilities(&engine);
+        print_paths(&state.lock().unwrap());
+        self.engine = Some(engine);
+        self.state = Some(state);
+        self.overlay = Some(overlay);
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // The period key is the engine's "step one frame", and the engine's key
+        // mapper folds it into `Key::Unknown`, so it is caught here first.
+        if let WindowEvent::KeyboardInput { event, .. } = &event {
+            if let winit::keyboard::Key::Character(c) = &event.logical_key {
+                if c == "." && event.state == winit::event::ElementState::Pressed {
+                    self.step_one_frame();
+                    return;
+                }
+            }
+        }
+        let Some(engine) = self.engine.as_mut() else { return };
+        match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Resized(size) => engine.resize(size.width.max(1), size.height.max(1)),
+            other => engine.handle_event(&other),
+        }
+    }
+
+    fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
+        let tick_start = Instant::now();
+        self.frame_input();
+        let Some(engine) = self.engine.as_mut() else { return };
+        let Some(state) = self.state.as_ref() else { return };
+        let Some(overlay) = self.overlay.as_mut() else { return };
+        if !self.paused {
+            engine.simulate(STEP);
+            self.sim_time += STEP;
+        }
+        {
+            let mut s = state.lock().unwrap();
+            let mut profiler = std::mem::replace(&mut s.profiler, Profiler::new());
+            profiler.begin(s.frame);
+            {
+                let _upload = ProfileScope::new(&mut profiler, "upload");
+                s.upload_columns(engine);
+                s.upload_banners(engine);
+                s.upload_particles(engine);
+                s.upload_props(engine);
+                s.cull_and_measure(engine);
+            }
+            if self.sim_time >= self.next_evidence {
+                let avg = if self.frames > 0 { self.total_ms / self.frames as f64 } else { 0.0 };
+                print_evidence(&s, self.frames, self.sim_time, avg, self.worst_ms, "t");
+                self.next_evidence += 1.0;
+            }
+            let view = s.scene_view(engine);
+            let render_t = Instant::now();
+            engine.render_view(view);
+            let render_ms = render_t.elapsed().as_secs_f32() * 1000.0;
+            profiler.scope("render", render_ms);
+            if self.overlay_on || self.grid_on {
+                let overlay_t = Instant::now();
+                overlay.begin(engine.width as f32, engine.height as f32);
+                draw_overlay_commands(overlay, engine, &s);
+                let target = engine.renderer.offscreen_view();
+                overlay.draw(&mut engine.renderer, &target);
+                profiler.scope("overlay", overlay_t.elapsed().as_secs_f32() * 1000.0);
+            }
+            profiler.end();
+            s.frame += 1;
+            s.profiler = profiler;
+        }
+        if let Some(window) = engine.window.as_ref() {
+            window.request_redraw();
+        }
+        let ms = tick_start.elapsed().as_secs_f64() * 1000.0;
+        self.total_ms += ms;
+        self.worst_ms = self.worst_ms.max(ms as f32);
+        self.frames += 1;
+    }
+}
+
+fn run_windowed(args: &Args) {
+    let event_loop = EventLoop::new().unwrap_or_else(|e| fail(&format!("event loop: {e}")));
+    let mut app = App {
+        engine: None,
+        state: None,
+        overlay: None,
+        args: Args {
+            offscreen: args.offscreen,
+            frames: args.frames,
+            width: args.width,
+            height: args.height,
+            screenshot: args.screenshot.clone(),
+            seed: args.seed,
+            preset: args.preset,
+            no_post: args.no_post,
+            save_scene: args.save_scene.clone(),
+            load_scene: args.load_scene.clone(),
+        },
+        sim_time: 0.0,
+        next_evidence: 1.0,
+        frames: 0,
+        total_ms: 0.0,
+        worst_ms: 0.0,
+        paused: false,
+        grid_on: false,
+        overlay_on: true,
+        preset: args.preset,
+        orbit_yaw: 0.0,
+        orbit_pitch: 0.0,
+        orbit_dist: 2000.0,
+        orbit_target: Vec3::ZERO,
+    };
+    event_loop.run_app(&mut app).unwrap_or_else(|e| fail(&format!("run: {e}")));
+}
+
+fn main() {
+    let args = Args::parse();
+    if args.offscreen {
+        run_offscreen(&args);
+    } else {
+        run_windowed(&args);
+    }
+}

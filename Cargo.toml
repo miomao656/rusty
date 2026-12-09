@@ -4,6 +4,7 @@ members = [
     "crates/engine",
     "crates/editor",
     "examples/cube",
+    "examples/demo",
     "examples/particles",
     "examples/animation",
     "examples/raytracing",
