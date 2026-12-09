@@ -333,6 +333,70 @@ impl GpuMesh {
             bounds: mb.bounds(),
         }
     }
+
+    /// A mesh with headroom for per-frame updates: a vertex buffer sized for
+    /// `vertices` vertices and an index buffer sized for `indices` indices, both
+    /// writable every frame, with `index_count` starting at zero. The caller
+    /// fills the buffers with [`GpuMesh::update_vertices`] and
+    /// [`GpuMesh::update_indices`] each frame and sets `index_count` to the
+    /// number of indices actually drawn. This is the same dynamic pattern the
+    /// overlay uses for its quad buffer.
+    pub fn dynamic(device: &wgpu::Device, vertices: u64, indices: u64) -> GpuMesh {
+        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dynamic mesh vertices"),
+            size: (vertices * std::mem::size_of::<Vertex>() as u64).max(4),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dynamic mesh indices"),
+            size: (indices * 4).max(4),
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        GpuMesh {
+            vertex_buffer,
+            index_buffer,
+            index_count: 0,
+            bounds: Aabb::empty(),
+        }
+    }
+
+    /// Rewrite the vertex buffer. Silently drops vertices that do not fit.
+    pub fn update_vertices(&self, queue: &wgpu::Queue, vertices: &[Vertex]) {
+        let stride = std::mem::size_of::<Vertex>() as u64;
+        let capacity = self.vertex_buffer.size() / stride;
+        let n = (vertices.len() as u64).min(capacity) as usize;
+        if n == 0 {
+            return;
+        }
+        queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices[..n]));
+    }
+
+    /// Rewrite the index buffer. Silently drops indices that do not fit.
+    pub fn update_indices(&self, queue: &wgpu::Queue, indices: &[u32]) {
+        let capacity = self.index_buffer.size() / 4;
+        let n = (indices.len() as u64).min(capacity) as usize;
+        if n == 0 {
+            return;
+        }
+        queue.write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&indices[..n]));
+    }
+
+    /// Set how many indices are drawn.
+    pub fn set_index_count(&mut self, count: u32) {
+        self.index_count = count;
+    }
+
+    /// The vertex capacity, in vertices.
+    pub fn vertex_capacity(&self) -> u64 {
+        self.vertex_buffer.size() / std::mem::size_of::<Vertex>() as u64
+    }
+
+    /// The index capacity, in indices.
+    pub fn index_capacity(&self) -> u64 {
+        self.index_buffer.size() / 4
+    }
 }
 
 #[cfg(test)]
@@ -444,5 +508,69 @@ mod tests {
         let b = mb.bounds();
         assert!((b.max.x - 2.0).abs() < 1e-4, "{:?}", b);
         assert!((b.max.y - 1.0).abs() < 1e-4, "{:?}", b);
+    }
+}
+#[cfg(test)]
+mod dynamic_tests {
+    use super::*;
+
+    fn device() -> (wgpu::Device, wgpu::Queue) {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .expect("adapter");
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("test device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            ..Default::default()
+        }))
+        .expect("device")
+    }
+
+    #[test]
+    fn dynamic_mesh_has_writable_buffers_and_zero_count() {
+        let (device, _queue) = device();
+        let mesh = GpuMesh::dynamic(&device, 64, 192);
+        assert_eq!(mesh.vertex_capacity(), 64);
+        assert_eq!(mesh.index_capacity(), 192);
+        assert_eq!(mesh.index_count, 0);
+        assert!(mesh.bounds.is_empty());
+        assert!(mesh.vertex_buffer.usage().contains(wgpu::BufferUsages::COPY_DST));
+        assert!(mesh.index_buffer.usage().contains(wgpu::BufferUsages::COPY_DST));
+    }
+
+    #[test]
+    fn dynamic_mesh_updates_and_clamps() {
+        let (device, queue) = device();
+        let mut mesh = GpuMesh::dynamic(&device, 4, 6);
+        let vertices: Vec<Vertex> = (0..10)
+            .map(|i| Vertex::plain(Vec3::new(i as f32, 0.0, 0.0), Vec3::Z))
+            .collect();
+        // Writing more vertices than fit must not panic; it clips.
+        mesh.update_vertices(&queue, &vertices);
+        let indices: Vec<u32> = (0..10).collect();
+        mesh.update_indices(&queue, &indices);
+        mesh.set_index_count(6);
+        assert_eq!(mesh.index_count, 6);
+        // Empty writes are no-ops.
+        mesh.update_vertices(&queue, &[]);
+        mesh.update_indices(&queue, &[]);
+        assert_eq!(mesh.index_count, 6);
+    }
+
+    #[test]
+    fn dynamic_mesh_zero_sized_buffers_are_still_valid() {
+        let (device, _queue) = device();
+        let mesh = GpuMesh::dynamic(&device, 0, 0);
+        // The buffers are padded to four bytes so wgpu accepts them, which
+        // reads back as one vertex and one index of headroom.
+        assert!(mesh.vertex_capacity() <= 1);
+        assert!(mesh.index_capacity() <= 1);
+        assert_eq!(mesh.index_count, 0);
     }
 }

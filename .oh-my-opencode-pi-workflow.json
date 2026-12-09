@@ -1,6 +1,6 @@
 {
-  "updatedAt": 1796816664211,
+  "updatedAt": 1796816717697,
   "uncheckedTodos": [],
-  "lastAgentSummary": "Both gaps are real and both belong in the engine, not the examples. Fixing them there. Engine has the readback API and a fixed offscreen path. Verifying it end to end. Fixed both gaps the examples lane found, in the engine where they belong: - **Offscreen path was broken** — the offscreen target was the Rgba16Float HDR scene target, so the composite pass (Bgra8UnormSrgb) panicked. `Renderer::offscreen` is now a separate target in the swapchain format, created by `ensure_offscreen` and resized with the renderer; `Engine::render` calls it before acquiring the target. - **No pixel readback** — added `Engine::read_pixels`, `Engine::write_screenshot`, `Renderer::readback` / `readback_offscreen`, and a shared `engine::write_bmp` that the editor and all four examples use. Verified by a test that renders 64×48 offscreen, reads the pixels back and writes a valid BMP. Engine is at **239 tests, zero warnings**, committed at `ff36fff`, and the examples lane has been told to pull it in and keep its manifests at `engine` + `winit` only. Editor lane still running.",
+  "lastAgentSummary": "Added `Engine::render_view(view: SceneView)` and made `Engine::render()` go through it, so there is one path and examples can inject their own draws without naming any wgpu type. Committed at `f5f8184`, 239 tests, zero warnings. The examples lane has been told to pull it in. Editor and examples lanes both running.",
   "recentBackgroundTaskIds": []
 }
