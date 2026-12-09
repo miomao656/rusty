@@ -23,10 +23,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: install ALSA headers
-        # cpal depends on alsa-sys on Linux, and its build script panics without
-        # libasound2-dev. Every job compiles the workspace, so every job needs it.
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: install system dependencies
+        # Two compile-time and one runtime dependency, all of them absent from
+        # the stock runner:
+        #   libasound2-dev  cpal depends on alsa-sys, whose build script panics
+        #                   without the ALSA headers.
+        #   pkg-config      alsa-sys and the Vulkan loader both ask for it.
+        #   mesa-vulkan-drivers  the runner has no GPU, so wgpu finds no adapter
+        #                   and every binary panics at backend.rs. This package
+        #                   brings lavapipe, a software Vulkan implementation,
+        #                   which is what makes the headless evidence real.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config mesa-vulkan-drivers
+          vulkaninfo --summary | head -20
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: stable
@@ -44,10 +54,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: install ALSA headers
-        # cpal depends on alsa-sys on Linux, and its build script panics without
-        # libasound2-dev. Every job compiles the workspace, so every job needs it.
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: install system dependencies
+        # Two compile-time and one runtime dependency, all of them absent from
+        # the stock runner:
+        #   libasound2-dev  cpal depends on alsa-sys, whose build script panics
+        #                   without the ALSA headers.
+        #   pkg-config      alsa-sys and the Vulkan loader both ask for it.
+        #   mesa-vulkan-drivers  the runner has no GPU, so wgpu finds no adapter
+        #                   and every binary panics at backend.rs. This package
+        #                   brings lavapipe, a software Vulkan implementation,
+        #                   which is what makes the headless evidence real.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config mesa-vulkan-drivers
+          vulkaninfo --summary | head -20
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: stable
@@ -67,10 +87,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: install ALSA headers
-        # cpal depends on alsa-sys on Linux, and its build script panics without
-        # libasound2-dev. Every job compiles the workspace, so every job needs it.
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: install system dependencies
+        # Two compile-time and one runtime dependency, all of them absent from
+        # the stock runner:
+        #   libasound2-dev  cpal depends on alsa-sys, whose build script panics
+        #                   without the ALSA headers.
+        #   pkg-config      alsa-sys and the Vulkan loader both ask for it.
+        #   mesa-vulkan-drivers  the runner has no GPU, so wgpu finds no adapter
+        #                   and every binary panics at backend.rs. This package
+        #                   brings lavapipe, a software Vulkan implementation,
+        #                   which is what makes the headless evidence real.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config mesa-vulkan-drivers
+          vulkaninfo --summary | head -20
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: stable
