@@ -8,6 +8,7 @@
 //! - [`game`]   movement, weapons, projectiles, pickups, items, bots, match, HUD, audio.
 //! - [`net`]    command/snapshot model with client-side prediction and reconciliation.
 
+pub mod game;
 pub mod gfx;
 pub mod math;
 pub mod rng;

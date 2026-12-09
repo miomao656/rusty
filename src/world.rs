@@ -399,6 +399,11 @@ impl World {
 
     /// Sweep an axis-aligned box hull from `pos` by `delta`, sliding along
     /// surfaces. `half` is the hull's half extents.
+    ///
+    /// The sweep is axis separated: X, then Y, then Z, each resolved against
+    /// every brush it now overlaps. That is what lets a hull straddle a lip and
+    /// still be pushed *up* onto it during the drop phase of a step move, which
+    /// a single min-penetration axis would instead push back off.
     pub fn clip_move(&self, pos: Vec3, half: Vec3, delta: Vec3) -> ClipResult {
         let mut p = pos;
         let mut normal = Vec3::ZERO;
@@ -415,41 +420,52 @@ impl World {
         }
 
         // Subdivide so a fast hull cannot tunnel through a thin brush. Steps are
-        // half the hull's thinnest extent, which keeps penetration shallow enough
-        // that the separating axis always points back the way we came.
+        // half the hull's thinnest extent.
         let min_extent = half.min_component().max(0.5);
         let steps = (total / (min_extent * 0.5)).ceil().clamp(1.0, 512.0) as usize;
         let step = delta / steps as f32;
 
         for _ in 0..steps {
-            let mut resolved = p + step;
-            // Resolve penetration iteratively; four passes settle a corner.
-            for _ in 0..4 {
-                let swept = Aabb::from_center_extents(resolved, half);
-                let mut push = Vec3::ZERO;
-                let mut depth = f32::INFINITY;
-                let mut hit = u32::MAX;
-                for id in self.query(&swept) {
-                    let Some(b) = self.brush(id) else { continue };
-                    if !b.aabb.intersects(&swept) {
-                        continue;
-                    }
-                    if let Some((n, d)) = box_vs_brush(resolved, half, b) {
-                        if d < depth {
-                            depth = d;
-                            push = n;
-                            hit = b.id;
+            for axis in 0..3 {
+                let axis_vec = match axis {
+                    0 => Vec3::X,
+                    1 => Vec3::Y,
+                    _ => Vec3::Z,
+                };
+                let move_along = step.dot(axis_vec);
+                if move_along.abs() < 1e-9 {
+                    continue;
+                }
+                p = p + axis_vec * move_along;
+                for _ in 0..4 {
+                    let swept = Aabb::from_center_extents(p, half);
+                    let mut best_depth = f32::INFINITY;
+                    let mut best_sign = 0.0f32;
+                    let mut best_id = u32::MAX;
+                    for id in self.query(&swept) {
+                        let Some(b) = self.brush(id) else { continue };
+                        if !b.aabb.intersects(&swept) {
+                            continue;
+                        }
+                        if let Some((sign, depth)) = axis_penetration(p, half, axis, b) {
+                            if depth < best_depth {
+                                best_depth = depth;
+                                best_sign = sign;
+                                best_id = b.id;
+                            }
                         }
                     }
+                    if best_id == u32::MAX {
+                        break;
+                    }
+                    p = p + axis_vec * best_sign * (best_depth + 1e-3);
+                    // Only report the contact when it opposed the motion.
+                    if best_sign * move_along < 0.0 {
+                        normal = axis_vec * best_sign;
+                        hit_brush = best_id;
+                    }
                 }
-                if hit == u32::MAX {
-                    break;
-                }
-                resolved = resolved + push * (depth + 1e-3);
-                normal = push;
-                hit_brush = hit;
             }
-            p = resolved;
         }
 
         ClipResult {
@@ -565,6 +581,43 @@ pub fn ray_brush(ray: &Ray, b: &Brush) -> Option<(f32, Vec3)> {
         return None;
     }
     Some((tmin, normal))
+}
+
+/// Penetration of an axis-aligned box against a convex brush, measured along a
+/// single world axis. Returns the push sign (+1 or -1) and the depth.
+///
+/// A contact only exists when the box overlaps the brush on *all three* axes;
+/// otherwise a wide brush would push the box along its own long axis.
+pub fn axis_penetration(center: Vec3, half: Vec3, axis: usize, b: &Brush) -> Option<(f32, f32)> {
+    let mut overlap = [0.0f32; 3];
+    let mut sign = [0.0f32; 3];
+    for a in 0..3 {
+        let axis_vec = match a {
+            0 => Vec3::X,
+            1 => Vec3::Y,
+            _ => Vec3::Z,
+        };
+        let c = center.dot(axis_vec);
+        let r = match a {
+            0 => half.x,
+            1 => half.y,
+            _ => half.z,
+        };
+        let mut pmin = f32::INFINITY;
+        let mut pmax = f32::NEG_INFINITY;
+        for v in &b.verts {
+            let d = v.dot(axis_vec);
+            pmin = pmin.min(d);
+            pmax = pmax.max(d);
+        }
+        let o = (c + r).min(pmax) - (c - r).max(pmin);
+        if o <= 0.0 {
+            return None;
+        }
+        overlap[a] = o;
+        sign[a] = if c < (pmin + pmax) * 0.5 { -1.0 } else { 1.0 };
+    }
+    Some((sign[axis], overlap[axis]))
 }
 
 /// Separating-axis test between an axis-aligned box and a convex brush.
