@@ -1,0 +1,32 @@
+{
+  "updatedAt": 1796813454414,
+  "categories": {},
+  "agents": {},
+  "tools": {
+    "pantheon_background_result": {
+      "success": 0,
+      "failed": 1,
+      "totalDurationMs": 33
+    }
+  },
+  "adapters": {},
+  "failureKinds": {
+    "background": 1
+  },
+  "background": {
+    "queued": 0,
+    "completed": 0,
+    "failed": 0,
+    "cancelled": 0
+  },
+  "recent": [
+    {
+      "kind": "tool",
+      "label": "pantheon_background_result",
+      "status": "failed",
+      "durationMs": 33,
+      "ts": 1796813454414,
+      "failureKind": "background"
+    }
+  ]
+}
