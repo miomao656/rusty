@@ -219,8 +219,8 @@ impl App {
     }
 
     /// Build the GPU, the renderer and the static geometry.
-    fn init_gpu(&mut self, window: Option<&Window>) {
-        let gpu = Gpu::new(window, self.args.width, self.args.height);
+    fn init_gpu(&mut self, window: Option<&Window>, display: Option<winit::event_loop::OwnedDisplayHandle>) {
+        let gpu = Gpu::new(window, display, self.args.width, self.args.height);
         let mut renderer = Renderer::new(gpu, 256);
         renderer.exposure = if self.args.post { 1.1 } else { 1.0 };
         renderer.bloom_intensity = if self.args.post { 0.35 } else { 0.0 };
@@ -552,15 +552,22 @@ impl App {
             time: self.server.state.time,
         };
 
-        let target = if let Some(v) = &self.offscreen_view {
-            v.clone()
+        // Acquire the swapchain texture once and keep it: presenting a second
+        // acquisition would destroy the one that was just rendered into.
+        let acquired = if self.offscreen_view.is_some() {
+            None
         } else {
             match self.renderer.as_ref().unwrap().gpu.current_frame() {
-                wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                    t.texture.create_view(&wgpu::TextureViewDescriptor::default())
-                }
-                _ => return,
+                wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
+                _ => None,
             }
+        };
+        if acquired.is_none() && self.offscreen_view.is_none() {
+            return;
+        }
+        let target = match &acquired {
+            Some(t) => t.texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            None => self.offscreen_view.clone().expect("offscreen view"),
         };
 
         self.renderer.as_mut().unwrap().render(&view, Some(&target));
@@ -602,11 +609,9 @@ impl App {
             overlay.draw(self.renderer.as_mut().unwrap(), &target);
         }
 
-        if let Some(gpu) = self.renderer.as_ref().map(|r| &r.gpu) {
-            if gpu.surface.is_some() {
-                if let wgpu::CurrentSurfaceTexture::Success(t) = gpu.current_frame() {
-                    gpu.queue.present(t);
-                }
+        if let Some(t) = acquired {
+            if let Some(gpu) = self.renderer.as_ref().map(|r| &r.gpu) {
+                gpu.queue.present(t);
             }
         }
     }
@@ -797,7 +802,7 @@ impl ApplicationHandler for App {
             )
             .expect("window");
         let window = std::rc::Rc::new(window);
-        self.init_gpu(Some(&window));
+        self.init_gpu(Some(&window), Some(event_loop.owned_display_handle()));
         self.window = Some(window);
         event_loop.set_control_flow(ControlFlow::Poll);
     }
@@ -1014,7 +1019,7 @@ fn main() {
 
     if app.args.offscreen {
         // No window: build the GPU and run the loop by hand.
-        app.init_gpu(None);
+        app.init_gpu(None, None);
         let mut frames = 0;
         while frames < app.args.frames {
             let now = Instant::now();

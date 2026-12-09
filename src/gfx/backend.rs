@@ -78,14 +78,22 @@ pub struct Gpu {
 impl Gpu {
     /// Create the backend. With `window` it makes a presentable surface; with
     /// `None` it renders offscreen, which is what the bench mode uses.
-    pub fn new(window: Option<&winit::window::Window>, width: u32, height: u32) -> Gpu {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            flags: wgpu::InstanceFlags::default(),
-            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            backend_options: wgpu::BackendOptions::default(),
-            display: None,
-        });
+    /// `display` is the winit owned display handle, which wgpu needs in order
+    /// to create a surface on some platforms.
+    pub fn new(
+        window: Option<&winit::window::Window>,
+        display: Option<winit::event_loop::OwnedDisplayHandle>,
+        width: u32,
+        height: u32,
+    ) -> Gpu {
+        let mut descriptor = match display {
+            Some(d) => wgpu::InstanceDescriptor::new_with_display_handle(
+                Box::new(d),
+            ),
+            None => wgpu::InstanceDescriptor::new_without_display_handle(),
+        };
+        descriptor.backends = wgpu::Backends::all();
+        let instance = wgpu::Instance::new(descriptor);
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -108,8 +116,20 @@ impl Gpu {
         // SAFETY: the caller keeps the window alive for as long as the surface
         // is used; App holds an `Rc<Window>` for the whole run.
         let surface = window.and_then(|w| {
-            let target = unsafe { wgpu::SurfaceTargetUnsafe::from_window(w) }.ok()?;
-            unsafe { instance.create_surface_unsafe(target) }.ok()
+            let target = match unsafe { wgpu::SurfaceTargetUnsafe::from_window(w) } {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("quake3rs: no window handle for the surface: {e:?}");
+                    return None;
+                }
+            };
+            match unsafe { instance.create_surface_unsafe(target) } {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("quake3rs: surface creation failed: {e:?}");
+                    None
+                }
+            }
         });
 
         let surface_format = surface
