@@ -203,9 +203,9 @@ impl Preset {
     /// The eye and the look-at target of this preset.
     fn pose(self) -> (Vec3, Vec3) {
         match self {
-            Preset::Wide | Preset::Overlay => (Vec3::new(1500.0, -1600.0, 900.0), Vec3::new(0.0, 0.0, 40.0)),
-            Preset::Pool => (Vec3::new(40.0, -820.0, 150.0), Vec3::new(-40.0, 120.0, 40.0)),
-            Preset::Colonnade => (Vec3::new(-980.0, -300.0, 330.0), Vec3::new(420.0, 180.0, 170.0)),
+            Preset::Wide | Preset::Overlay => (Vec3::new(1150.0, -1250.0, 620.0), Vec3::new(0.0, 60.0, 90.0)),
+            Preset::Pool => (Vec3::new(60.0, -640.0, 120.0), Vec3::new(-40.0, 140.0, 60.0)),
+            Preset::Colonnade => (Vec3::new(-760.0, -240.0, 260.0), Vec3::new(360.0, 140.0, 190.0)),
         }
     }
 }
@@ -463,9 +463,11 @@ fn column_builder(cx: f32, cy: f32) -> MeshBuilder {
             v.uv = [p.x / tile, (p.y + p.z) / tile];
         }
     };
-    add(&mut mb, Vec3::new(cx, cy, 16.0), Vec3::new(48.0, 48.0, 16.0));
-    add(&mut mb, Vec3::new(cx, cy, 180.0), Vec3::new(30.0, 30.0, 148.0));
-    add(&mut mb, Vec3::new(cx, cy, 340.0), Vec3::new(46.0, 46.0, 12.0));
+    add(&mut mb, Vec3::new(cx, cy, 16.0), Vec3::new(56.0, 56.0, 16.0));
+    add(&mut mb, Vec3::new(cx, cy, 60.0), Vec3::new(44.0, 44.0, 8.0));
+    add(&mut mb, Vec3::new(cx, cy, 180.0), Vec3::new(34.0, 34.0, 112.0));
+    add(&mut mb, Vec3::new(cx, cy, 300.0), Vec3::new(40.0, 40.0, 8.0));
+    add(&mut mb, Vec3::new(cx, cy, 340.0), Vec3::new(52.0, 52.0, 12.0));
     mb
 }
 
@@ -685,9 +687,9 @@ impl Demo {
         // ---- columns, clustered and culled ------------------------------
         let column_mat = engine.renderer.add_material(
             Material::new(TexId::MetalPlate)
-                .tinted([0.13, 0.13, 0.16, 1.0])
-                .rough(0.22)
-                .metal(1.0),
+                .tinted([0.42, 0.44, 0.50, 1.0])
+                .rough(0.28)
+                .metal(0.85),
         );
         let mut columns = Vec::new();
         for (row, cy) in [-COLUMN_ROW, COLUMN_ROW].into_iter().enumerate() {
