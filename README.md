@@ -1,6 +1,6 @@
-<p align="center">
-  <img src="assets/logo/rusty-mark-256.png" width="128" alt="rusty"/>
-</p>
+<div align="center">
+  <img src="assets/logo/rusty-mark-256.png" width="112" height="112" alt="rusty"/>
+</div>
 
 <h1 align="center">rusty</h1>
 

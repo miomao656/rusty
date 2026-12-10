@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="rusty — an isometric cube with a red, green and blue axis triad at its front vertex">
   <rect x="6" y="6" width="116" height="116" rx="25.5" fill="#181210"/>
-  <polygon points="64,22 104,42 64,62 24,42" fill="#E2703A"/>
-  <polygon points="104,42 104,82 64,102 64,62" fill="#C4531A"/>
-  <polygon points="24,42 64,62 64,102 24,82" fill="#963C0E"/>
-  <polygon points="64,22 104,42 104,82 64,102 24,82 24,42" fill="none" stroke="#5C2208" stroke-width="3.0" stroke-linejoin="round"/>
-  <line x1="64" y1="62" x2="104" y2="42" stroke="#E5484D" stroke-width="4.5" stroke-linecap="round"/>
-  <line x1="64" y1="62" x2="64" y2="102" stroke="#46A758" stroke-width="4.5" stroke-linecap="round"/>
-  <line x1="64" y1="62" x2="24" y2="42" stroke="#4CC3FF" stroke-width="4.5" stroke-linecap="round"/>
-  <circle cx="64" cy="62" r="3.4" fill="#181210"/>
+  <polygon points="64,24 104,44 64,64 24,44" fill="#E2703A"/>
+  <polygon points="104,44 104,84 64,104 64,64" fill="#C4531A"/>
+  <polygon points="24,44 64,64 64,104 24,84" fill="#963C0E"/>
+  <polygon points="64,24 104,44 104,84 64,104 24,84 24,44" fill="none" stroke="#5C2208" stroke-width="3.0" stroke-linejoin="round"/>
+  <line x1="64" y1="64" x2="104" y2="44" stroke="#E5484D" stroke-width="4.5" stroke-linecap="round"/>
+  <line x1="64" y1="64" x2="64" y2="104" stroke="#46A758" stroke-width="4.5" stroke-linecap="round"/>
+  <line x1="64" y1="64" x2="24" y2="44" stroke="#4CC3FF" stroke-width="4.5" stroke-linecap="round"/>
+  <circle cx="64" cy="64" r="3.4" fill="#181210"/>
 </svg>
