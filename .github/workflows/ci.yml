@@ -136,10 +136,13 @@ jobs:
         # xvfb-run gives winit a window server, so the windowed engine path runs
         # for real on the runner instead of being skipped.
         run: xvfb-run -a cargo test --workspace
+      # Both gates run under xvfb-run for the same reason the test step does: the
+      # windowed engine path builds a winit event loop in a static initialiser,
+      # and without a DISPLAY it fails before any coverage is measured.
       - name: coverage gate — engine
-        run: cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only
+        run: xvfb-run -a cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only
       - name: coverage gate — editor
-        run: cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only
+        run: xvfb-run -a cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only
 
   headless:
     name: headless evidence
