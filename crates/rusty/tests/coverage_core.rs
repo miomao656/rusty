@@ -3080,8 +3080,20 @@ impl Plugin for Quiet {
     }
 }
 
+/// Serialise GPU device creation across this test binary. Each engine opens a
+/// wgpu instance, requests an adapter and creates a device, and the harness runs
+/// tests on several threads; simultaneous device creations segfaulted under
+/// lavapipe, the software Vulkan implementation the CI runner falls back to.
+/// The crate's own lock is `#[cfg(test)]`, so an integration test cannot reach
+/// it and keeps its own.
+fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Build a small offscreen engine.
 fn engine() -> Engine {
+    let _gpu = gpu_lock();
     Engine::new(None, None, 64, 48, 1.0 / 60.0, 1)
 }
 

@@ -20,6 +20,17 @@ use rusty::render::renderer::{Draw, Material, PointLightGpu, Renderer};
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
+/// Serialise GPU device creation across this test binary. Each engine or Gpu
+/// opens a wgpu instance, requests an adapter and creates a device, and the
+/// harness runs tests on several threads; simultaneous device creations
+/// segfaulted under lavapipe, the software Vulkan implementation the CI runner
+/// falls back to. The crate's own lock is `#[cfg(test)]`, so an integration test
+/// cannot reach it and keeps its own.
+fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A renderer with no swapchain: offscreen at `width` x `height`, with the
 /// offscreen colour target already created.
 ///
@@ -1099,7 +1110,9 @@ fn mesh_builder_and_gpu_upload() {
     assert_eq!(bounds.min, Vec3::new(-1.0, 0.0, 1.0));
     assert_eq!(bounds.max, Vec3::new(3.0, 4.0, 5.0));
 
-    // The GPU upload carries the same counts and bounds.
+    // The GPU upload carries the same counts and bounds. The lock serialises
+    // device creation across this binary; see the note at its top.
+    let _gpu = gpu_lock();
     let gpu = Gpu::new(None, None, 8, 8);
     let mesh = GpuMesh::new(&gpu.device, &empty);
     assert_eq!(mesh.index_count, 36);

@@ -29,6 +29,17 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
     path
 }
 
+/// Serialise GPU device creation across this test binary. Each engine opens a
+/// wgpu instance, requests an adapter and creates a device, and the harness runs
+/// tests on several threads; simultaneous device creations segfaulted under
+/// lavapipe, the software Vulkan implementation the CI runner falls back to.
+/// The crate's own lock is `#[cfg(test)]`, so an integration test cannot reach
+/// it and keeps its own.
+fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A unique temp file inside `temp_dir(tag)`.
 fn temp_file(tag: &str, name: &str) -> std::path::PathBuf {
     temp_dir(tag).join(name)
@@ -83,6 +94,7 @@ fn windowed_path() -> Vec<String> {
     let display = event_loop.owned_display_handle();
     // The engine owns the window for its whole life, so the surface stays
     // valid; the event loop is leaked because winit wants it alive too.
+    let _gpu = gpu_lock();
     let mut engine = Engine::new(Some(created), Some(display), 32, 24, 1.0 / 60.0, 1);
     // wgpu treats an uncaptured validation error as fatal by default. The
     // fallback frame below makes the surface report one on purpose, so this
@@ -182,6 +194,7 @@ static COVERAGE_CLOSE_B_WINDOWED_INIT: [extern "C" fn(); 1] = [coverage_close_b_
 /// an I/O error.
 #[test]
 fn write_screenshot_reports_a_bad_path_and_a_full_device() {
+    let _gpu = gpu_lock();
     let mut engine = Engine::new(None, None, 8, 8, 1.0 / 60.0, 1);
     engine.renderer.ensure_offscreen();
     engine.render();
@@ -246,6 +259,7 @@ fn write_bmp_reports_a_failure_after_the_header_landed() {
 /// drawn frame is readable.
 #[test]
 fn the_overlay_seam_builds_once_and_draws_offscreen() {
+    let _gpu = gpu_lock();
     let mut engine = Engine::new(None, None, 32, 32, 1.0 / 60.0, 1);
     engine.renderer.ensure_offscreen();
     assert!(
