@@ -35,13 +35,16 @@ INK = (24, 18, 16)
 # An isometric cube in a 128x128 box. The front vertex is where the three
 # visible faces meet, and the three edges leaving it are the axis triad.
 S = 40.0  # horizontal half-span; the iso ratio is 2:1 so dy = S/2
-TOP = (64.0, 22.0)
-RU = (64.0 + S, 42.0)
-LU = (64.0 - S, 42.0)
-C = (64.0, 62.0)
-RL = (64.0 + S, 82.0)
-LL = (64.0 - S, 82.0)
-B = (64.0, 102.0)
+# The silhouette spans x 24..104 and y 24..104, so its bounding box is centred
+# on (64, 64) — the middle of the 128 box. An earlier layout put the box at
+# y 22..102, which sat two units high and read as off-centre.
+TOP = (64.0, 24.0)
+RU = (64.0 + S, 44.0)
+LU = (64.0 - S, 44.0)
+C = (64.0, 64.0)
+RL = (64.0 + S, 84.0)
+LL = (64.0 - S, 84.0)
+B = (64.0, 104.0)
 
 TOP_FACE = [TOP, RU, C, LU]
 RIGHT_FACE = [RU, RL, B, C]
@@ -123,10 +126,16 @@ class Canvas:
     again would shrink every stroke by the supersample factor.
     """
 
-    def __init__(self, size, scale):
-        self.w = size * scale
-        self.h = size * scale
-        self.scale = scale
+    def __init__(self, size, supersample=4):
+        self.size = size
+        self.supersample = supersample
+        self.w = size * supersample
+        self.h = size * supersample
+        # The geometry is authored in a 128x128 viewBox. Mapping it by the
+        # supersample factor alone would draw it into the top-left quarter of
+        # any buffer larger than 128, so the factor converts viewBox units to
+        # device pixels for the requested output size.
+        self.scale = self.w / 128.0
         self.px = bytearray(self.w * self.h * 4)
 
     def _set(self, x, y, colour, alpha=255):
@@ -192,7 +201,7 @@ class Canvas:
         Alpha is averaged too, so the supersampled edges stay smooth instead of
         snapping to a hard boundary.
         """
-        scale = self.scale
+        scale = self.supersample
         out = bytearray(size * size * 4)
         for y in range(size):
             for x in range(size):
@@ -213,7 +222,7 @@ class Canvas:
                 out[o + 3] = a // n
         return size, out
 
-    def render(self, size, scale=4, background=None):
+    def render(self, size, background=None):
         if background is not None:
             self.polygon_dev(
                 [(0, 0), (self.w, 0), (self.w, self.h), (0, self.h)], background
@@ -259,10 +268,10 @@ def main():
     (OUT / "rusty-icon.svg").write_text(mark_svg(background=INK, pad=6))
     (OUT / "rusty-logo.svg").write_text(logo_svg())
     for size in (512, 256, 128, 64, 32):
-        _, rgb = Canvas(size, 4).render(size)
-        write_png(OUT / f"rusty-mark-{size}.png", size, rgb)
-    _, rgb = Canvas(512, 4).render(512, background=INK)
-    write_png(OUT / "rusty-icon-512.png", 512, rgb)
+        _, rgba = Canvas(size).render(size)
+        write_png(OUT / f"rusty-mark-{size}.png", size, rgba)
+    _, rgba = Canvas(512).render(512, background=INK)
+    write_png(OUT / "rusty-icon-512.png", 512, rgba)
     print(f"wrote {len(list(OUT.iterdir()))} files to {OUT}")
 
 
