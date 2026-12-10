@@ -132,10 +132,19 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - name: install cargo-llvm-cov
         run: cargo install cargo-llvm-cov --locked
-      - name: tests
+      - name: tests — rusty
         # xvfb-run gives winit a window server, so the windowed engine path runs
         # for real on the runner instead of being skipped.
-        run: xvfb-run -a cargo test --workspace
+        run: xvfb-run -a cargo test -p rusty
+      - name: tests — editor
+        # Single-threaded. Every editor test app opens two wgpu devices — the
+        # engine's wgpu 31 and the UI's wgpu 30 — and lavapipe faults when those
+        # are *used* concurrently, not only when they are created. The per-test
+        # locks serialise construction; this serialises the whole binary, which
+        # is cheap because the editor's suite runs in about two seconds.
+        env:
+          RUST_TEST_THREADS: "1"
+        run: xvfb-run -a cargo test -p editor
       # Both gates run under xvfb-run for the same reason the test step does: the
       # windowed engine path builds a winit event loop in a static initialiser,
       # and without a DISPLAY it fails before any coverage is measured.
