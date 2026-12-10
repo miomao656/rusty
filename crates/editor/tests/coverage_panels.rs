@@ -8,6 +8,7 @@
 //! models and the viewport/inspector support code those panels call into.
 
 use editor::app::EditorApp;
+use editor::app::tab;
 use editor::console;
 use editor::content;
 use editor::gizmo;
@@ -1866,4 +1867,66 @@ fn inspector_add_default_attaches_a_component_through_the_app() {
     assert!(app.engine.scene.component(node, "MeshHandle").is_some());
     // An unregistered component is rejected.
     assert!(!inspector::add_default(&mut app, node, "NoSuchComponent"));
+}
+
+// ---------------------------------------------------------------------------
+// Dock tabs: every variant's title and sort key, and the layout builder
+// ---------------------------------------------------------------------------
+
+#[test]
+fn every_tab_has_a_title_and_a_distinct_sort_key() {
+    let all = tab::all_tabs();
+    assert_eq!(all.len(), 6, "six panels");
+
+    // Every variant maps to a non-empty, distinct title.
+    let mut titles: Vec<&str> = Vec::new();
+    for t in all.iter() {
+        let title = t.title();
+        assert!(!title.is_empty(), "{t:?} has an empty title");
+        assert!(!titles.contains(&title), "{t:?} reuses the title {title:?}");
+        titles.push(title);
+    }
+    assert_eq!(
+        titles,
+        vec![
+            "Hierarchy",
+            "Viewport",
+            "Inspector",
+            "Content",
+            "Console",
+            "Profiler"
+        ]
+    );
+
+    // Every variant maps to a distinct sort key, and the keys run 0..6.
+    let mut keys: Vec<u8> = all.iter().map(|t| t.order()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, (0..6).collect::<Vec<u8>>(), "sort keys are 0..6");
+}
+
+#[test]
+fn the_seed_is_the_four_primary_panels_in_order() {
+    use editor::app::tab::Tab;
+    assert_eq!(
+        tab::seed_tabs(),
+        vec![Tab::Hierarchy, Tab::Viewport, Tab::Inspector, Tab::Content]
+    );
+}
+
+#[test]
+fn build_dock_state_lays_out_all_six_panels_in_one_leaf_each() {
+    use editor::app::tab::Tab;
+
+    let dock = tab::build_dock_state();
+    let mut present = tab::surface_tabs(&dock);
+    present.sort_by_key(|t| t.order());
+    assert_eq!(present, tab::all_tabs(), "all six panels are docked");
+
+    // No panel appears twice: the layout splits each one into its own leaf.
+    let mut seen: Vec<Tab> = Vec::new();
+    for t in tab::surface_tabs(&dock) {
+        assert!(!seen.contains(&t), "{t:?} is docked twice");
+        seen.push(t);
+    }
+    assert_eq!(seen.len(), 6);
 }
