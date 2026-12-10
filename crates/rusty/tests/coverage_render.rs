@@ -39,6 +39,7 @@ fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
 /// [`Renderer::new`] keep pointing at the ones that existed then, so a resized
 /// renderer composites from a target nothing ever draws into.
 fn offscreen_renderer(width: u32, height: u32) -> Renderer {
+    let _gpu = gpu_lock();
     let gpu = Gpu::new(None, None, width, height);
     let mut renderer = Renderer::new(gpu, 64);
     renderer.ensure_offscreen();
@@ -448,6 +449,7 @@ fn debug_vertex_carries_position_and_normal() {
 /// back to the scene target.
 #[test]
 fn renderer_offscreen_target_is_lazy() {
+    let _gpu = gpu_lock();
     let gpu = Gpu::new(None, None, 24, 24);
     let mut renderer = Renderer::new(gpu, 64);
     assert!(renderer.offscreen_texture().is_none());
@@ -651,6 +653,7 @@ fn swapchain_path() -> Result<(), String> {
     let _ = WINDOW.set(window);
     let display = event_loop.owned_display_handle();
 
+    let _gpu = gpu_lock();
     let mut gpu = Gpu::new(Some(window), Some(display), 32, 24);
     if gpu.surface.is_none() {
         return Err("no surface for the window".into());
@@ -730,6 +733,7 @@ fn swapchain_result() -> &'static Result<(), String> {
 /// texture with its mip chain, all at the sizes the renderer asks for.
 #[test]
 fn backend_builds_every_kind_of_texture() {
+    let _gpu = gpu_lock();
     let mut gpu = Gpu::new(None, None, 32, 32);
     assert_eq!(gpu.depth_format, wgpu::TextureFormat::Depth32Float);
     assert_eq!(gpu.surface_format, wgpu::TextureFormat::Bgra8UnormSrgb);
@@ -2280,6 +2284,7 @@ fn skeleton_chains_and_lookups() {
 /// the way a headless machine would.
 #[test]
 fn backend_continues_without_a_surface_when_the_handle_is_unavailable() {
+    let _gpu = gpu_lock();
     let gpu = Gpu::new(Some(winit_window()), None, 16, 16);
     assert!(
         gpu.surface.is_none(),
