@@ -294,7 +294,9 @@ fn the_overlay_seam_builds_once_and_draws_offscreen() {
     assert_eq!(pixels.len(), 32 * 32 * 4);
 
     // The same call with no overlay built yet still renders and presents the
-    // scene, and leaves the overlay alone.
+    // scene, and leaves the overlay alone. No second lock here: this test took
+    // the guard at its top, and std's Mutex is not reentrant, so a second
+    // acquire on the same thread would deadlock.
     let mut bare = Engine::new(None, None, 16, 16, 1.0 / 60.0, 1);
     bare.renderer.ensure_offscreen();
     let view = bare.build_scene_view();

@@ -53,6 +53,12 @@ fn builtin_registry() -> Registry {
 /// several threads; simultaneous device creations segfaulted under lavapipe, the
 /// software Vulkan implementation the CI runner falls back to. The lock changes
 /// when the devices are built, never what the tests assert.
+/// Alias of `app_lock` for the engine-building helpers, so a reader sees the
+/// same name the engine's own tests use.
+fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
+    app_lock()
+}
+
 fn app_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -1315,8 +1321,10 @@ fn export_gltf_covers_mesh_handles_and_the_empty_name_fallback() {
 // viewport: the orbit camera, projection, gizmo picking and scene-view build.
 // ---------------------------------------------------------------------------
 
-/// A small offscreen engine for the viewport scene-view tests.
+/// A small offscreen engine for the viewport scene-view tests. Construction is
+/// serialised: see the lock at the top of this file.
 fn engine_for_viewport() -> Engine {
+    let _gpu = gpu_lock();
     Engine::new(None, None, 64, 64, 1.0 / 60.0, 1)
 }
 
