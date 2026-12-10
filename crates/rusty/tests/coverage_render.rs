@@ -668,8 +668,13 @@ fn swapchain_path() -> Result<(), String> {
     });
 
     for _ in 0..2 {
+        // `Suboptimal` is a usable frame, not a failure: it means the surface
+        // configuration is no longer optimal — a resize or a compositor change
+        // — and wgpu still hands back a renderable texture. The engine's own
+        // `acquire_target` accepts both variants, so this path must too.
         let frame = match renderer.gpu.current_frame() {
-            wgpu::CurrentSurfaceTexture::Success(texture) => texture,
+            wgpu::CurrentSurfaceTexture::Success(texture)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
             other => return Err(format!("could not acquire a frame: {other:?}")),
         };
         let target = Gpu::texture_view(&frame.texture);
