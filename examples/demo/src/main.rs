@@ -2697,12 +2697,13 @@ impl App {
 
         // ESC toggles between mouse-look and the menu. It is handled before
         // anything else so the menu can always be reached.
+        // ESC always pauses. Toggling instead meant that pressing ESC before
+        // the first click *captured* the cursor — hiding it and showing no menu,
+        // which reads as the menu being broken. Pausing is the one action a
+        // player reaches for, so it must work from any state; resuming is what
+        // a click is for.
         if input.was_pressed(Key::Escape) {
-            if self.captured {
-                self.release_cursor();
-            } else {
-                self.capture_cursor();
-            }
+            self.release_cursor();
             return;
         }
 
