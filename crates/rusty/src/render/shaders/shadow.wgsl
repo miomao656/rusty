@@ -32,6 +32,7 @@ struct VertexInput {
 struct VertexOutput {
   @builtin(position) clip : vec4<f32>,
   @location(0) uv : vec2<f32>,
+  @location(1) depth : f32,
 };
 
 @vertex
@@ -39,6 +40,13 @@ fn vs_main(input : VertexInput) -> VertexOutput {
   var out : VertexOutput;
   out.clip = shadow.view_proj * vec4<f32>(input.pos, 1.0);
   out.uv = input.uv;
+  // The shadow map stores NDC depth in [0, 1], which is what scene.wgsl's
+  // shadow_attenuation compares against. Carrying it as a varying rather than
+  // reading @builtin(position).z in the fragment stage keeps the depth exact:
+  // position is interpolated in framebuffer space and its .z is not the NDC
+  // depth. The divide by w is a no-op for the orthographic cascade but keeps
+  // the shader correct if a cascade ever becomes perspective.
+  out.depth = out.clip.z / out.clip.w * 0.5 + 0.5;
   return out;
 }
 
@@ -49,5 +57,5 @@ fn fs_main(input : VertexOutput) -> @builtin(frag_depth) f32 {
   if a < 0.5 {
     discard;
   }
-  return 1.0;
+  return input.depth;
 }

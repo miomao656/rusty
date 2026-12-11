@@ -88,8 +88,13 @@ fn shadow_attenuation(light_uv : vec4<f32>, normal : vec3<f32>, world : vec3<f32
     return 1.0;
   }
   // Bias along the normal so flat surfaces do not self-shadow.
+  //
+  // `light_uv.z` is already the NDC depth mapped into [0, 1] by the vertex
+  // stage (`lp.xyz * 0.5 + 0.5`), which is the same range the shadow map
+  // stores. Mapping it a second time here used to push every comparison into
+  // [0.5, 1.0], so nothing ever matched a caster.
   let bias = 0.0016;
-  let depth = light_uv.z / light_uv.w * 0.5 + 0.5 - bias;
+  let depth = light_uv.z - bias;
   var sum = 0.0;
   let texel = 1.0 / 2048.0;
   for (var i = 0; i < 4; i = i + 1) {
