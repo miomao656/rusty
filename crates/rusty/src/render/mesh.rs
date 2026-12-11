@@ -394,7 +394,7 @@ impl GpuMesh {
     }
 
     /// Rewrite the vertex buffer. Silently drops vertices that do not fit.
-    pub fn update_vertices(&self, queue: &wgpu::Queue, vertices: &[Vertex]) {
+    pub fn update_vertices(&mut self, queue: &wgpu::Queue, vertices: &[Vertex]) {
         let stride = std::mem::size_of::<Vertex>() as u64;
         let capacity = self.vertex_buffer.size() / stride;
         let n = (vertices.len() as u64).min(capacity) as usize;
@@ -402,6 +402,21 @@ impl GpuMesh {
             return;
         }
         queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices[..n]));
+        // Keep `bounds` in step with what was uploaded. A dynamic mesh that
+        // reports an empty box is invisible to the shadow frustum fit, so its
+        // geometry casts nothing and nothing says so.
+        let mut lo = [f32::MAX; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for v in &vertices[..n] {
+            for k in 0..3 {
+                lo[k] = lo[k].min(v.pos[k]);
+                hi[k] = hi[k].max(v.pos[k]);
+            }
+        }
+        self.bounds = crate::math::Aabb::new(
+            crate::math::Vec3::new(lo[0], lo[1], lo[2]),
+            crate::math::Vec3::new(hi[0], hi[1], hi[2]),
+        );
     }
 
     /// Rewrite the index buffer. Silently drops indices that do not fit.

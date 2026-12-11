@@ -1341,13 +1341,22 @@ impl Renderer {
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera_uniform));
 
         // ---- shadow matrix -------------------------------------------------
-        let light_dir = view.sun_dir.normalized();
-        let focus = cam.eye + cam.dir() * 600.0;
-        let focus = Vec3::new(focus.x, focus.y, focus.z);
-        let shadow_view = Mat4::look_at(focus + light_dir * 2000.0, focus, Vec3::Z);
-        let extent = 1400.0;
-        let shadow_proj = Mat4::ortho(-extent, extent, -extent, extent, 1.0, 4200.0);
-        let shadow_vp = shadow_proj * shadow_view;
+        //
+        // The ortho box is fitted to the bounds of everything actually drawn,
+        // not to a fixed extent around a fixed distance. Two failures follow
+        // from a box that does not cover the casters:
+        //
+        //   * a box too small makes `shadow_attenuation` take its out-of-range
+        //     early return for every fragment, so the map is rendered perfectly
+        //     and never read — shadows silently off;
+        //   * a box too large, such as one fitted to the camera's whole far
+        //     plane, spreads the map so thin that a caster is smaller than a
+        //     texel and its shadow disappears anyway.
+        //
+        // Fitting to the drawn geometry hits neither: the map covers exactly the
+        // casters, at the resolution the map size allows.
+
+        let shadow_vp = fit_shadow_matrix(view, &self.meshes);
 
         let mut lights = LightBlockUniform {
             shadow_view_proj: shadow_vp.m,
@@ -1689,6 +1698,110 @@ impl Renderer {
     pub fn clear_passes(&mut self) {
         self.passes.clear();
     }
+}
+
+/// The eight corners of an AABB, as sign combinations over min/max.
+const AABB_SIGNS: [(bool, bool, bool); 8] = [
+    (false, false, false),
+    (true, false, false),
+    (false, true, false),
+    (false, false, true),
+    (true, true, false),
+    (true, false, true),
+    (false, true, true),
+    (true, true, true),
+];
+
+/// Fit the shadow map's orthographic box to the geometry that will be drawn.
+///
+/// The box has to do two jobs at once, and failing either one disables shadows
+/// without any visible error:
+///
+///   * too small, and `shadow_attenuation` takes its out-of-range early return
+///     for every fragment — the map is rendered perfectly and never read;
+///   * too large, such as one fitted to the camera's whole far plane, and the
+///     map spreads so thin that a caster is smaller than a texel and its shadow
+///     disappears anyway.
+///
+/// Fitting to the drawn bounds hits neither. It is a free function over the
+/// scene view and the mesh table so a test can assert the cover directly,
+/// without a GPU.
+pub fn fit_shadow_matrix(view: &SceneView, meshes: &[GpuMesh]) -> Mat4 {
+    let light_dir = view.sun_dir.normalized();
+
+    let mut lo = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+    let mut hi = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    let mut found = false;
+    for draw in view.draws.iter().chain(view.shadow_draws.iter()) {
+        let Some(mesh) = meshes.get(draw.mesh as usize) else {
+            continue;
+        };
+        let b = mesh.bounds;
+        if b.is_empty() {
+            continue;
+        }
+        for &(sx, sy, sz) in &AABB_SIGNS {
+            let c = Vec3::new(
+                if sx { b.max.x } else { b.min.x },
+                if sy { b.max.y } else { b.min.y },
+                if sz { b.max.z } else { b.min.z },
+            );
+            let w = draw.model.transform_point4(c).xyz();
+            lo = lo.min(w);
+            hi = hi.max(w);
+            found = true;
+        }
+    }
+
+    if !found {
+        // Nothing drawn: a box that cannot produce a shadow.
+        return Mat4::IDENTITY;
+    }
+
+    // An orthonormal basis aligned with the light.
+    let helper = if light_dir.max_component().abs() > 0.99 {
+        Vec3::X
+    } else {
+        Vec3::Z
+    };
+    let light_right = helper.cross(light_dir).normalized();
+    let light_up = light_dir.cross(light_right).normalized();
+
+    let mut slo = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+    let mut shi = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for &(sx, sy, sz) in &AABB_SIGNS {
+        let c = Vec3::new(
+            if sx { hi.x } else { lo.x },
+            if sy { hi.y } else { lo.y },
+            if sz { hi.z } else { lo.z },
+        );
+        slo = slo.min(Vec3::new(
+            c.dot(light_right),
+            c.dot(light_up),
+            c.dot(light_dir),
+        ));
+        shi = shi.max(Vec3::new(
+            c.dot(light_right),
+            c.dot(light_up),
+            c.dot(light_dir),
+        ));
+    }
+
+    let centre_light = (slo + shi) * 0.5;
+    let span = (shi - slo).max(Vec3::ONE) * 0.5;
+    // `centre_light` is expressed in the light basis, but `look_at` takes a
+    // world-space target, so it has to be transformed back. Passing the
+    // light-space centre straight through points the shadow camera at an
+    // arbitrary place and pushes casters off the edge of the map.
+    let centre =
+        light_right * centre_light.x + light_up * centre_light.y + light_dir * centre_light.z;
+    // Push the light back far enough that the near plane clears every caster,
+    // and pad the far plane so nothing clips out.
+    let back = span.z + 1.0;
+    let light_eye = centre - light_dir * back;
+    let depth = span.z * 2.0 + 2.0;
+    let shadow_view = Mat4::look_at(light_eye, centre, light_up);
+    Mat4::ortho(-span.x, span.x, -span.y, span.y, 0.5, depth.max(1.0)) * shadow_view
 }
 
 #[cfg(test)]

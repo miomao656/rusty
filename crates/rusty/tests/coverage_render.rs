@@ -2527,3 +2527,156 @@ fn material_library_round_trips_through_ron() {
     assert!(MaterialLibrary::from_ron("").is_err());
     assert!(MaterialLibrary::from_ron("42").is_err());
 }
+
+/// The shadow matrix must cover every caster, in x, y and depth.
+///
+/// Regression test for a shadow pass that rendered a perfectly good map and
+/// never had it read. `shadow.wgsl` returned a constant `1.0`, the pass cleared
+/// to `1.0`, and the ortho box was a fixed 1400-unit extent around a point
+/// 600 units in front of the camera — which missed the scene entirely. Every
+/// fragment then took `shadow_attenuation`'s out-of-range early return, so the
+/// map was never sampled and shadows were silently off, while the evidence line
+/// still reported cascades.
+///
+/// The inverse failure is just as quiet: a box fitted to the camera's whole far
+/// plane covers the scene but spreads a 2048² map over tens of thousands of
+/// units, so a caster becomes smaller than a texel and its shadow vanishes. The
+/// test asserts both bounds — covered, and not wastefully large.
+#[test]
+fn the_shadow_matrix_covers_every_caster_without_waste() {
+    use rusty::asset::texture::TexId;
+    use rusty::math::{Mat4, Vec3};
+    use rusty::render::backend::Camera;
+    use rusty::render::mesh::{GpuMesh, MeshBuilder};
+    use rusty::render::renderer::{Draw, SceneView, fit_shadow_matrix};
+
+    let device = {
+        let engine = rusty::Engine::new(None, None, 32, 32, 1.0 / 60.0, 1);
+        engine.gpu.device.clone()
+    };
+
+    // A wide floor and a small caster well above it: the union of their bounds
+    // is dominated by the floor, which is the case a naive fit gets wrong.
+    let mut floor_builder = MeshBuilder::new();
+    floor_builder.cube(Vec3::ZERO, Vec3::new(2000.0, 2000.0, 2.0));
+    let floor = GpuMesh::new(&device, &floor_builder);
+
+    let mut caster_builder = MeshBuilder::new();
+    caster_builder.cube(Vec3::new(0.0, 0.0, 60.0), Vec3::new(40.0, 40.0, 80.0));
+    let caster = GpuMesh::new(&device, &caster_builder);
+
+    let meshes = vec![floor, caster];
+    let mat = rusty::render::renderer::Material::new(TexId::ConcreteFloor);
+    let _ = mat;
+
+    let view = SceneView {
+        camera: Camera::new(Vec3::new(0.0, -2000.0, 1200.0), 0.0, -0.5, 1.6),
+        sun_dir: Vec3::new(0.42, 0.26, -0.87).normalized(),
+        fog_color: [0.05, 0.05, 0.08],
+        fog_density: 0.0,
+        draws: vec![Draw {
+            mesh: 0,
+            material: 0,
+            model: Mat4::IDENTITY,
+        }],
+        shadow_draws: vec![Draw {
+            mesh: 1,
+            material: 0,
+            model: Mat4::IDENTITY,
+        }],
+        lights: Vec::new(),
+        time: 0.0,
+    };
+
+    let vp = fit_shadow_matrix(&view, &meshes);
+
+    // Every corner of both meshes must project into the unit square in x and y
+    // and inside the depth range. A corner outside means that caster contributes
+    // nothing to the map.
+    let corners = |b: &rusty::math::Aabb| {
+        [
+            Vec3::new(b.min.x, b.min.y, b.min.z),
+            Vec3::new(b.max.x, b.min.y, b.min.z),
+            Vec3::new(b.min.x, b.max.y, b.min.z),
+            Vec3::new(b.min.x, b.min.y, b.max.z),
+            Vec3::new(b.max.x, b.max.y, b.min.z),
+            Vec3::new(b.max.x, b.min.y, b.max.z),
+            Vec3::new(b.min.x, b.max.y, b.max.z),
+            Vec3::new(b.max.x, b.max.y, b.max.z),
+        ]
+    };
+
+    let mut covered = 0;
+    for mesh in &meshes {
+        if mesh.bounds.is_empty() {
+            continue;
+        }
+        for c in corners(&mesh.bounds) {
+            let clip = vp.transform_point4(c);
+            let w = if clip.w.abs() > 1e-6 { clip.w } else { 1.0 };
+            let nx = clip.x / w;
+            let ny = clip.y / w;
+            let nz = clip.z / w;
+            assert!(
+                (-1.0..=1.0).contains(&nx),
+                "caster corner outside the map in x: {nx} from {c:?}"
+            );
+            assert!(
+                (-1.0..=1.0).contains(&ny),
+                "caster corner outside the map in y: {ny} from {c:?}"
+            );
+            assert!(
+                (-1.0..=1.0).contains(&nz),
+                "caster corner outside the map in depth: {nz} from {c:?}"
+            );
+            covered += 1;
+        }
+    }
+    assert!(covered >= 16, "both meshes should have contributed corners");
+
+    // And the box must not be wasteful. A fit to the camera's far plane would
+    // span tens of thousands of units; the drawn geometry spans about 4000.
+    let extent = (meshes[0].bounds.max - meshes[0].bounds.min)
+        .max_component()
+        .max((meshes[1].bounds.max - meshes[1].bounds.min).max_component());
+    let fitted = {
+        // Recover the box width from the matrix by projecting two far-apart
+        // points along the light's right axis.
+        let right = vp.at(0, 0).hypot(vp.at(1, 0));
+        if right > 1e-6 {
+            2.0 / right
+        } else {
+            f32::INFINITY
+        }
+    };
+    assert!(
+        fitted < extent * 4.0,
+        "the fitted box ({fitted}) is far larger than the geometry ({extent}), \
+         so the map would be spread too thin to resolve a caster"
+    );
+}
+
+/// With nothing drawn the fit returns identity rather than a degenerate box.
+#[test]
+fn the_shadow_matrix_is_identity_when_nothing_is_drawn() {
+    use rusty::math::Vec3;
+    use rusty::render::backend::Camera;
+    use rusty::render::renderer::{SceneView, fit_shadow_matrix};
+
+    let view = SceneView {
+        camera: Camera::new(Vec3::ZERO, 0.0, 0.0, 1.0),
+        sun_dir: Vec3::Z,
+        fog_color: [0.0; 3],
+        fog_density: 0.0,
+        draws: Vec::new(),
+        shadow_draws: Vec::new(),
+        lights: Vec::new(),
+        time: 0.0,
+    };
+    let vp = fit_shadow_matrix(&view, &[]);
+    assert_eq!(
+        vp,
+        rusty::math::Mat4::IDENTITY,
+        "an empty scene fits nothing"
+    );
+}
