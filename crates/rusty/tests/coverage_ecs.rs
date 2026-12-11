@@ -2646,3 +2646,51 @@ fn a_custom_component_is_a_first_class_component() {
     assert!(world.get::<Unregistered>(e).is_none());
     assert!(world.query1::<Unregistered>().is_empty());
 }
+
+/// A system that panics is restored, not deleted.
+///
+/// `run_scheduled` swaps each system's body for a no-op so a re-entrant call
+/// cannot recurse into the schedule, and swaps the real body back afterwards.
+/// Restoring on the line *after* the call meant that a panicking system never
+/// got its body back: the no-op stayed installed and the system was silently
+/// dead for the rest of the process. The frame continues instead, and the next
+/// frame runs the system again.
+#[test]
+fn a_panicking_system_is_restored_for_the_next_frame() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let mut world = World::new();
+    let calls = Arc::new(AtomicU32::new(0));
+
+    let counter = Arc::clone(&calls);
+    world.schedule_system("flaky", Vec::new(), move |w: &mut World, _dt, _s| {
+        let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        if n == 1 {
+            panic!("first run only");
+        }
+        // The second run proves the body came back: a deleted system would leave
+        // this at 1.
+        let _ = w;
+    });
+
+    let mut scheduler = rusty::jobs::Scheduler::new(2);
+    world.run_scheduled(1.0 / 60.0, &mut scheduler);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "the first frame ran the system"
+    );
+
+    // The panic is contained, so this must not unwind out of the frame.
+    world.run_scheduled(1.0 / 60.0, &mut scheduler);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the second frame ran the system again: a panicking system must be \
+         restored, not left as the no-op placeholder"
+    );
+
+    world.run_scheduled(1.0 / 60.0, &mut scheduler);
+    assert_eq!(calls.load(Ordering::SeqCst), 3, "and the third frame too");
+}
