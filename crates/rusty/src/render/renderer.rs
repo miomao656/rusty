@@ -182,6 +182,7 @@ pub struct Renderer {
     pub composite_pipeline: wgpu::RenderPipeline,
     pub bright_pipeline: wgpu::RenderPipeline,
     pub blur_pipeline: wgpu::RenderPipeline,
+    pub blur_v_pipeline: wgpu::RenderPipeline,
     pub global_layout: wgpu::BindGroupLayout,
     pub material_layout: wgpu::BindGroupLayout,
     pub camera_buffer: wgpu::Buffer,
@@ -221,7 +222,11 @@ pub struct Renderer {
     /// Plugin-registered render passes, run after the built-in ones.
     pub passes: Vec<Box<dyn crate::render::passes::RenderPass>>,
     pub exposure: f32,
+    pub bloom_threshold: f32,
     pub bloom_intensity: f32,
+    /// Horizontal+vertical blur pairs per frame. 0 skips the blur entirely;
+    /// the demo drives this from `PostSettings::bloom_iterations`.
+    pub bloom_iterations: u32,
     pub vignette: f32,
     pub desaturate: f32,
 }
@@ -771,6 +776,12 @@ impl Renderer {
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
+                // Front faces toward the light are culled (a standard acne
+                // strategy paired with the small constant bias in
+                // `shadow_attenuation`). The trade: a single-sided caster
+                // whose front faces point away from the light contributes
+                // nothing to the map. Two-sided casters need `None` here or
+                // a per-draw flag; the demo's banners are single-sided.
                 cull_mode: Some(wgpu::Face::Front),
                 ..Default::default()
             },
@@ -892,6 +903,7 @@ impl Renderer {
         let composite_pipeline = mk_post("composite", "fs_composite", post_src, gpu.surface_format);
         let bright_pipeline = mk_post("bright", "fs_bright", post_src, hdr);
         let blur_pipeline = mk_post("blur", "fs_blur", post_src, hdr);
+        let blur_v_pipeline = mk_post("blur_v", "fs_blur_v", post_src, hdr);
 
         let mut renderer = Renderer {
             gpu,
@@ -901,6 +913,7 @@ impl Renderer {
             composite_pipeline,
             bright_pipeline,
             blur_pipeline,
+            blur_v_pipeline,
             global_layout,
             material_layout,
             camera_buffer,
@@ -937,7 +950,9 @@ impl Renderer {
             offscreen: None,
             passes: Vec::new(),
             exposure: 1.1,
+            bloom_threshold: 0.85,
             bloom_intensity: 0.35,
+            bloom_iterations: 1,
             vignette: 0.35,
             desaturate: 0.0,
         };
@@ -1365,12 +1380,7 @@ impl Renderer {
                 self.size.height as f32,
                 0.0,
             ],
-            light_count: [
-                view.lights.len().min(MAX_LIGHTS) as u32,
-                0,
-                0,
-                0,
-            ],
+            light_count: [view.lights.len().min(MAX_LIGHTS) as u32, 0, 0, 0],
         };
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera_uniform));
 
@@ -1396,12 +1406,7 @@ impl Renderer {
             shadow_view_proj: shadow_vp.m,
             lights: [[0.0; 8]; 16],
         };
-        for (i, l) in view
-            .lights
-            .iter()
-            .take(MAX_LIGHTS)
-            .enumerate()
-        {
+        for (i, l) in view.lights.iter().take(MAX_LIGHTS).enumerate() {
             lights.lights[i] = [
                 l.position.x,
                 l.position.y,
@@ -1578,7 +1583,7 @@ impl Renderer {
             let post_uniform = PostUniform {
                 resolution: [self.size.width as f32, self.size.height as f32],
                 exposure: self.exposure,
-                bloom_threshold: 0.85,
+                bloom_threshold: self.bloom_threshold,
                 bloom_intensity: self.bloom_intensity,
                 vignette: self.vignette,
                 desaturate: self.desaturate,
@@ -1608,49 +1613,56 @@ impl Renderer {
                 pass.set_bind_group(0, &self.post_bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
-            // Horizontal blur: bloom_a in, bloom_b out.
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("blur h"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.bloom_b_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.blur_pipeline);
-                pass.set_bind_group(0, &self.post_bind_bloom_a, &[]);
-                pass.draw(0..3, 0..1);
-            }
-            // Vertical blur: bloom_b in, bloom_a out.
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("blur v"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.bloom_a_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.blur_pipeline);
-                pass.set_bind_group(0, &self.post_bind_bloom_b, &[]);
-                pass.draw(0..3, 0..1);
+            // Separable blur, ping-ponging bloom_a <-> bloom_b: horizontal
+            // (a -> b), then vertical (b -> a), repeated bloom_iterations
+            // times. The vertical pass samples along y (fs_blur_v); it used
+            // to re-run the horizontal kernel, which streaked instead of
+            // glowing.
+            for _ in 0..self.bloom_iterations {
+                // Horizontal blur: bloom_a in, bloom_b out.
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("blur h"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &self.bloom_b_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&self.blur_pipeline);
+                    pass.set_bind_group(0, &self.post_bind_bloom_a, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+                // Vertical blur: bloom_b in, bloom_a out.
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("blur v"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &self.bloom_a_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&self.blur_v_pipeline);
+                    pass.set_bind_group(0, &self.post_bind_bloom_b, &[]);
+                    pass.draw(0..3, 0..1);
+                }
             }
             // Composite into the requested target.
             {
@@ -1771,7 +1783,12 @@ pub fn fit_shadow_matrix(view: &SceneView, meshes: &[GpuMesh]) -> Mat4 {
     let mut lo = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
     let mut hi = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     let mut found = false;
-    for draw in view.draws.iter().chain(view.shadow_draws.iter()) {
+    // Only the casters. The receivers (`view.draws`) include floors and water
+    // that cannot cast; folding them into the fit spreads the map over
+    // geometry whose shadows are never drawn and spends texel density the
+    // casters need. Fragments outside the fitted box take the unshadowed
+    // early-out in `shadow_attenuation`, which is the right answer for them.
+    for draw in view.shadow_draws.iter() {
         let Some(mesh) = meshes.get(draw.mesh as usize) else {
             continue;
         };

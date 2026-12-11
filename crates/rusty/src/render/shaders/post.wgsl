@@ -72,14 +72,29 @@ fn fs_bright(input : VertexOutput) -> @location(0) vec4<f32> {
   return vec4<f32>(c * k, 1.0);
 }
 
+fn blur_tap(uv : vec2<f32>, step : vec2<f32>) -> vec3<f32> {
+  var sum = vec3<f32>(0.0);
+  sum = sum + textureSample(scene_tex, linear_sampler, uv - 2.0 * step).rgb * 0.0625;
+  sum = sum + textureSample(scene_tex, linear_sampler, uv - 1.0 * step).rgb * 0.25;
+  sum = sum + textureSample(scene_tex, linear_sampler, uv).rgb * 0.375;
+  sum = sum + textureSample(scene_tex, linear_sampler, uv + 1.0 * step).rgb * 0.25;
+  sum = sum + textureSample(scene_tex, linear_sampler, uv + 2.0 * step).rgb * 0.0625;
+  return sum;
+}
+
 @fragment
 fn fs_blur(input : VertexOutput) -> @location(0) vec4<f32> {
-  let texel = 1.0 / post.resolution;
-  var sum = vec3<f32>(0.0);
-  sum = sum + textureSample(scene_tex, linear_sampler, input.uv + vec2<f32>(-2.0, 0.0) * texel).rgb * 0.0625;
-  sum = sum + textureSample(scene_tex, linear_sampler, input.uv + vec2<f32>(-1.0, 0.0) * texel).rgb * 0.25;
-  sum = sum + textureSample(scene_tex, linear_sampler, input.uv).rgb * 0.375;
-  sum = sum + textureSample(scene_tex, linear_sampler, input.uv + vec2<f32>(1.0, 0.0) * texel).rgb * 0.25;
-  sum = sum + textureSample(scene_tex, linear_sampler, input.uv + vec2<f32>(2.0, 0.0) * texel).rgb * 0.0625;
-  return vec4<f32>(sum, 1.0);
+  // Query the target's size: the blur runs at half resolution while the
+  // uniform's resolution is the full scene, so a uniform texel would halve
+  // the kernel's radius.
+  let texel = 1.0 / vec2<f32>(textureDimensions(scene_tex));
+  return vec4<f32>(blur_tap(input.uv, vec2<f32>(1.0, 0.0) * texel), 1.0);
+}
+
+@fragment
+fn fs_blur_v(input : VertexOutput) -> @location(0) vec4<f32> {
+  // The vertical half of the separable blur. It must sample along y —
+  // re-running the horizontal kernel here streaks instead of glowing.
+  let texel = 1.0 / vec2<f32>(textureDimensions(scene_tex));
+  return vec4<f32>(blur_tap(input.uv, vec2<f32>(0.0, 1.0) * texel), 1.0);
 }

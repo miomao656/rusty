@@ -148,16 +148,20 @@ pub fn cluster(mesh: &MeshBuilder, max_triangles: u32) -> MeshletData {
         };
         let cone_apex = radius / (30.0f32.to_radians()).tan();
 
+        // The vertex buffer advances three vertices per triangle; the index
+        // triple must advance with it. Emitting the constant cluster base
+        // here made every triangle of the cluster reference its seed
+        // triangle — ranges stayed self-consistent (vertex_count ==
+        // index_count), so only an index-coverage assertion catches it.
+        let mut tri = vertex_start;
         for &t in &group {
             for k in 0..3 {
                 data.vertex_buffer
                     .push(mesh.vertices[mesh.indices[t * 3 + k] as usize]);
             }
-            data.index_buffer.extend_from_slice(&[
-                vertex_start,
-                vertex_start + 1,
-                vertex_start + 2,
-            ]);
+            data.index_buffer
+                .extend_from_slice(&[tri, tri + 1, tri + 2]);
+            tri += 3;
         }
 
         data.clusters.push(MeshletCluster {
@@ -268,6 +272,31 @@ mod tests {
                     c.radius
                 );
             }
+        }
+        // Index coverage: each cluster's indices must be exactly its own
+        // vertex range as consecutive triangles. A constant per-cluster base
+        // (every triangle referencing the cluster's seed) keeps
+        // vertex_count == index_count and passes the assertions above,
+        // while drawing one triangle per cluster — this is the assertion
+        // that catches it.
+        for c in &data.clusters {
+            let mut seen = vec![false; c.vertex_count as usize];
+            let mut tri = 0usize;
+            for i in c.index_start..(c.index_start + c.index_count) {
+                let idx = data.index_buffer[i as usize];
+                let expected = c.vertex_start + tri as u32;
+                assert_eq!(
+                    idx,
+                    expected,
+                    "cluster index {} is {idx}, expected {expected}",
+                    i - c.index_start
+                );
+                tri += 1;
+                let off = (idx - c.vertex_start) as usize;
+                assert!(off < seen.len(), "index {idx} outside the cluster");
+                seen[off] = true;
+            }
+            assert!(seen.iter().all(|&s| s), "cluster vertices uncovered");
         }
     }
 

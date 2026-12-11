@@ -100,13 +100,20 @@ impl ClusterGrid {
         let ty = local / self.settings.xy_tiles;
         let (z0, z1) = slice_depths(slice, self.settings.z_slices);
 
-        // The projection's last column, which the view matrix cannot touch:
-        // P22 and P23. A view-space point at depth z on the tile corner maps
-        // to the clip point (ndc_x * z, ndc_y * z, -P22 * z + P23, z), which
-        // the inverse view-projection unprojects to world space.
+        // Recover P22 and P23 from vp = P * V. The last column of vp is
+        // P * (V's translation column), so vp.at(2,3) and vp.at(3,3) are NOT
+        // P22/P23 — they carry the eye offset (vp.at(2,3) = P22*t_z + P23,
+        // vp.at(3,3) = -t_z). Instead: row 2 of vp is P22 * (view row 2) +
+        // P23 * (0,0,0,1), and view row 2 is a unit vector, so its length
+        // recovers |P22| (negative for far > near); vp.at(3,3) then separates
+        // P23 from the translation term in vp.at(2,3).
+        //
+        // With those, a view-space point at depth z on the tile corner maps to
+        // the clip point (ndc_x * z, ndc_y * z, -P22 * z + P23, z), which the
+        // inverse view-projection unprojects to world space.
         let inv_vp = vp.inverse();
-        let p22 = vp.at(2, 3);
-        let p23 = vp.at(3, 3);
+        let p22 = -Vec3::new(vp.at(2, 0), vp.at(2, 1), vp.at(2, 2)).length();
+        let p23 = vp.at(2, 3) + p22 * vp.at(3, 3);
         let mut bounds = Aabb::empty();
         for &z in &[z0, z1] {
             for corner in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] {
@@ -262,6 +269,65 @@ mod tests {
                 "cluster {local} bounds {:?} not in front",
                 bounds
             );
+        }
+    }
+
+    /// The eye-at-origin tests above cannot see a wrong P22/P23
+    /// reconstruction: for vp = P * V the last column carries the view
+    /// translation, so reading vp.at(2,3)/vp.at(3,3) as P22/P23 is only
+    /// accidentally right when the eye is at the origin. This builds the
+    /// expected corners from the view matrix directly, for a translated and
+    /// rotated camera, and asserts the function's bounds contain them.
+    #[test]
+    fn cluster_bounds_match_an_independent_unprojection_when_the_camera_moves() {
+        let cam = Camera::new(Vec3::new(300.0, 100.0, 40.0), 0.7, 0.2, 1.0);
+        let vp = cam.view_proj();
+        let v_inv = cam.view().inverse();
+        let proj = Mat4::perspective(cam.fov_y, cam.aspect, cam.near, cam.far);
+        let p00 = proj.at(0, 0);
+        let p11 = proj.at(1, 1);
+        let g = grid();
+        let tiles = g.settings.xy_tiles;
+        let per_slice = tiles * tiles;
+
+        for &slice in &[0u32, 5, g.settings.z_slices - 1] {
+            let (z0, z1) = slice_depths(slice, g.settings.z_slices);
+            for &local in &[0u32, tiles - 1, per_slice / 2] {
+                let tx = local % tiles;
+                let ty = local / tiles;
+                let bounds = g.cluster_bounds(slice * per_slice + local, vp, cam.eye);
+                // Relative tolerance: the two unprojection paths (inverse
+                // vp vs inverse view) accumulate differently, and at these
+                // depths (10k units, coordinates in the tens of thousands)
+                // float noise reaches a few tenths. The reconstruction bug
+                // this test guards against is off by thousands.
+                for corner in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] {
+                    let nx = ((tx + corner.0) as f32 * 2.0) / tiles as f32 - 1.0;
+                    let ny = ((ty + corner.1) as f32 * 2.0) / tiles as f32 - 1.0;
+                    for &z in &[z0, z1] {
+                        // The view-space point whose NDC is exactly this tile
+                        // corner at this depth, taken to world through the view
+                        // matrix only — no projection-column reconstruction.
+                        let view_pt = Vec4::new(nx * z / p00, ny * z / p11, -z, 1.0);
+                        let world = v_inv * view_pt;
+                        let w = if world.w.abs() > 1e-8 { world.w } else { 1.0 };
+                        let p = Vec3::new(world.x / w, world.y / w, world.z / w);
+                        let eps = 1e-3 * p.length() + 1e-2;
+                        let inside = bounds.min.x - eps <= p.x
+                            && p.x <= bounds.max.x + eps
+                            && bounds.min.y - eps <= p.y
+                            && p.y <= bounds.max.y + eps
+                            && bounds.min.z - eps <= p.z
+                            && p.z <= bounds.max.z + eps;
+                        assert!(
+                            inside,
+                            "slice {slice} tile {local}: corner {corner:?} at z={z} -> {p:?} \
+                             outside {:?}",
+                            bounds
+                        );
+                    }
+                }
+            }
         }
     }
 }

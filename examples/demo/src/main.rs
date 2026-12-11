@@ -1001,7 +1001,9 @@ impl Demo {
         }
         let post_chain = PostChain::new(&post);
         engine.renderer.exposure = post.exposure;
+        engine.renderer.bloom_threshold = post.bloom_threshold;
         engine.renderer.bloom_intensity = post.bloom_intensity;
+        engine.renderer.bloom_iterations = post.bloom_iterations;
         engine.renderer.vignette = post.vignette;
         engine.renderer.desaturate = post.desaturate;
 

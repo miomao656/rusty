@@ -2607,7 +2607,9 @@ fn the_shadow_matrix_covers_every_caster_without_waste() {
     };
 
     let mut covered = 0;
-    for mesh in &meshes {
+    // The caster must be covered: a caster corner outside the map contributes
+    // nothing to it.
+    for mesh in std::iter::once(&meshes[1]) {
         if mesh.bounds.is_empty() {
             continue;
         }
@@ -2632,7 +2634,24 @@ fn the_shadow_matrix_covers_every_caster_without_waste() {
             covered += 1;
         }
     }
-    assert!(covered >= 16, "both meshes should have contributed corners");
+    assert!(covered >= 8, "the caster should have contributed corners");
+
+    // The fit is casters-only: the wide floor is a receiver, and receiver
+    // fragments outside the map take the unshadowed early-out. Its corners
+    // must NOT all be inside — folding receivers into the fit is exactly the
+    // texel-density waste this contract removes.
+    let floor_inside = corners(&meshes[0].bounds)
+        .iter()
+        .filter(|c| {
+            let clip = vp.transform_point4(**c);
+            let w = if clip.w.abs() > 1e-6 { clip.w } else { 1.0 };
+            (-1.0..=1.0).contains(&(clip.x / w)) && (-1.0..=1.0).contains(&(clip.y / w))
+        })
+        .count();
+    assert!(
+        floor_inside < 8,
+        "the fit still swallows the receiver floor ({floor_inside}/8 corners inside)"
+    );
 
     // And the box must not be wasteful. A fit to the camera's far plane would
     // span tens of thousands of units; the drawn geometry spans about 4000.

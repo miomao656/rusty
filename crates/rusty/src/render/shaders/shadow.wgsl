@@ -53,6 +53,9 @@ fn vs_main(input : VertexInput) -> VertexOutput {
 @fragment
 fn fs_main(input : VertexOutput) -> @builtin(frag_depth) f32 {
   // Discard fully transparent texels so grates cast holes, not slabs.
+  // The threshold is deliberately higher than the scene pass's 0.02: a
+  // barely-visible surface (alpha 0.02..0.5) renders but does not cast a hard
+  // shadow, which reads better than a solid shadow from an invisible caster.
   let a = textureSample(albedo_tex, linear_sampler, input.uv).a * material.alpha;
   if a < 0.5 {
     discard;
