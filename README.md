@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="docs/architecture.md"><img src="https://img.shields.io/badge/docs-architecture-C1440E" alt="docs"/></a>
-  <img src="https://img.shields.io/badge/tests-804%20passing-C1440E" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-837%20passing-C1440E" alt="tests"/>
   <img src="https://img.shields.io/badge/coverage-95%25%20gated-C1440E" alt="coverage"/>
   <img src="https://img.shields.io/badge/wgpu-31-C1440E" alt="wgpu"/>
 </p>
@@ -171,3 +171,12 @@ crates/rusty/src/
 
 The eight lane specs the rework was built from are kept as history in
 [docs/archive/lane-specs/](docs/archive/lane-specs/README.md).
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.

@@ -5,3 +5,4 @@ target/
 # large binaries the headless CI job produces and uploads itself.
 art/
 .oh-my-opencode-pi-workflow.json
+.oh-my-opencode-pi-stats.json

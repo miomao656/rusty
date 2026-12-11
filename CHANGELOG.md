@@ -86,9 +86,6 @@ Keep a Changelog; the versioning follows SemVer.
   and consume the view without double-borrowing the engine.
 - **The offscreen target is in the swapchain format.** It used to be the
   Rgba16Float HDR scene target, which made the composite pass panic.
-
-### Fixed
-
 - wgpu 31 API drift across the backend, renderer, overlay and every pipeline.
 - The surface needed the instance's display handle; without it the windowed path
   died on the first frame with `Hal(MissingDisplayHandle)`.

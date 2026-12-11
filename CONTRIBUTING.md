@@ -22,7 +22,7 @@ cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only
 cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only
 ```
 
-All four must pass. CI runs the same four plus a headless job that runs every
+All five must pass. CI runs the same gates plus a headless job that runs every
 binary and uploads its screenshots.
 
 ## How to add a technology

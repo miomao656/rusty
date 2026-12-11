@@ -66,10 +66,10 @@ jobs:
         # dependency fails with its own message instead of a backtrace.
         run: |
           ldconfig -p | grep -q libxkbcommon-x11.so || { echo "libxkbcommon-x11.so missing"; exit 1; }
-          vulkaninfo --summary | head -20
+          vulkaninfo --summary
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
           components: rustfmt, clippy, llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - name: rustfmt
@@ -124,14 +124,14 @@ jobs:
         # dependency fails with its own message instead of a backtrace.
         run: |
           ldconfig -p | grep -q libxkbcommon-x11.so || { echo "libxkbcommon-x11.so missing"; exit 1; }
-          vulkaninfo --summary | head -20
+          vulkaninfo --summary
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - name: install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov --locked
+        run: cargo install cargo-llvm-cov --locked --version 0.9.4
       - name: tests
         # xvfb-run gives winit a window server, so the windowed engine path runs
         # for real on the runner instead of being skipped.
@@ -197,10 +197,10 @@ jobs:
         # dependency fails with its own message instead of a backtrace.
         run: |
           ldconfig -p | grep -q libxkbcommon-x11.so || { echo "libxkbcommon-x11.so missing"; exit 1; }
-          vulkaninfo --summary | head -20
+          vulkaninfo --summary
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - name: build
         run: cargo build --workspace --release

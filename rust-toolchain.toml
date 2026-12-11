@@ -1,0 +1,7 @@
+# The toolchain the workspace is developed and verified with. rust-version in
+# the manifest is the minimum; this pin is what everyone actually builds and
+# tests with, so fmt/clippy/test/coverage results mean the same thing on every
+# machine and in CI.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy", "llvm-tools-preview"]

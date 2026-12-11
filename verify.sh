@@ -11,7 +11,14 @@
 
 set -uo pipefail
 
-export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
+export PATH="$HOME/.cargo/bin:$PATH"
+
+# Prefer the pinned rustup toolchain when rustup manages it (the macOS/arm64
+# test machine); elsewhere fall back to whatever cargo is on PATH.
+TOOLCHAIN_DIR="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin"
+if [ -d "$TOOLCHAIN_DIR" ]; then
+    export PATH="$TOOLCHAIN_DIR:$PATH"
+fi
 
 FAST=0
 if [ "${1:-}" = "--fast" ]; then FAST=1; fi

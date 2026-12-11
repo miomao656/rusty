@@ -33,7 +33,8 @@ it. This page is the map of everything else.
 `./verify.sh` is the single command that proves the workspace works: fmt,
 clippy with `-D warnings`, build, the full test suite, both coverage gates at
 95%, a release build, every headless binary, and a BMP sanity check on each
-screenshot it produces. `./verify.sh --fast` skips coverage and the screenshots.
+screenshot it produces. `./verify.sh --fast` skips the two coverage gates (the
+release build and the headless binaries still run).
 
 The two coverage gates are:
 
