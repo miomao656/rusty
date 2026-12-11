@@ -1597,6 +1597,70 @@ fn screen_drag_to_world_scales_with_distance_and_fov() {
     assert!(world.length().is_finite());
 }
 
+/// The rejection branches: a reparent onto a descendant, a detach of a root,
+/// and a no-op move all change nothing and record no command.
+#[test]
+fn reparent_refusals_record_nothing() {
+    let (mut scene, mut world, mut stack) = scene_world();
+    let root = scene_ops::add_node(&mut scene, &mut world, &mut stack, "Root", None);
+    let child = scene_ops::add_node(&mut scene, &mut world, &mut stack, "Child", Some(root));
+    let grand = scene_ops::add_node(&mut scene, &mut world, &mut stack, "Grand", Some(child));
+    stack.clear();
+    // root under its own descendant: a cycle, refused.
+    assert!(!scene_ops::reparent_node(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        root,
+        Some(grand)
+    ));
+    // A root detached to root: nothing to detach, refused.
+    assert!(!scene_ops::reparent_node(
+        &mut scene, &mut world, &mut stack, root, None
+    ));
+    // The parent it already has: refused.
+    assert!(!scene_ops::reparent_node(
+        &mut scene,
+        &mut world,
+        &mut stack,
+        child,
+        Some(root)
+    ));
+    assert_eq!(stack.len(), 0, "no command for a refused reparent");
+    // The legal detach still works and records.
+    assert!(scene_ops::reparent_node(
+        &mut scene, &mut world, &mut stack, child, None
+    ));
+    assert_eq!(stack.len(), 1);
+}
+
+/// record_move/record_rotate/record_scale skip equal values and record
+/// changed ones — the coalesced drag entries hinge on this.
+#[test]
+fn record_transform_commands_skip_unchanged_values() {
+    let (mut scene, mut world, mut stack) = scene_world();
+    let n = scene_ops::add_node(&mut scene, &mut world, &mut stack, "n", None);
+    stack.clear();
+    scene_ops::record_move(&mut stack, n, Vec3::ONE, Vec3::ONE);
+    scene_ops::record_rotate(&mut stack, n, [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
+    scene_ops::record_scale(&mut stack, n, Vec3::ONE, Vec3::ONE);
+    assert_eq!(stack.len(), 0, "equal values record nothing");
+    scene_ops::record_move(&mut stack, n, Vec3::ONE, Vec3::X);
+    scene_ops::record_rotate(
+        &mut stack,
+        n,
+        [0.0, 0.0, 0.0, 1.0],
+        [
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ],
+    );
+    scene_ops::record_scale(&mut stack, n, Vec3::ONE, Vec3::new(2.0, 1.0, 1.0));
+    assert_eq!(stack.len(), 3, "changed values record");
+}
+
 #[test]
 fn apply_gizmo_drag_writes_back_for_every_mode() {
     let (mut scene, mut world, mut stack) = scene_world();

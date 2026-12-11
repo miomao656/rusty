@@ -281,8 +281,7 @@ mod tests {
         // that catches it.
         for c in &data.clusters {
             let mut seen = vec![false; c.vertex_count as usize];
-            let mut tri = 0usize;
-            for i in c.index_start..(c.index_start + c.index_count) {
+            for (tri, i) in (c.index_start..(c.index_start + c.index_count)).enumerate() {
                 let idx = data.index_buffer[i as usize];
                 let expected = c.vertex_start + tri as u32;
                 assert_eq!(
@@ -291,7 +290,6 @@ mod tests {
                     "cluster index {} is {idx}, expected {expected}",
                     i - c.index_start
                 );
-                tri += 1;
                 let off = (idx - c.vertex_start) as usize;
                 assert!(off < seen.len(), "index {idx} outside the cluster");
                 seen[off] = true;

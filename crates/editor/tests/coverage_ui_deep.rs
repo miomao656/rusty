@@ -325,8 +325,7 @@ fn menu_bar_file_menu_runs_every_command() {
     );
 
     // File > Import glTF runs the real import: a missing file logs an error
-    // and leaves the scene untouched. (The success path is the content
-    // browser's, covered there.)
+    // and leaves the scene untouched, and a valid file lands a node.
     let before = a.engine.scene.nodes().len();
     let errs_before = a
         .engine
@@ -355,6 +354,47 @@ fn menu_bar_file_menu_runs_every_command() {
         .count();
     assert!(errs_after > errs_before, "the failed import was logged");
 
+    // The success path: a valid one-triangle file adds its node, selects it
+    // and logs the name. (Same fixture the engine's own import test uses.)
+    let gltf_path = std::env::temp_dir().join("editor_deep_import.gltf");
+    std::fs::write(
+        &gltf_path,
+        r#"{
+  "asset": { "version": "2.0" },
+  "scene": 0,
+  "scenes": [ { "nodes": [0] } ],
+  "nodes": [ { "name": "triangle", "mesh": 0, "translation": [1.0, 2.0, 3.0] } ],
+  "meshes": [ { "name": "tri", "primitives": [ { "attributes": { "POSITION": 0 }, "indices": 1 } ] } ],
+  "accessors": [
+    { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0] },
+    { "bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR" }
+  ],
+  "bufferViews": [
+    { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
+    { "buffer": 0, "byteOffset": 36, "byteLength": 6 }
+  ],
+  "buffers": [ { "byteLength": 42, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAABAAIA" } ]
+}"#,
+    )
+    .unwrap();
+    a.import_path = gltf_path.to_str().unwrap().to_string();
+    click_menu_item(&mut a, "File", "Import glTF");
+    assert_eq!(
+        a.engine.scene.nodes().len(),
+        before + 1,
+        "the import added its node"
+    );
+    assert!(a.dirty, "the import marked the scene dirty");
+    assert!(
+        a.engine
+            .log
+            .snapshot()
+            .iter()
+            .any(|e| e.message.contains("imported glTF node")),
+        "the import was logged"
+    );
+    let _ = std::fs::remove_file(&gltf_path);
+
     // File > Export selected as glTF writes the selection and logs it.
     let node = editor::scene_ops::add_node(
         &mut a.engine.scene,
@@ -379,6 +419,64 @@ fn menu_bar_file_menu_runs_every_command() {
         "the export was logged"
     );
     let _ = std::fs::remove_file(&export_path);
+
+    // The export failure branch: a directory in the file's place makes the
+    // write fail, and the menu logs it instead of dropping the error.
+    let blocked = std::path::PathBuf::from(format!("selected_{}.gltf", node.index));
+    std::fs::create_dir_all(&blocked).unwrap();
+    click_menu_item(&mut a, "File", "Export selected as glTF");
+    assert!(
+        a.engine
+            .log
+            .snapshot()
+            .iter()
+            .any(|e| e.message.contains("could not export")),
+        "the failed export was logged"
+    );
+    let _ = std::fs::remove_dir_all(&blocked);
+
+    // The menu's failure branches: unreadable scene paths and a missing
+    // current path log instead of dropping the error.
+    a.scene_io_path = "/nonexistent/dir/definitely_missing.ron".to_string();
+    click_menu_item(&mut a, "File", "Open scene (RON)");
+    assert!(
+        a.engine
+            .log
+            .snapshot()
+            .iter()
+            .any(|e| e.message.contains("could not open scene")),
+        "a failed open is logged"
+    );
+    a.scene_path = None;
+    click_menu_item(&mut a, "File", "Save scene");
+    assert!(
+        a.engine
+            .log
+            .snapshot()
+            .iter()
+            .any(|e| e.message.contains("could not save scene")),
+        "a save with no current path is logged"
+    );
+    a.scene_io_path = String::new();
+    click_menu_item(&mut a, "File", "Save scene as");
+    assert!(
+        a.engine
+            .log
+            .snapshot()
+            .iter()
+            .any(|e| e.message.contains("set a scene path")),
+        "an empty Save-as path is refused"
+    );
+    a.scene_io_path = "/nonexistent/dir/definitely_missing.ron".to_string();
+    click_menu_item(&mut a, "File", "Save scene as");
+    assert!(
+        a.engine
+            .log
+            .snapshot()
+            .iter()
+            .any(|e| e.message.contains("could not save scene")),
+        "a failed save-as is logged"
+    );
 
     // File > Quit sets the exit flag the windowed frame driver checks.
     click_menu_item(&mut a, "File", "Quit");

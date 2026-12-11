@@ -61,7 +61,7 @@ step "clippy" cargo clippy --workspace --all-targets -- -D warnings
 step "build" cargo build --workspace --all-targets
 
 # --- 4. tests ----------------------------------------------------------------
-step "tests" capture tests cargo test --workspace
+step "tests" capture tests env RUST_TEST_THREADS=1 cargo test --workspace
 
 # --- 5. coverage -------------------------------------------------------------
 # Two gates, matching CI. The engine is measured with `--lib --tests`; the
@@ -69,9 +69,9 @@ step "tests" capture tests cargo test --workspace
 # library target and `--lib` alone would never run them.
 if [ "$FAST" -eq 0 ]; then
     step "coverage-rusty" capture coverage-rusty \
-        cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only
+        env RUST_TEST_THREADS=1 cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only
     step "coverage-editor" capture coverage-editor \
-        cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only
+        env RUST_TEST_THREADS=1 cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only
 fi
 
 # --- 6. headless evidence ----------------------------------------------------

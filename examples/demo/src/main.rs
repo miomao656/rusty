@@ -88,10 +88,9 @@ use rusty::render::mesh::{GpuMesh, MeshBuilder, Vertex};
 use rusty::render::meshlet::{self, MeshletData};
 use rusty::render::overlay::{Overlay, OverlayCmds};
 use rusty::render::particles::{ParticleSettings, ParticleSim};
-use rusty::render::post::{PostChain, PostSettings, Tonemap};
+use rusty::render::post::{PostSettings, Tonemap};
 use rusty::render::profiler::{ProfileScope, Profiler};
 use rusty::render::raytrace::{self, TlasData};
-use rusty::render::shadow::{ShadowAtlas, ShadowSettings};
 use rusty::render::sky::{self, SkySettings};
 use rusty::render::{Camera, Draw, Material, PointLightGpu, SceneView};
 use rusty::settings::{Control, SettingValue, Settings};
@@ -461,9 +460,6 @@ struct Demo {
     light_clusters: usize,
     visible_clusters: usize,
     cascades: Cascades,
-    atlas: ShadowAtlas,
-    /// Edge length of one cascade layer, from the shadow settings.
-    shadow_resolution: u32,
     /// Meshlets across every column, before culling.
     meshlet_count: usize,
     // Ray tracing.
@@ -474,7 +470,6 @@ struct Demo {
     // Sky and post.
     sky: SkySettings,
     post: PostSettings,
-    post_chain: PostChain,
     no_post: bool,
     // Timing and evidence.
     sim_time: f32,
@@ -952,7 +947,6 @@ impl Demo {
             Vec3::new(0.0, 0.0, 160.0),
             1500.0,
         );
-        let atlas = ShadowAtlas::new(&ShadowSettings::default());
 
         // ---- reflection tracing ------------------------------------------
         let tlas = build_tlas(&columns, &props, &platform);
@@ -1005,7 +999,6 @@ impl Demo {
                 ..PostSettings::default()
             };
         }
-        let post_chain = PostChain::new(&post);
         engine.renderer.exposure = post.exposure;
         engine.renderer.bloom_threshold = post.bloom_threshold;
         engine.renderer.bloom_intensity = post.bloom_intensity;
@@ -1058,8 +1051,6 @@ impl Demo {
             light_clusters: 0,
             visible_clusters: 0,
             cascades,
-            atlas,
-            shadow_resolution: ShadowSettings::default().resolution,
             meshlet_count,
             tlas,
             reflection_path: reflection_path.to_string(),
@@ -1067,7 +1058,6 @@ impl Demo {
             reflection_samples: 0,
             sky,
             post,
-            post_chain,
             no_post: args.no_post,
             sim_time: 0.0,
             frame: 0,

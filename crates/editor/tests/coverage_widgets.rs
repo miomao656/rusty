@@ -374,6 +374,97 @@ fn inspector_frame(a: &mut EditorApp, events: Vec<egui::Event>) -> egui::FullOut
     run_panel(a, events, ui::inspector_ui)
 }
 
+/// A drag on the inspector's DragValue coalesces into one undo entry: the
+/// live frames write the value silently, the release records once.
+#[test]
+fn inspector_dragvalue_drag_records_one_entry() {
+    let mut a = app();
+    let node = editor::scene_ops::add_node(
+        &mut a.engine.scene,
+        &mut a.engine.world,
+        &mut a.undo,
+        "Lit",
+        None,
+    );
+    assert!(editor::scene_ops::add_component(
+        &mut a.engine.scene,
+        &mut a.engine.world,
+        &mut a.undo,
+        &a.engine.registry,
+        node,
+        "Light",
+    ));
+    a.select(Some(node));
+    a.undo.clear();
+    let ron_before = a
+        .engine
+        .scene
+        .component(node, "Light")
+        .expect("Light attached");
+
+    // Frame one lays the rows out; the DragValue sits to the right of its
+    // label on the same row.
+    let first = inspector_frame(&mut a, Vec::new());
+    let label = text_shapes(&first)
+        .into_iter()
+        .find(|(t, _)| t == "intensity")
+        .map(|(_, r)| r)
+        .expect("the intensity label was laid out");
+    let widget = egui::pos2(label.max.x + 40.0, label.center().y);
+
+    let before = a.undo.len();
+    // Press starts the drag; the moved frame writes the value silently.
+    inspector_frame(
+        &mut a,
+        vec![move_to(widget), press(widget, egui::PointerButton::Primary)],
+    );
+    let dragged_to = egui::pos2(widget.x + 30.0, widget.y);
+    inspector_frame(&mut a, vec![move_to(dragged_to)]);
+    assert_eq!(a.undo.len(), before, "the drag writes silently");
+    // Release records exactly one coalesced entry.
+    inspector_frame(
+        &mut a,
+        vec![release(dragged_to, egui::PointerButton::Primary)],
+    );
+    assert_eq!(
+        a.undo.len(),
+        before + 1,
+        "the release recorded one coalesced entry"
+    );
+    // The value actually moved off its default.
+    let ron_after = a
+        .engine
+        .scene
+        .component(node, "Light")
+        .expect("Light attached");
+    assert_ne!(ron_before, ron_after, "the drag changed the value");
+}
+
+/// The content browser's PNG import succeeds on a valid file: the texture
+/// lands in the asset server and the import is logged. The repo's own logo
+/// is the fixture, at a path resolved from the manifest dir.
+#[test]
+fn content_browser_imports_a_valid_png() {
+    let mut a = app();
+    a.import_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/logo/rusty-mark-256.png"
+    )
+    .to_string();
+
+    let frame = content_frame(&mut a, Vec::new());
+    let btn = find_text_contains(&frame, "Import PNG").expect("the import button");
+    content_frame(&mut a, click(btn));
+    assert!(
+        a.engine
+            .log
+            .snapshot()
+            .iter()
+            .any(|e| e.message.starts_with("imported texture")),
+        "the import was logged"
+    );
+}
+
 #[test]
 fn inspector_reports_both_empty_states() {
     let mut a = app();

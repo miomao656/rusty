@@ -361,7 +361,7 @@ impl EditorApp {
             rgba[dst..dst + row_bytes].copy_from_slice(&mapped[src..src + row_bytes]);
         }
         if self.engine.gpu.surface_format == wgpu::TextureFormat::Bgra8UnormSrgb {
-            for px in rgba.chunks_exact_mut(4) {
+            for px in rgba.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
         }
