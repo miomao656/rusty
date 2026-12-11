@@ -1313,9 +1313,19 @@ fn poll_settled_reports_a_burst_once_after_the_quiet_period() {
     assert!(!watcher.poll_settled(0.0));
 
     // A change with a zero quiet period settles immediately — and only once.
+    //
+    // The backend registers asynchronously: a write that lands before the
+    // watch is live is lost. Rewrite until something reports.
     let file = dir.join("a.txt");
-    std::fs::write(&file, b"one").unwrap();
-    assert!(wait_for_change(&mut watcher, 30), "the create arrived");
+    let mut reported = false;
+    for attempt in 0..3u32 {
+        std::fs::write(&file, format!("one {attempt}")).unwrap();
+        if wait_for_change(&mut watcher, 30) {
+            reported = true;
+            break;
+        }
+    }
+    assert!(reported, "the create arrived");
     assert!(watcher.poll_settled(0.0), "settles immediately");
     assert!(!watcher.poll_settled(0.0), "and only once per burst");
 

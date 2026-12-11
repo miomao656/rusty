@@ -589,18 +589,28 @@ fn seeding_records_nested_files_so_their_first_change_is_a_modification() {
     assert_eq!(reloader.watched(), Some(dir.as_path()));
 
     // Both files existed before the watch, so neither is a creation.
-    std::fs::write(&root_file, b"root changed").expect("root file rewritten");
-    std::fs::write(&nested_file, b"nested changed").expect("nested file rewritten");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    //
+    // The backend registers asynchronously: a write that lands before the
+    // watch is live is lost, and no deadline recovers a lost event. Rewrite
+    // and extend the window rather than failing on backend timing.
     let mut kinds = std::collections::HashMap::new();
-    while std::time::Instant::now() < deadline {
-        for change in reloader.poll() {
-            kinds.insert(change.path.clone(), change.kind);
+    for attempt in 0..3u32 {
+        std::fs::write(&root_file, format!("root changed {attempt}")).expect("root file rewritten");
+        std::fs::write(&nested_file, format!("nested changed {attempt}"))
+            .expect("nested file rewritten");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            for change in reloader.poll() {
+                kinds.insert(change.path.clone(), change.kind);
+            }
+            if kinds.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         if kinds.len() >= 2 {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(kinds.len() >= 2, "both changes were reported: {kinds:?}");
     assert_eq!(
