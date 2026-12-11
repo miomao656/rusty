@@ -651,6 +651,15 @@ impl Renderer {
         });
 
         // ---- pipelines ------------------------------------------------------
+        // One shader module per file, shared by both stages: the old code
+        // built two modules per pipeline from the same source, duplicating
+        // the compiled shaders at startup.
+        let scene_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("scene shaders"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "shaders/scene.wgsl"
+            ))),
+        });
         let scene_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("scene"),
             layout: Some(
@@ -661,23 +670,13 @@ impl Renderer {
                 }),
             ),
             vertex: wgpu::VertexState {
-                module: &device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("scene shader"),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                        "shaders/scene.wgsl"
-                    ))),
-                }),
+                module: &scene_module,
                 entry_point: Some("vs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(vertex_layout())],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("scene fragment"),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                        "shaders/scene.wgsl"
-                    ))),
-                }),
+                module: &scene_module,
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -718,6 +717,12 @@ impl Renderer {
             cache: None,
         });
 
+        let shadow_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shadow shaders"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "shaders/shadow.wgsl"
+            ))),
+        });
         let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("shadow"),
             layout: Some(
@@ -728,23 +733,13 @@ impl Renderer {
                 }),
             ),
             vertex: wgpu::VertexState {
-                module: &device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("shadow shader"),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                        "shaders/shadow.wgsl"
-                    ))),
-                }),
+                module: &shadow_module,
                 entry_point: Some("vs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(vertex_layout())],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("shadow fragment"),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                        "shaders/shadow.wgsl"
-                    ))),
-                }),
+                module: &shadow_module,
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[],
@@ -772,6 +767,12 @@ impl Renderer {
             cache: None,
         });
 
+        let sky_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky shaders"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "shaders/sky.wgsl"
+            ))),
+        });
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky"),
             layout: Some(
@@ -782,23 +783,13 @@ impl Renderer {
                 }),
             ),
             vertex: wgpu::VertexState {
-                module: &device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("sky shader"),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                        "shaders/sky.wgsl"
-                    ))),
-                }),
+                module: &sky_module,
                 entry_point: Some("vs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("sky fragment"),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                        "shaders/sky.wgsl"
-                    ))),
-                }),
+                module: &sky_module,
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -828,30 +819,36 @@ impl Renderer {
             cache: None,
         });
 
-        let mk_post = |label: &str, entry: &str, module_src: &str, target: wgpu::TextureFormat| {
+        // One shader module and one pipeline layout for all four post
+        // pipelines: the same file, the same bind-group interface. The old
+        // code built two modules and a fresh layout per call — eight copies
+        // of the same shaders and four identical layouts.
+        let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post shaders"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "shaders/post.wgsl"
+            ))),
+        });
+        let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("post pipeline layout"),
+            bind_group_layouts: &[Some(&post_layout)],
+            immediate_size: 0,
+        });
+        // The bright and blur passes work in the HDR format; only the composite
+        // writes to the swapchain.
+        let hdr = wgpu::TextureFormat::Rgba16Float;
+        let mk_post = |label: &'static str, entry: &'static str, target: wgpu::TextureFormat| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(
-                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some(label),
-                        bind_group_layouts: &[Some(&post_layout)],
-                        immediate_size: 0,
-                    }),
-                ),
+                layout: Some(&post_pipeline_layout),
                 vertex: wgpu::VertexState {
-                    module: &device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                        label: Some(label),
-                        source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(module_src)),
-                    }),
+                    module: &post_module,
                     entry_point: Some("vs_main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[],
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                        label: Some(label),
-                        source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(module_src)),
-                    }),
+                    module: &post_module,
                     entry_point: Some(entry),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
@@ -871,14 +868,10 @@ impl Renderer {
                 cache: None,
             })
         };
-        let post_src = include_str!("shaders/post.wgsl");
-        // The bright and blur passes work in the HDR format; only the composite
-        // writes to the swapchain.
-        let hdr = wgpu::TextureFormat::Rgba16Float;
-        let composite_pipeline = mk_post("composite", "fs_composite", post_src, gpu.surface_format);
-        let bright_pipeline = mk_post("bright", "fs_bright", post_src, hdr);
-        let blur_pipeline = mk_post("blur", "fs_blur", post_src, hdr);
-        let blur_v_pipeline = mk_post("blur_v", "fs_blur_v", post_src, hdr);
+        let composite_pipeline = mk_post("composite", "fs_composite", gpu.surface_format);
+        let bright_pipeline = mk_post("bright", "fs_bright", hdr);
+        let blur_pipeline = mk_post("blur", "fs_blur", hdr);
+        let blur_v_pipeline = mk_post("blur_v", "fs_blur_v", hdr);
 
         let mut renderer = Renderer {
             gpu,
@@ -1386,11 +1379,17 @@ impl Renderer {
         };
         queue.write_buffer(&self.sky_buffer, 0, bytemuck::bytes_of(&sky_uniform));
 
+        // One encoder and one submit for the whole frame: the passes are
+        // sequential and nothing between them needs a barrier a single
+        // encoder could not express, so merging them removes two driver
+        // round-trips per frame. Every uniform write above and below stays
+        // queue-ordered ahead of the single submit.
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("frame encoder"),
+        });
+
         // ---- pass 1: shadow map -------------------------------------------
         {
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("shadow encoder"),
-            });
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("shadow pass"),
@@ -1426,14 +1425,10 @@ impl Renderer {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
             }
-            queue.submit([encoder.finish()]);
         }
 
         // ---- pass 2+3: sky then scene into the MSAA target -----------------
         {
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("scene encoder"),
-            });
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("sky pass"),
@@ -1512,14 +1507,10 @@ impl Renderer {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
             }
-            queue.submit([encoder.finish()]);
         }
 
         // ---- pass 4: bloom + composite -------------------------------------
         {
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("post encoder"),
-            });
             let post_uniform = PostUniform {
                 resolution: [self.size.width as f32, self.size.height as f32],
                 exposure: self.exposure,
