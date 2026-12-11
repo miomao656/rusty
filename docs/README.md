@@ -21,6 +21,13 @@ it. This page is the map of everything else.
 | [`../CONTRIBUTING.md`](../CONTRIBUTING.md) | How to build, test and land a change. |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | What changed, keep-a-changelog format. |
 
+## Reviews
+
+| Document | What it answers |
+| --- | --- |
+| [`review-2026-12-11-deep.md`](review-2026-12-11-deep.md) | The current state: every finding from the first review re-verified at HEAD, new findings, the ecosystem survey, and the prioritised fix list. |
+| [`review-2026-12-11.md`](review-2026-12-11.md) | The first review, kept as history — superseded by the deep review for status. |
+
 ## Verifying
 
 `./verify.sh` is the single command that proves the workspace works: fmt,
