@@ -62,16 +62,43 @@ pub fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
+/// World units one texture repeat covers when the caller does not choose.
+///
+/// It sits in the middle of the range [`TexId::world_tile`] reports, so a mesh
+/// built without thinking about tiling lands at a plausible scale rather than
+/// stretching one repeat over the whole surface.
+pub const DEFAULT_UV_TILE: f32 = 128.0;
+
 /// A CPU-side mesh under construction.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct MeshBuilder {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// World units per texture repeat, used by [`MeshBuilder::box_at`] and
+    /// [`MeshBuilder::ico`] to lay UVs out in world space.
+    pub uv_tile: f32,
+}
+
+impl Default for MeshBuilder {
+    fn default() -> MeshBuilder {
+        MeshBuilder {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            uv_tile: DEFAULT_UV_TILE,
+        }
+    }
 }
 
 impl MeshBuilder {
     pub fn new() -> MeshBuilder {
         MeshBuilder::default()
+    }
+
+    /// Set the world units one texture repeat covers.
+    #[must_use]
+    pub fn with_uv_tile(mut self, tile: f32) -> MeshBuilder {
+        self.uv_tile = if tile > 1e-4 { tile } else { DEFAULT_UV_TILE };
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -111,47 +138,63 @@ impl MeshBuilder {
         let (cx, cy, cz) = (center.x, center.y, center.z);
         let (hx, hy, hz) = (half.x, half.y, half.z);
         let p = |x: f32, y: f32, z: f32| Vec3::new(cx + x, cy + y, cz + z);
+        // Each face is UV-mapped from world space onto the plane it lies in, so
+        // a texture repeats at a constant world scale no matter how big the box
+        // is. `Vertex::plain` leaves UV at the origin, which made every box
+        // sample a single texel and read as a flat colour.
+        let tile = self.uv_tile;
+        let uv = |v: Vec3, axis: u32| match axis {
+            0 => [v.y / tile, v.z / tile], // +-X
+            1 => [v.x / tile, v.z / tile], // +-Y
+            _ => [v.x / tile, v.y / tile], // +-Z
+        };
+        // The tangent is the direction U increases in, which is the same axis
+        // the UV takes its first component from.
+        let face = |pos: Vec3, normal: Vec3, axis: u32| {
+            let tangent = if axis == 0 { Vec3::Y } else { Vec3::X };
+            Vertex::new(pos, normal, uv(pos, axis), tangent)
+        };
         // +Z
         self.quad(
-            Vertex::plain(p(-hx, -hy, hz), Vec3::Z),
-            Vertex::plain(p(hx, -hy, hz), Vec3::Z),
-            Vertex::plain(p(hx, hy, hz), Vec3::Z),
-            Vertex::plain(p(-hx, hy, hz), Vec3::Z),
+            face(p(-hx, -hy, hz), Vec3::Z, 2),
+            face(p(hx, -hy, hz), Vec3::Z, 2),
+            face(p(hx, hy, hz), Vec3::Z, 2),
+            face(p(-hx, hy, hz), Vec3::Z, 2),
         );
         // -Z
         self.quad(
-            Vertex::plain(p(hx, -hy, -hz), Vec3::Z * -1.0),
-            Vertex::plain(p(-hx, -hy, -hz), Vec3::Z * -1.0),
-            Vertex::plain(p(-hx, hy, -hz), Vec3::Z * -1.0),
-            Vertex::plain(p(hx, hy, -hz), Vec3::Z * -1.0),
+            face(p(hx, -hy, -hz), Vec3::Z * -1.0, 2),
+            face(p(-hx, -hy, -hz), Vec3::Z * -1.0, 2),
+            face(p(-hx, hy, -hz), Vec3::Z * -1.0, 2),
+            face(p(hx, hy, -hz), Vec3::Z * -1.0, 2),
         );
         // +X
         self.quad(
-            Vertex::plain(p(hx, -hy, -hz), Vec3::X),
-            Vertex::plain(p(hx, hy, -hz), Vec3::X),
-            Vertex::plain(p(hx, hy, hz), Vec3::X),
-            Vertex::plain(p(hx, -hy, hz), Vec3::X),
+            face(p(hx, -hy, -hz), Vec3::X, 0),
+            face(p(hx, hy, -hz), Vec3::X, 0),
+            face(p(hx, hy, hz), Vec3::X, 0),
+            face(p(hx, -hy, hz), Vec3::X, 0),
         );
         // -X
         self.quad(
-            Vertex::plain(p(-hx, -hy, hz), Vec3::X * -1.0),
-            Vertex::plain(p(-hx, hy, hz), Vec3::X * -1.0),
-            Vertex::plain(p(-hx, hy, -hz), Vec3::X * -1.0),
-            Vertex::plain(p(-hx, -hy, -hz), Vec3::X * -1.0),
+            face(p(-hx, -hy, hz), Vec3::X * -1.0, 0),
+            face(p(-hx, hy, hz), Vec3::X * -1.0, 0),
+            face(p(-hx, hy, -hz), Vec3::X * -1.0, 0),
+            face(p(-hx, -hy, -hz), Vec3::X * -1.0, 0),
         );
         // +Y
         self.quad(
-            Vertex::plain(p(-hx, hy, -hz), Vec3::Y),
-            Vertex::plain(p(hx, hy, -hz), Vec3::Y),
-            Vertex::plain(p(hx, hy, hz), Vec3::Y),
-            Vertex::plain(p(-hx, hy, hz), Vec3::Y),
+            face(p(-hx, hy, -hz), Vec3::Y, 1),
+            face(p(hx, hy, -hz), Vec3::Y, 1),
+            face(p(hx, hy, hz), Vec3::Y, 1),
+            face(p(-hx, hy, hz), Vec3::Y, 1),
         );
         // -Y
         self.quad(
-            Vertex::plain(p(-hx, -hy, hz), Vec3::Y * -1.0),
-            Vertex::plain(p(hx, -hy, hz), Vec3::Y * -1.0),
-            Vertex::plain(p(hx, -hy, -hz), Vec3::Y * -1.0),
-            Vertex::plain(p(-hx, -hy, -hz), Vec3::Y * -1.0),
+            face(p(-hx, -hy, hz), Vec3::Y * -1.0, 1),
+            face(p(hx, -hy, hz), Vec3::Y * -1.0, 1),
+            face(p(hx, -hy, -hz), Vec3::Y * -1.0, 1),
+            face(p(-hx, -hy, -hz), Vec3::Y * -1.0, 1),
         );
     }
 
@@ -240,12 +283,10 @@ impl MeshBuilder {
             let b = verts[f[1]];
             let c = verts[f[2]];
             let n = (b - a).cross(c - a).normalized();
-            let uv = |v: Vec3| {
-                [
-                    (v.x - center.x) / radius * 0.5 + 0.5,
-                    (v.z - center.z) / radius * 0.5 + 0.5,
-                ]
-            };
+            // World-space tiling, so a large sphere repeats its texture instead
+            // of stretching one repeat across it.
+            let tile = self.uv_tile;
+            let uv = |v: Vec3| [v.x / tile, v.z / tile];
             self.triangle(
                 Vertex::new(a, n, uv(a), Vec3::X),
                 Vertex::new(b, n, uv(b), Vec3::X),
@@ -662,5 +703,169 @@ mod dynamic_tests {
         assert!(mesh.vertex_capacity() <= 1);
         assert!(mesh.index_capacity() <= 1);
         assert_eq!(mesh.index_count, 0);
+    }
+}
+
+/// Boxes and spheres must carry real UVs, not the origin.
+#[cfg(test)]
+mod uv_tests {
+    use super::*;
+
+    /// A mesh whose every vertex sits at UV (0,0) samples one texel and reads
+    /// as a flat colour. `Vertex::plain` used to leave UV there and `box_at`
+    /// built all six faces with it, so every box in the engine was flat.
+    #[test]
+    fn a_box_maps_every_face_to_spread_uvs() {
+        let mb = MeshBuilder::new().with_uv_tile(64.0);
+        let mut b = mb.clone();
+        b.box_at(Vec3::ZERO, Vec3::new(32.0, 32.0, 32.0));
+        assert_eq!(b.vertices.len(), 24, "six quads");
+
+        let u: Vec<f32> = b.vertices.iter().map(|v| v.uv[0]).collect();
+        let v: Vec<f32> = b.vertices.iter().map(|v| v.uv[1]).collect();
+        assert!(
+            u.iter().any(|x| *x != 0.0),
+            "every U is zero, so the box samples one texel"
+        );
+        assert!(
+            v.iter().any(|x| *x != 0.0),
+            "every V is zero, so the box samples one texel"
+        );
+
+        // A 64-unit box over a 64-unit tile spans exactly one repeat per face,
+        // so the coordinates reach +-0.5 in world units per tile.
+        let max_u = u.iter().cloned().fold(0.0f32, f32::max);
+        assert!(
+            max_u > 0.4 && max_u < 0.6,
+            "the UV span should be about one tile, got {max_u}"
+        );
+    }
+
+    /// The tile size scales the UVs: doubling it halves the repeat distance.
+    #[test]
+    fn the_tile_size_scales_the_uv_spacing() {
+        let uv_at = |tile: f32| {
+            let mut b = MeshBuilder::new().with_uv_tile(tile);
+            b.box_at(Vec3::ZERO, Vec3::ONE * 64.0);
+            b.vertices.iter().map(|v| v.uv[0]).fold(0.0f32, f32::max)
+        };
+        let fine = uv_at(64.0);
+        let coarse = uv_at(128.0);
+        assert!(
+            (fine - coarse * 2.0).abs() < 1e-3,
+            "doubling the tile should halve the UV, got {fine} vs {coarse}"
+        );
+    }
+
+    /// A sphere tiles in world space rather than stretching one repeat over it.
+    #[test]
+    fn a_sphere_uvs_tile_in_world_space() {
+        let mut b = MeshBuilder::new().with_uv_tile(32.0);
+        b.ico(Vec3::ZERO, 16.0, 1);
+        assert!(!b.vertices.is_empty());
+        let u: Vec<f32> = b.vertices.iter().map(|v| v.uv[0]).collect();
+        assert!(
+            u.iter().any(|x| *x < -0.1) && u.iter().any(|x| *x > 0.1),
+            "the sphere's UVs should straddle zero in world space"
+        );
+    }
+
+    /// A zero or negative tile falls back rather than dividing by it.
+    #[test]
+    fn a_degenerate_tile_size_falls_back() {
+        assert_eq!(
+            MeshBuilder::new().with_uv_tile(0.0).uv_tile,
+            DEFAULT_UV_TILE
+        );
+        assert_eq!(
+            MeshBuilder::new().with_uv_tile(-5.0).uv_tile,
+            DEFAULT_UV_TILE
+        );
+        assert_eq!(MeshBuilder::new().with_uv_tile(96.0).uv_tile, 96.0);
+    }
+}
+
+/// The builder primitives and the accessors the higher-level helpers rest on.
+#[cfg(test)]
+mod primitive_tests {
+    use super::*;
+
+    #[test]
+    fn plain_leaves_uv_at_the_origin() {
+        let v = Vertex::plain(Vec3::new(1.0, 2.0, 3.0), Vec3::Z);
+        assert_eq!(v.uv, [0.0, 0.0], "plain is the no-UV constructor");
+        assert_eq!(v.pos, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_triangle_is_three_vertices_and_one_index_triple() {
+        let mut mb = MeshBuilder::new();
+        let base = mb.triangle(
+            Vertex::plain(Vec3::ZERO, Vec3::Z),
+            Vertex::plain(Vec3::X, Vec3::Z),
+            Vertex::plain(Vec3::Y, Vec3::Z),
+        );
+        assert_eq!(base, 0);
+        assert_eq!(mb.vertex_count(), 3);
+        assert_eq!(mb.index_count(), 3);
+        assert_eq!(mb.indices, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn a_quad_is_two_triangles_sharing_the_diagonal() {
+        let mut mb = MeshBuilder::new();
+        mb.quad(
+            Vertex::plain(Vec3::ZERO, Vec3::Z),
+            Vertex::plain(Vec3::X, Vec3::Z),
+            Vertex::plain(Vec3::ONE, Vec3::Z),
+            Vertex::plain(Vec3::Y, Vec3::Z),
+        );
+        assert_eq!(mb.vertex_count(), 4);
+        assert_eq!(mb.index_count(), 6, "two triangles");
+        // Both triangles start at the quad's first corner.
+        assert_eq!(mb.indices[0], 0);
+        assert_eq!(mb.indices[3], 0);
+    }
+
+    #[test]
+    fn bounds_cover_every_vertex() {
+        let mut mb = MeshBuilder::new();
+        assert!(mb.is_empty());
+        assert!(mb.bounds().is_empty(), "an empty builder has an empty box");
+
+        mb.box_at(Vec3::new(10.0, 20.0, 30.0), Vec3::ONE * 5.0);
+        let b = mb.bounds();
+        assert_eq!(b.min, Vec3::new(5.0, 15.0, 25.0));
+        assert_eq!(b.max, Vec3::new(15.0, 25.0, 35.0));
+        assert!(!mb.is_empty());
+        assert_eq!(mb.vertex_count() as usize, mb.vertices.len());
+        assert_eq!(mb.index_count() as usize, mb.indices.len());
+    }
+
+    #[test]
+    fn a_billboard_is_a_quad_facing_along_right_cross_up() {
+        let mut mb = MeshBuilder::new();
+        mb.billboard(Vec3::ZERO, Vec3::X, Vec3::Y, Vec2ish(10.0, 20.0));
+        assert_eq!(mb.vertex_count(), 4);
+        // right x up is +Z, so the quad faces the camera in a Z-up world.
+        let n = Vec3::new(
+            mb.vertices[0].normal[0],
+            mb.vertices[0].normal[1],
+            mb.vertices[0].normal[2],
+        );
+        assert!((n - Vec3::Z).length() < 1e-4, "normal is {n:?}");
+        // The corners span the requested size.
+        let b = mb.bounds();
+        assert!((b.max.x - b.min.x - 10.0).abs() < 1e-3);
+        assert!((b.max.y - b.min.y - 20.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_cube_is_six_times_a_box_at() {
+        let mut a = MeshBuilder::new();
+        a.cube(Vec3::ZERO, Vec3::ONE * 4.0);
+        let mut b = MeshBuilder::new();
+        b.box_at(Vec3::ZERO, Vec3::ONE * 2.0);
+        assert_eq!(a.vertices.len(), b.vertices.len(), "cube halves the extent");
     }
 }

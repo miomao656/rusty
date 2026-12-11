@@ -37,6 +37,7 @@ pub mod reflect;
 pub mod render;
 pub mod rng;
 pub mod scene;
+pub mod settings;
 pub mod time;
 
 pub use crate::engine::Engine;
