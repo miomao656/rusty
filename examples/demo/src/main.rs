@@ -91,6 +91,7 @@ use rusty::render::raytrace::{self, TlasData};
 use rusty::render::shadow::{ShadowAtlas, ShadowSettings};
 use rusty::render::sky::{self, SkySettings};
 use rusty::render::{Camera, Draw, Material, PointLightGpu, SceneView};
+use rusty::settings::{Control, SettingValue, Settings};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -1733,65 +1734,345 @@ fn project(vp: Mat4, width: f32, height: f32, p: Vec3) -> Option<(f32, f32)> {
 
 /// Draw the diagnostic overlay: the cluster grid, the cascade splits, the light
 /// radii and the camera frustum, plus a text block naming every measurement.
-/// Draw the ESC menu: a dimmed backdrop, a panel, and one row per action with
-/// the live state substituted into the label.
-fn draw_menu(cmds: &mut OverlayCmds, mouse: (f32, f32), preset: Preset, overlay_on: bool) {
+/// Which page the ESC menu is showing.
+#[derive(Clone, Debug, PartialEq)]
+enum MenuPage {
+    /// The top level: resume, the settings pages, preset, quit.
+    Main,
+    /// The engine's own control settings, which live on `Settings` rather than
+    /// in a group because every game built on the engine has them.
+    Controls,
+    /// A page from the registry, by group id.
+    Group(&'static str),
+}
+
+/// One row the menu can draw. Built fresh each frame from live state, so the
+/// menu never holds a stale value.
+enum MenuRow {
+    /// Back to the top level.
+    Back,
+    /// Resume play.
+    Resume,
+    /// Cycle the preset.
+    Preset,
+    /// Leave the application.
+    Quit,
+    /// Open a settings page.
+    Open(MenuPage, &'static str),
+    /// A slider or choice the player can adjust in place.
+    Adjust {
+        /// Key the registry or `Settings` understands.
+        key: String,
+        /// Label shown to the player.
+        label: String,
+        /// How the control is drawn.
+        control: Control,
+        /// Its current value.
+        value: SettingValue,
+    },
+}
+
+/// The menu's rows for the page currently open.
+fn menu_rows(page: &MenuPage, settings: &Settings) -> Vec<MenuRow> {
+    match page {
+        MenuPage::Main => vec![
+            MenuRow::Resume,
+            MenuRow::Open(MenuPage::Controls, "Controls"),
+            MenuRow::Open(MenuPage::Group("audio"), "Audio"),
+            MenuRow::Open(MenuPage::Group("video"), "Video"),
+            MenuRow::Preset,
+            MenuRow::Quit,
+        ],
+        MenuPage::Controls => vec![
+            MenuRow::Back,
+            MenuRow::Adjust {
+                key: "mouse_sensitivity".into(),
+                label: "Mouse sensitivity".into(),
+                control: Control::Slider {
+                    min: 0.0001,
+                    max: 0.0040,
+                    step: 0.0001,
+                },
+                value: SettingValue::Float(settings.mouse_sensitivity),
+            },
+            MenuRow::Adjust {
+                key: "invert_y".into(),
+                label: "Invert Y".into(),
+                control: Control::Toggle,
+                value: SettingValue::Bool(settings.invert_y),
+            },
+            MenuRow::Adjust {
+                key: "move_speed".into(),
+                label: "Move speed".into(),
+                control: Control::Slider {
+                    min: 100.0,
+                    max: 2000.0,
+                    step: 50.0,
+                },
+                value: SettingValue::Float(settings.move_speed),
+            },
+            MenuRow::Adjust {
+                key: "fov".into(),
+                label: "Field of view".into(),
+                control: Control::Slider {
+                    min: 40.0,
+                    max: 110.0,
+                    step: 1.0,
+                },
+                value: SettingValue::Float(settings.fov),
+            },
+        ],
+        MenuPage::Group(id) => {
+            let mut rows = vec![MenuRow::Back];
+            if let Some(group) = settings.registry.group(id) {
+                for row in group.rows() {
+                    rows.push(MenuRow::Adjust {
+                        key: row.key.to_string(),
+                        label: row.label.to_string(),
+                        control: row.control,
+                        value: row.value,
+                    });
+                }
+            }
+            rows
+        }
+    }
+}
+
+/// The page's title.
+fn menu_title(page: &MenuPage) -> &'static str {
+    match page {
+        MenuPage::Main => "PAUSED",
+        MenuPage::Controls => "CONTROLS",
+        MenuPage::Group("audio") => "AUDIO",
+        MenuPage::Group("video") => "VIDEO",
+        MenuPage::Group(_) => "SETTINGS",
+    }
+}
+
+/// The row height every page lays out on.
+const MENU_ROW_H: f32 = 34.0;
+
+/// The menu panel's rectangle, sized to the rows it holds.
+fn menu_panel(w: f32, h: f32, rows: usize) -> (f32, f32, f32, f32) {
+    let pw = (w * 0.36).clamp(300.0, 560.0);
+    let ph = (MENU_ROW_H * rows as f32 + 84.0).min(h - 24.0);
+    ((w - pw) * 0.5, (h - ph) * 0.5, pw, ph)
+}
+
+/// The y of the first row.
+fn menu_first(py: f32) -> f32 {
+    py + 56.0
+}
+
+/// Where a click landed: a row index, or None outside the panel.
+///
+/// On a slider or choice row the x tells the caller which half was hit, so one
+/// click can mean "raise" or "lower" without a drag.
+fn menu_hit(pos: (f32, f32), w: f32, h: f32, rows: usize) -> Option<(usize, f32)> {
+    let (px, py, pw, _ph) = menu_panel(w, h, rows);
+    if pos.0 < px || pos.0 > px + pw || pos.1 < py || pos.1 > py + rows as f32 * MENU_ROW_H + 84.0 {
+        return None;
+    }
+    let first = menu_first(py);
+    if pos.1 < first || pos.1 > first + rows as f32 * MENU_ROW_H {
+        return None;
+    }
+    let row = ((pos.1 - first) / MENU_ROW_H) as usize;
+    // Normalised position across the row: 0 at the left edge, 1 at the right.
+    Some((row, (pos.0 - px) / pw))
+}
+
+/// Format a setting's value for display.
+fn format_value(control: &Control, value: &SettingValue) -> String {
+    match (control, value) {
+        (Control::Toggle, SettingValue::Bool(b)) => {
+            if *b {
+                "on".into()
+            } else {
+                "off".into()
+            }
+        }
+        (Control::Slider { min, max, .. }, SettingValue::Float(v)) => {
+            let span = max - min;
+            format!("{:.2}  ({}%)", v, ((v - min) / span * 100.0).round() as i32)
+        }
+        (Control::Choice { options }, SettingValue::Choice(i)) => {
+            options.get(*i).copied().unwrap_or("?").to_string()
+        }
+        _ => "?".into(),
+    }
+}
+
+/// Draw the ESC menu for the page that is open.
+fn draw_menu(
+    cmds: &mut OverlayCmds,
+    mouse: (f32, f32),
+    page: &MenuPage,
+    settings: &Settings,
+    preset: Preset,
+) {
     let (w, h) = (cmds.width(), cmds.height());
-    let (px, py, pw, ph) = menu_panel(w, h);
+    let rows = menu_rows(page, settings);
+    let (px, py, pw, _ph) = menu_panel(w, h, rows.len());
 
     // Dim everything behind the panel so the menu reads as modal.
     cmds.rect(0.0, 0.0, w, h, [0.0, 0.0, 0.0, 0.55]);
-    cmds.rect(px, py, pw, ph, [0.10, 0.11, 0.14, 0.96]);
-    cmds.rect_outline(px, py, pw, ph, 1.5, [0.45, 0.50, 0.60, 1.0]);
+    cmds.rect(
+        px,
+        py,
+        pw,
+        rows.len() as f32 * MENU_ROW_H + 84.0,
+        [0.10, 0.11, 0.14, 0.96],
+    );
+    cmds.rect_outline(
+        px,
+        py,
+        pw,
+        rows.len() as f32 * MENU_ROW_H + 84.0,
+        1.5,
+        [0.45, 0.50, 0.60, 1.0],
+    );
 
     let scale = 2.0f32;
     cmds.text_centered(
         px + pw * 0.5,
         py + 22.0,
-        "PAUSED",
+        menu_title(page),
         scale,
         [0.95, 0.97, 1.0, 1.0],
         1.4,
     );
 
-    let row_h = 34.0f32;
-    let first = py + 56.0;
-    for (i, action) in MENU_ACTIONS.iter().enumerate() {
-        let y = first + i as f32 * row_h;
-        let hovered = mouse.0 >= px && mouse.0 <= px + pw && mouse.1 >= y && mouse.1 <= y + row_h;
-        if hovered {
-            cmds.rect(px + 10.0, y, pw - 20.0, row_h, [0.28, 0.34, 0.46, 0.9]);
+    let first = menu_first(py);
+    for (i, row) in rows.iter().enumerate() {
+        let y = first + i as f32 * MENU_ROW_H;
+        let inside =
+            mouse.0 >= px && mouse.0 <= px + pw && mouse.1 >= y && mouse.1 <= y + MENU_ROW_H;
+        if inside {
+            cmds.rect(px + 10.0, y, pw - 20.0, MENU_ROW_H, [0.28, 0.34, 0.46, 0.9]);
         }
-        let label = match *action {
-            "resume" => "Resume".to_string(),
-            "preset" => format!("Preset: {}", preset_name(preset)),
-            "overlay" => format!("Overlay: {}", if overlay_on { "on" } else { "off" }),
-            "quit" => "Quit".to_string(),
-            _ => continue,
-        };
-        let color = if *action == "quit" {
-            [1.0, 0.65, 0.60, 1.0]
-        } else {
-            [0.92, 0.94, 1.0, 1.0]
-        };
-        cmds.text(
-            px + 22.0,
-            y + 8.0,
-            &label,
-            scale,
-            if hovered { [1.0, 1.0, 1.0, 1.0] } else { color },
-            1.4,
-        );
+        let bright = [1.0, 1.0, 1.0, 1.0];
+        match row {
+            MenuRow::Back => {
+                cmds.text(
+                    px + 22.0,
+                    y + 8.0,
+                    "< Back",
+                    scale,
+                    if inside {
+                        bright
+                    } else {
+                        [0.70, 0.76, 0.88, 1.0]
+                    },
+                    1.4,
+                );
+            }
+            MenuRow::Resume => {
+                cmds.text(
+                    px + 22.0,
+                    y + 8.0,
+                    "Resume",
+                    scale,
+                    if inside {
+                        bright
+                    } else {
+                        [0.55, 0.95, 0.70, 1.0]
+                    },
+                    1.4,
+                );
+            }
+            MenuRow::Preset => {
+                cmds.text(
+                    px + 22.0,
+                    y + 8.0,
+                    &format!("Preset   {}", preset_name(preset)),
+                    scale,
+                    if inside {
+                        bright
+                    } else {
+                        [0.92, 0.94, 1.0, 1.0]
+                    },
+                    1.4,
+                );
+            }
+            MenuRow::Quit => {
+                cmds.text(
+                    px + 22.0,
+                    y + 8.0,
+                    "Quit",
+                    scale,
+                    if inside {
+                        bright
+                    } else {
+                        [1.0, 0.65, 0.60, 1.0]
+                    },
+                    1.4,
+                );
+            }
+            MenuRow::Open(_, label) => {
+                cmds.text(
+                    px + 22.0,
+                    y + 8.0,
+                    &format!("{label}   >"),
+                    scale,
+                    if inside {
+                        bright
+                    } else {
+                        [0.92, 0.94, 1.0, 1.0]
+                    },
+                    1.4,
+                );
+            }
+            MenuRow::Adjust {
+                label,
+                control,
+                value,
+                ..
+            } => {
+                cmds.text(
+                    px + 22.0,
+                    y + 8.0,
+                    label,
+                    scale,
+                    if inside {
+                        bright
+                    } else {
+                        [0.92, 0.94, 1.0, 1.0]
+                    },
+                    1.4,
+                );
+                let shown = format_value(control, value);
+                cmds.text_right(
+                    px + pw - 22.0,
+                    y + 8.0,
+                    &shown,
+                    scale,
+                    [0.70, 0.86, 1.0, 1.0],
+                    1.2,
+                );
+                if inside {
+                    // Hint that the row is adjustable by clicking its halves.
+                    cmds.text(
+                        px + pw * 0.5 - 30.0,
+                        y + 8.0,
+                        "<",
+                        scale,
+                        [0.55, 0.62, 0.75, 1.0],
+                        1.4,
+                    );
+                    cmds.text(
+                        px + pw * 0.5 + 22.0,
+                        y + 8.0,
+                        ">",
+                        scale,
+                        [0.55, 0.62, 0.75, 1.0],
+                        1.4,
+                    );
+                }
+            }
+        }
     }
-
-    cmds.text_centered(
-        px + pw * 0.5,
-        py + ph - 26.0,
-        "click Resume or press Esc to play",
-        1.4,
-        [0.65, 0.70, 0.80, 1.0],
-        1.0,
-    );
 }
 
 /// The engine's name for a preset, for the menu label.
@@ -1802,32 +2083,6 @@ fn preset_name(p: Preset) -> &'static str {
         Preset::Colonnade => "colonnade",
         Preset::Overlay => "overlay",
     }
-}
-
-/// The ESC menu's actions, in order. The labels are built at draw time from
-/// the live state; this is only the order they appear in.
-const MENU_ACTIONS: [&str; 4] = ["resume", "preset", "overlay", "quit"];
-
-/// The menu panel's rectangle: centred, sized to four rows.
-fn menu_panel(w: f32, h: f32) -> (f32, f32, f32, f32) {
-    let pw = (w * 0.34).clamp(280.0, 520.0);
-    let row = 34.0f32;
-    let ph = row * 4.0 + 74.0;
-    ((w - pw) * 0.5, (h - ph) * 0.5, pw, ph)
-}
-
-/// Which menu row a click landed on, or None.
-fn menu_hit(pos: (f32, f32), w: f32, h: f32) -> Option<usize> {
-    let (px, py, pw, ph) = menu_panel(w, h);
-    if pos.0 < px || pos.0 > px + pw || pos.1 < py || pos.1 > py + ph {
-        return None;
-    }
-    let row = 34.0f32;
-    let first = py + 56.0;
-    if pos.1 < first || pos.1 > first + row * 4.0 {
-        return None;
-    }
-    Some(((pos.1 - first) / row) as usize)
 }
 
 fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
@@ -2292,6 +2547,8 @@ struct App {
     /// The engine's settings. The demo owns the instance; the engine defines
     /// what is in it and what the ranges are.
     settings: rusty::settings::Settings,
+    /// Which page the ESC menu is showing.
+    menu_page: MenuPage,
 }
 
 impl App {
@@ -2301,14 +2558,20 @@ impl App {
             return;
         };
         let (w, h) = (engine.width as f32, engine.height as f32);
-        let Some(row) = menu_hit(pos, w, h) else {
+        let rows = menu_rows(&self.menu_page, &self.settings);
+        let Some((row, fx)) = menu_hit(pos, w, h, rows.len()) else {
             // A click outside the panel resumes.
             self.capture_cursor();
             return;
         };
-        match MENU_ACTIONS[row] {
-            "resume" => self.capture_cursor(),
-            "preset" => {
+        // Left of the row's middle lowers a value, right of it raises one.
+        let dir = if fx < 0.5 { -1.0 } else { 1.0 };
+
+        match &rows[row] {
+            MenuRow::Back => self.menu_page = MenuPage::Main,
+            MenuRow::Resume => self.capture_cursor(),
+            MenuRow::Quit => self.quit = true,
+            MenuRow::Preset => {
                 let next = match self.preset {
                     Preset::Wide => Preset::Pool,
                     Preset::Pool => Preset::Colonnade,
@@ -2328,9 +2591,69 @@ impl App {
                 self.orbit_pitch = pitch;
                 self.want_pitch = pitch;
             }
-            "overlay" => self.overlay_on = !self.overlay_on,
-            "quit" => self.quit = true,
-            _ => {}
+            MenuRow::Open(page, _) => self.menu_page = page.clone(),
+            MenuRow::Adjust { key, control, .. } => {
+                self.adjust_setting(key, control, dir);
+            }
+        }
+    }
+
+    /// Apply one click to one setting.
+    ///
+    /// A toggle flips, a choice cycles, and a slider moves by its step in the
+    /// direction the click landed. Keys the engine does not know are ignored
+    /// rather than panicking, so a group can add rows the demo has no binding
+    /// for and the menu still draws them.
+    fn adjust_setting(&mut self, key: &str, control: &Control, dir: f32) {
+        match key {
+            "mouse_sensitivity" => {
+                let step = dir * 0.0001;
+                self.settings.mouse_sensitivity =
+                    (self.settings.mouse_sensitivity + step).clamp(0.0001, 0.0040);
+            }
+            "invert_y" => self.settings.invert_y = !self.settings.invert_y,
+            "move_speed" => {
+                self.settings.move_speed =
+                    (self.settings.move_speed + dir * 50.0).clamp(100.0, 2000.0);
+            }
+            "fov" => {
+                self.settings.fov = (self.settings.fov + dir * 1.0).clamp(40.0, 110.0);
+            }
+            _ => {
+                // Anything the registry knows about goes through its own setter,
+                // which refuses a value it does not understand.
+                let value = match control {
+                    Control::Toggle => match self.settings.registry.get(key) {
+                        Some(SettingValue::Bool(b)) => SettingValue::Bool(!b),
+                        _ => return,
+                    },
+                    Control::Slider { min, max, step } => {
+                        let current = match self.settings.registry.get(key) {
+                            Some(SettingValue::Float(v)) => v,
+                            _ => return,
+                        };
+                        let s = if *step > 0.0 {
+                            *step
+                        } else {
+                            (max - min) / 20.0
+                        };
+                        SettingValue::Float((current + dir * s).clamp(*min, *max))
+                    }
+                    Control::Choice { options } => {
+                        let n = options.len();
+                        if n == 0 {
+                            return;
+                        }
+                        let current = match self.settings.registry.get(key) {
+                            Some(SettingValue::Choice(i)) => i,
+                            _ => 0,
+                        };
+                        let next = (current as i64 + dir as i64).rem_euclid(n as i64) as usize;
+                        SettingValue::Choice(next)
+                    }
+                };
+                self.settings.registry.set(key, value);
+            }
         }
     }
 
@@ -2672,11 +2995,11 @@ impl App {
         // window showed the scene with no readout and no menu.
         if self.menu_open {
             let mouse = engine.input_state().mouse_position;
-            // `draw_menu` reads the app's state while `engine` is borrowed from
-            // it, so the handful of fields it needs are copied out first.
-            let (preset, overlay_on) = (self.preset, self.overlay_on);
             overlay.begin(engine.width as f32, engine.height as f32);
-            draw_menu(overlay, mouse, preset, overlay_on);
+            // The menu is drawn from the settings themselves, so a page the
+            // registry gained shows up without the demo knowing about it.
+            let page = self.menu_page.clone();
+            draw_menu(overlay, mouse, &page, &self.settings, self.preset);
             engine.render_view_with_overlay(view, overlay);
         } else if self.overlay_on || self.grid_on {
             overlay.begin(engine.width as f32, engine.height as f32);
@@ -2730,6 +3053,7 @@ fn run_windowed(args: &Args) {
         menu_open: false,
         quit: false,
         settings: rusty::settings::Settings::default(),
+        menu_page: MenuPage::Main,
     };
     event_loop
         .run_app(&mut app)
