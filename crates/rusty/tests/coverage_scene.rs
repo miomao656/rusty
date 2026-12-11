@@ -286,15 +286,19 @@ fn hierarchy_reparents_and_refuses_cycles() {
     graph.parent(d, b);
     assert_eq!(graph.children(b), vec![c, d]);
 
-    // a is an ancestor of c, so c cannot become a's parent; the call is
-    // refused and the hierarchy is untouched.
+    // Moving a node under one of its ancestors is legal: c moves from b up
+    // to a, detaching from b first. (The old guard read the hierarchy the
+    // wrong way round: it refused this while allowing the real cycle.)
     graph.parent(c, a);
-    assert_eq!(graph.children(a), vec![b]);
-    assert_eq!(graph.children(b), vec![c, d]);
+    assert_eq!(graph.children(a), vec![b, c]);
+    assert_eq!(graph.children(b), vec![d]);
 
-    // The same refusal one level up: b is an ancestor of d.
-    graph.parent(d, b);
-    assert_eq!(graph.children(b), vec![c, d]);
+    // The real cycle: d sits inside b's subtree, so b cannot become d's
+    // child. The call is refused and the hierarchy is untouched.
+    graph.parent(b, d);
+    assert_eq!(graph.children(a), vec![b, c]);
+    assert_eq!(graph.children(b), vec![d]);
+    assert_eq!(graph.children(d), Vec::new());
 
     // A child already listed under its new parent is not pushed a second time:
     // f lists e, e moves under a, then e comes back to f.
@@ -302,9 +306,9 @@ fn hierarchy_reparents_and_refuses_cycles() {
     assert_eq!(graph.children(f), vec![e]);
     graph.parent(e, a);
     assert_eq!(graph.children(f), Vec::new());
-    assert_eq!(graph.children(a), vec![b, e]);
+    assert_eq!(graph.children(a), vec![b, c, e]);
     graph.parent(e, f);
-    assert_eq!(graph.children(a), vec![b]);
+    assert_eq!(graph.children(a), vec![b, c]);
     assert_eq!(graph.children(f), vec![e]);
 }
 

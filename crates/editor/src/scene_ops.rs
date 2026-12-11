@@ -3,14 +3,18 @@
 //! Every edit the editor makes goes through one of these functions. Each one
 //! applies the change to the [`SceneGraph`] (and the mirrored ECS entity), then
 //! pushes a [`Command`] whose `undo` and `redo` closures restore the before and
-//! after state. The closures capture plain data — entity handles, transforms and
-//! component RON — so they never borrow the scene across the call.
+//! after state.
 //!
-//! [`SceneGraph`] can add and replace a component by name but has no
-//! remove-component API, so removing a component (and undoing an add) rebuilds
-//! the node from a [`NodeSnapshot`]. Rebuilding hands out a fresh entity, so the
-//! functions that rebuild return the new entity and the editor repoints its
-//! selection at it.
+//! A rebuild hands out a *fresh* entity, so a closure that captured the
+//! original handle would despawn a dead slot on its second pass — the node
+//! survives an undo, or a redo duplicates it. Every command whose closures can
+//! rebuild or restore a node therefore shares the entity the node lives under
+//! *now* (`Rc<RefCell<Entity>>`), and each closure records the entity it
+//! produced for the other to use. That is what makes a second
+//! undo→redo→undo cycle operate on the real node.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use rusty::ecs::{Entity, World};
 use rusty::math::Vec3;
@@ -42,13 +46,19 @@ pub fn add_node(
     }
     let snapshot = NodeSnapshot::capture(scene, entity);
     let after = snapshot.clone();
+    // The node's entity changes whenever a closure restores it, so the two
+    // directions share the entity the node lives under now.
+    let live = Rc::new(RefCell::new(entity));
+    let undo_live = Rc::clone(&live);
+    let redo_live = Rc::clone(&live);
     stack.push(Command::new(
         format!("Add {name}"),
         move |scene, world| {
-            despawn_node(scene, world, snapshot.entity);
+            despawn_node(scene, world, *undo_live.borrow());
         },
         move |scene, world| {
-            restore_node(scene, world, &after);
+            let e = restore_node(scene, world, &after);
+            *redo_live.borrow_mut() = e;
         },
     ));
     entity
@@ -66,6 +76,9 @@ pub fn delete_node(
     let snapshot = NodeSnapshot::capture(scene, entity);
     let children = scene.children(entity);
     let before = snapshot.clone();
+    let live = Rc::new(RefCell::new(entity));
+    let undo_live = Rc::clone(&live);
+    let redo_live = Rc::clone(&live);
     stack.push(Command::new(
         format!("Delete {}", snapshot.name),
         move |scene, world| {
@@ -73,9 +86,10 @@ pub fn delete_node(
             for child in &children {
                 scene.parent(*child, new);
             }
+            *undo_live.borrow_mut() = new;
         },
         move |scene, world| {
-            despawn_node(scene, world, entity);
+            despawn_node(scene, world, *redo_live.borrow());
         },
     ));
     despawn_node(scene, world, entity);
@@ -107,13 +121,17 @@ pub fn duplicate_node(
         scene.parent(copy, parent);
     }
     let after = NodeSnapshot::capture(scene, copy);
+    let live = Rc::new(RefCell::new(copy));
+    let undo_live = Rc::clone(&live);
+    let redo_live = Rc::clone(&live);
     stack.push(Command::new(
         format!("Duplicate {}", snapshot.name),
         move |scene, world| {
-            despawn_node(scene, world, copy);
+            despawn_node(scene, world, *undo_live.borrow());
         },
         move |scene, world| {
-            restore_node(scene, world, &after);
+            let e = restore_node(scene, world, &after);
+            *redo_live.borrow_mut() = e;
         },
     ));
     copy
@@ -151,34 +169,53 @@ pub fn rename_node(
 }
 
 /// Reparent a node under a new parent, pushing the undoable reparent command.
+/// `None` detaches the node to a root. Returns false when nothing changed —
+/// the parent is already set, the target would close a cycle, or the node is
+/// unknown — so no phantom command is recorded for work that never happened.
 pub fn reparent_node(
     scene: &mut SceneGraph,
     _world: &mut World,
     stack: &mut CommandStack,
     child: Entity,
     new_parent: Option<Entity>,
-) {
+) -> bool {
     let old_parent = find_parent(scene, child);
     if old_parent == new_parent {
-        return;
+        return false;
     }
-    if let Some(parent) = new_parent {
-        scene.parent(child, parent);
+    match new_parent {
+        Some(parent) => {
+            if !scene.parent(child, parent) {
+                return false;
+            }
+        }
+        None => {
+            if !scene.detach(child) {
+                return false;
+            }
+        }
     }
     let (old, new) = (old_parent, new_parent);
     stack.push(Command::new(
         "Reparent".to_string(),
-        move |scene, _world| {
-            if let Some(parent) = old {
+        move |scene, _world| match old {
+            Some(parent) => {
                 scene.parent(child, parent);
             }
+            None => {
+                scene.detach(child);
+            }
         },
-        move |scene, _world| {
-            if let Some(parent) = new {
+        move |scene, _world| match new {
+            Some(parent) => {
                 scene.parent(child, parent);
+            }
+            None => {
+                scene.detach(child);
             }
         },
     ));
+    true
 }
 
 /// Set a node's local translation, pushing the undoable move command.
@@ -194,13 +231,23 @@ pub fn set_position(
         return;
     }
     scene.set_position(entity, position);
+    record_move(stack, entity, old, position);
+}
+
+/// Record an undoable move with explicit before/after values, applying
+/// nothing. A gizmo drag writes the scene live and calls this once on
+/// release, so the whole drag is one undo entry instead of one per frame.
+pub fn record_move(stack: &mut CommandStack, entity: Entity, old: Vec3, new: Vec3) {
+    if old == new {
+        return;
+    }
     stack.push(Command::new(
         "Move".to_string(),
         move |scene, _world| {
             scene.set_position(entity, old);
         },
         move |scene, _world| {
-            scene.set_position(entity, position);
+            scene.set_position(entity, new);
         },
     ));
 }
@@ -218,13 +265,22 @@ pub fn set_rotation(
         return;
     }
     scene.set_rotation(entity, rotation);
+    record_rotate(stack, entity, old, rotation);
+}
+
+/// Record an undoable rotate with explicit before/after values, applying
+/// nothing. See [`record_move`] for why a drag needs this.
+pub fn record_rotate(stack: &mut CommandStack, entity: Entity, old: [f32; 4], new: [f32; 4]) {
+    if old == new {
+        return;
+    }
     stack.push(Command::new(
         "Rotate".to_string(),
         move |scene, _world| {
             scene.set_rotation(entity, old);
         },
         move |scene, _world| {
-            scene.set_rotation(entity, rotation);
+            scene.set_rotation(entity, new);
         },
     ));
 }
@@ -242,13 +298,22 @@ pub fn set_scale(
         return;
     }
     scene.set_scale(entity, scale);
+    record_scale(stack, entity, old, scale);
+}
+
+/// Record an undoable scale with explicit before/after values, applying
+/// nothing. See [`record_move`] for why a drag needs this.
+pub fn record_scale(stack: &mut CommandStack, entity: Entity, old: Vec3, new: Vec3) {
+    if old == new {
+        return;
+    }
     stack.push(Command::new(
         "Scale".to_string(),
         move |scene, _world| {
             scene.set_scale(entity, old);
         },
         move |scene, _world| {
-            scene.set_scale(entity, scale);
+            scene.set_scale(entity, new);
         },
     ));
 }
@@ -315,6 +380,7 @@ pub fn add_component_ron(
     stack.push(ComponentCommand::new(
         before,
         after,
+        entity,
         format!("Add {component_name}"),
     ));
     true
@@ -338,10 +404,14 @@ pub fn remove_component(
         .collect();
     let mut after = before.clone();
     after.components = after_components;
-    let new_entity = rebuild_node(scene, world, &before, &after);
+    let new_entity = rebuild_node(scene, world, before.entity, &after);
+    // The apply step already rebuilt the node, so the command's "current"
+    // entity is the post-rebuild one — starting from `before.entity` (dead)
+    // would leave the rebuilt node behind and spawn a second on undo.
     stack.push(ComponentCommand::new(
         before,
         after,
+        new_entity,
         format!("Remove {component_name}"),
     ));
     new_entity
@@ -365,50 +435,66 @@ pub fn set_component_ron(
     stack.push(ComponentCommand::new(
         before,
         after,
+        entity,
         format!("Change {component_name}"),
     ));
     true
 }
 
+/// Record an undoable component-set swap from explicit snapshots, applying
+/// nothing. A drag writes the component silently and calls this once on
+/// release, so the whole drag is one undo entry instead of one per frame.
+/// The two snapshots must describe the same entity — the silent writes never
+/// rebuild the node.
+pub fn record_component_command(
+    stack: &mut CommandStack,
+    before: NodeSnapshot,
+    after: NodeSnapshot,
+    label: String,
+) {
+    let live = before.entity;
+    stack.push(ComponentCommand::new(before, after, live, label));
+}
+
 /// A command that swaps a node's whole component set between two snapshots.
 ///
-/// Used by add, remove and change-property: the `undo` closure restores the
-/// before snapshot and the `redo` closure restores the after snapshot, both by
-/// rebuilding the node so the component set matches exactly.
+/// Used by add, remove and change-property: the `undo` closure rebuilds the
+/// node to the before snapshot and the `redo` closure to the after snapshot.
+/// A rebuild hands out a fresh entity, so the two closures share the entity
+/// the node lives under *now*; each records what it produced. Without that,
+/// the second cycle despawns a stale handle — the node survives an undo, or a
+/// redo duplicates it.
 struct ComponentCommand;
 
 impl ComponentCommand {
-    /// Build the undoable command from the two snapshots.
+    /// Build the undoable command from the two snapshots. `live` is the
+    /// entity the node lives under *after* the command's apply step ran —
+    /// the entity the first undo must replace.
     #[allow(clippy::new_ret_no_self)] // The command carries two closures, so it cannot be `Self`.
-    fn new(before: NodeSnapshot, after: NodeSnapshot, label: String) -> Command {
-        let undo_before = before.clone();
-        let undo_after = after.clone();
-        let redo_before = before;
-        let redo_after = after;
+    fn new(before: NodeSnapshot, after: NodeSnapshot, live: Entity, label: String) -> Command {
+        let live = Rc::new(RefCell::new(live));
+        let undo_to = before;
+        let redo_to = after;
+        let undo_live = Rc::clone(&live);
+        let redo_live = Rc::clone(&live);
         Command::new(
             label,
             move |scene, world| {
-                rebuild_to(scene, world, &undo_before, &undo_after);
+                let current = *undo_live.borrow();
+                let new_entity = rebuild_node(scene, world, current, &undo_to);
+                *undo_live.borrow_mut() = new_entity;
             },
             move |scene, world| {
-                rebuild_to(scene, world, &redo_before, &redo_after);
+                let current = *redo_live.borrow();
+                let new_entity = rebuild_node(scene, world, current, &redo_to);
+                *redo_live.borrow_mut() = new_entity;
             },
         )
     }
 }
 
-/// Rebuild the node so its state matches `target`, using `current` to locate
-/// the node to replace. Returns the node's entity after the rebuild.
-fn rebuild_to(
-    scene: &mut SceneGraph,
-    world: &mut World,
-    current: &NodeSnapshot,
-    target: &NodeSnapshot,
-) -> Entity {
-    rebuild_node(scene, world, current, target)
-}
-
-/// Rebuild `current`'s node so it matches `target`, returning the new entity.
+/// Rebuild `current_entity`'s node so it matches `target`, returning the new
+/// entity.
 ///
 /// The old node is despawned and a fresh node is spawned with the target's
 /// name, transform, visibility, parent and components. The old node's children
@@ -416,18 +502,14 @@ fn rebuild_to(
 fn rebuild_node(
     scene: &mut SceneGraph,
     world: &mut World,
-    current: &NodeSnapshot,
+    current_entity: Entity,
     target: &NodeSnapshot,
 ) -> Entity {
-    let children = scene.children(current.entity);
-    let old_world = world_entity_of(scene, current.entity);
-    despawn_node(scene, world, current.entity);
+    let children = scene.children(current_entity);
+    despawn_node(scene, world, current_entity);
     let new_entity = restore_node(scene, world, target);
     for child in &children {
         scene.parent(*child, new_entity);
-    }
-    if let Some(old_world) = old_world {
-        let _ = old_world;
     }
     new_entity
 }

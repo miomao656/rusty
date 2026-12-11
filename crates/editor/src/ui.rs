@@ -110,36 +110,90 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                 app.new_scene();
                 ui.close();
             }
+            ui.separator();
+            ui.label("Scene path:");
+            ui.text_edit_singleline(&mut app.scene_io_path);
+            ui.separator();
             if ui.button("Open scene (RON)").clicked() {
-                app.engine
-                    .log
-                    .info("open scene requested", app.engine.clock.time.elapsed);
+                let path = app.scene_io_path.trim().to_string();
+                if path.is_empty() {
+                    app.engine.log.error(
+                        "open scene: set a scene path first",
+                        app.engine.clock.time.elapsed,
+                    );
+                } else if let Err(e) = app.open_scene(&path) {
+                    app.engine.log.error(
+                        format!("could not open scene: {e}"),
+                        app.engine.clock.time.elapsed,
+                    );
+                }
                 ui.close();
             }
             if ui.button("Save scene").clicked() {
-                let _ = app.save_scene(None);
+                if let Err(e) = app.save_scene(None) {
+                    app.engine.log.error(
+                        format!("could not save scene: {e}"),
+                        app.engine.clock.time.elapsed,
+                    );
+                }
                 ui.close();
             }
             if ui.button("Save scene as").clicked() {
-                let _ = app.save_scene(None);
+                let path = app.scene_io_path.trim().to_string();
+                if path.is_empty() {
+                    app.engine.log.error(
+                        "save scene as: set a scene path first",
+                        app.engine.clock.time.elapsed,
+                    );
+                } else if let Err(e) = app.save_scene(Some(&path)) {
+                    app.engine.log.error(
+                        format!("could not save scene: {e}"),
+                        app.engine.clock.time.elapsed,
+                    );
+                }
                 ui.close();
             }
             if ui.button("Import glTF").clicked() {
+                // The same import the content browser's button runs, against
+                // the path the content browser shows.
+                match content::import_gltf(
+                    &mut app.engine.assets,
+                    &mut app.engine.scene,
+                    &mut app.engine.world,
+                    &app.import_path,
+                ) {
+                    Ok(node) => {
+                        app.select(Some(node));
+                        app.dirty = true;
+                        app.engine.log.info(
+                            format!("imported glTF node {}", app.engine.scene.name(node)),
+                            app.engine.clock.time.elapsed,
+                        );
+                    }
+                    Err(e) => app.engine.log.error(e, app.engine.clock.time.elapsed),
+                }
                 ui.close();
             }
             if ui.button("Export selected as glTF").clicked() {
                 if let Some(e) = app.selected {
                     let json = crate::gltf_export::export_gltf(&app.engine.scene, e);
                     let path = format!("selected_{}.gltf", e.index);
-                    let _ = std::fs::write(&path, json);
-                    app.engine
-                        .log
-                        .info(format!("exported {path}"), app.engine.clock.time.elapsed);
+                    match std::fs::write(&path, json) {
+                        Ok(()) => app
+                            .engine
+                            .log
+                            .info(format!("exported {path}"), app.engine.clock.time.elapsed),
+                        Err(err) => app.engine.log.error(
+                            format!("could not export {path}: {err}"),
+                            app.engine.clock.time.elapsed,
+                        ),
+                    }
                 }
                 ui.close();
             }
             ui.separator();
             if ui.button("Quit").clicked() {
+                app.should_quit = true;
                 ui.close();
             }
         });
@@ -658,21 +712,56 @@ fn property_row(
                     component,
                     row.index,
                 ) as f32;
-                let changed = if row.kind == inspector::RowKind::Slider && desc.max > desc.min {
+                let key = (entity, component.to_string(), row.index);
+                let was_dragging = app.prop_drag.as_ref().is_some_and(|pd| pd.key == key);
+                let resp = if row.kind == inspector::RowKind::Slider && desc.max > desc.min {
                     ui.add(egui::Slider::new(
                         &mut value,
                         desc.min as f32..=desc.max as f32,
                     ))
-                    .changed()
                 } else {
                     ui.add(egui::DragValue::new(&mut value).speed(if desc.step > 0.0 {
                         desc.step as f32
                     } else {
                         0.01
                     }))
-                    .changed()
                 };
-                if changed {
+                if resp.drag_stopped() {
+                    // Release: one coalesced entry for the whole drag, from
+                    // the snapshot captured at the first silent write to the
+                    // node's state now. A per-frame entry would consume the
+                    // 200-entry cap in a two-second drag.
+                    if let Some(pd) = app.prop_drag.take()
+                        && pd.key == key
+                    {
+                        let after = crate::undo::NodeSnapshot::capture(&app.engine.scene, entity);
+                        crate::scene_ops::record_component_command(
+                            &mut app.undo,
+                            pd.before,
+                            after,
+                            format!("Change {component}"),
+                        );
+                        app.dirty = true;
+                    }
+                } else if resp.dragged() {
+                    // Live write without an undo entry per frame.
+                    if !was_dragging {
+                        app.prop_drag = Some(crate::app::PropDrag {
+                            key,
+                            before: crate::undo::NodeSnapshot::capture(&app.engine.scene, entity),
+                        });
+                    }
+                    inspector::set_float_prop_silent(
+                        &mut app.engine.scene,
+                        registry,
+                        entity,
+                        component,
+                        row.index,
+                        f64::from(value),
+                    );
+                    app.dirty = true;
+                } else if resp.changed() {
+                    // A single-step change (keyboard, clamp): commit at once.
                     inspector::set_float_prop(
                         &mut app.engine.scene,
                         &mut app.engine.world,
@@ -847,7 +936,8 @@ fn handle_viewport_input(
             if response.dragged()
                 || ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary))
             {
-                // Accumulate the drag; committed on release.
+                // Show the live drag by writing it straight to the scene;
+                // the undo entry is recorded once, on release.
                 let delta = ui.input(|i| i.pointer.press_origin().map_or_default(|o| cursor - o));
                 let right = app.viewport.camera.right();
                 let up = right.cross(app.viewport.camera.dir()).normalized();
@@ -861,25 +951,47 @@ fn handle_viewport_input(
                 );
                 let angle = delta.x * 0.01;
                 let scale_factor = delta.y.mul_add(-0.01, 1.0);
-                // Show the live drag by writing it straight to the scene.
-                let mut scene =
-                    std::mem::replace(&mut app.engine.scene, rusty::scene::SceneGraph::new());
-                viewport::commit_gizmo_drag(
-                    &mut scene,
-                    &mut app.engine.world,
-                    &mut app.undo,
+                viewport::apply_gizmo_drag(
+                    &mut app.engine.scene,
                     &drag,
                     world_delta,
                     angle,
                     scale_factor,
                 );
-                app.engine.scene = scene;
             } else {
-                // Release: the drag is already applied; push one undo entry by
-                // re-committing through the scene ops is unnecessary, so just clear.
+                // Release: one coalesced undo entry for the whole drag.
+                record_drag_commit(app, &drag);
                 app.viewport.drag = None;
             }
         }
+    }
+}
+
+/// Record the single undo entry for a finished gizmo drag: the values
+/// captured at press versus the values the live drag left behind. A
+/// per-frame entry would consume the 200-entry cap in a two-second drag.
+fn record_drag_commit(app: &mut EditorApp, drag: &crate::gizmo::GizmoDrag) {
+    let entity = drag.entity;
+    let scene = &app.engine.scene;
+    match drag.mode {
+        crate::gizmo::GizmoMode::Translate => crate::scene_ops::record_move(
+            &mut app.undo,
+            entity,
+            drag.start_position,
+            scene.position(entity),
+        ),
+        crate::gizmo::GizmoMode::Rotate => crate::scene_ops::record_rotate(
+            &mut app.undo,
+            entity,
+            drag.start_rotation,
+            scene.rotation(entity),
+        ),
+        crate::gizmo::GizmoMode::Scale => crate::scene_ops::record_scale(
+            &mut app.undo,
+            entity,
+            drag.start_scale,
+            scene.scale(entity),
+        ),
     }
 }
 
@@ -980,7 +1092,8 @@ pub fn content_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
     }
     if let Some(mesh) = spawn {
         // Drag a mesh onto the viewport to spawn it: clicking spawns a node that
-        // references the mesh.
+        // references the mesh. The component goes through the undoable op —
+        // the old direct write left the redo snapshot without its mesh.
         let node = crate::scene_ops::add_node(
             &mut app.engine.scene,
             &mut app.engine.world,
@@ -988,7 +1101,10 @@ pub fn content_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
             &format!("mesh_{}", mesh.0),
             None,
         );
-        app.engine.scene.set_component(
+        crate::scene_ops::add_component_ron(
+            &mut app.engine.scene,
+            &mut app.engine.world,
+            &mut app.undo,
             node,
             "MeshHandle",
             &format!("(mesh: {}, material: 0)", mesh.0),

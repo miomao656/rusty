@@ -132,6 +132,25 @@ pub fn set_float_prop(
     scene_ops::set_component_ron(scene, world, stack, entity, component, &ron)
 }
 
+/// Set a float property without pushing an undo command — for the live phase
+/// of a drag, which records one coalesced entry on release instead of one per
+/// frame.
+pub fn set_float_prop_silent(
+    scene: &mut SceneGraph,
+    registry: &Registry,
+    entity: Entity,
+    component: &str,
+    index: usize,
+    value: f64,
+) -> bool {
+    let Some(mut live) = live_value(scene, registry, entity, component) else {
+        return false;
+    };
+    live.set_float(index, value);
+    let ron = live.to_ron();
+    scene.set_component(entity, component, &ron)
+}
+
 /// Write a bool property back to the scene.
 #[allow(clippy::too_many_arguments)] // One reflected write: scene, world, undo, registry, target, field, value.
 pub fn set_bool_prop(

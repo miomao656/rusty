@@ -212,6 +212,7 @@ fn winit_events_convert_to_egui_events() {
         DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
     };
 
+    let mut last_pos = egui::pos2(0.0, 0.0);
     assert!(
         app::winit_to_egui(
             &WindowEvent::MouseInput {
@@ -220,6 +221,7 @@ fn winit_events_convert_to_egui_events() {
                 button: MouseButton::Left,
             },
             1.0,
+            &mut last_pos,
         )
         .is_some()
     );
@@ -231,9 +233,11 @@ fn winit_events_convert_to_egui_events() {
                 position: PhysicalPosition::new(10.0, 20.0),
             },
             1.0,
+            &mut last_pos,
         )
         .is_some()
     );
+    assert_eq!(last_pos, egui::pos2(10.0, 20.0));
 
     assert!(
         app::winit_to_egui(
@@ -243,6 +247,7 @@ fn winit_events_convert_to_egui_events() {
                 phase: TouchPhase::Started,
             },
             1.0,
+            &mut last_pos,
         )
         .is_some()
     );
@@ -252,7 +257,7 @@ fn winit_events_convert_to_egui_events() {
     // winit_to_egui arms above and by egui_key below.
 
     // An event egui does not care about converts to None.
-    assert!(app::winit_to_egui(&WindowEvent::Occluded(true), 1.0).is_none());
+    assert!(app::winit_to_egui(&WindowEvent::Occluded(true), 1.0, &mut last_pos).is_none());
 }
 
 #[test]

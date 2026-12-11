@@ -266,16 +266,41 @@ fn menu_bar_file_menu_runs_every_command() {
     click_menu_item(&mut a, "File", "New");
     assert!(a.engine.scene.nodes().is_empty(), "New cleared the scene");
 
-    // File > Open scene (RON) logs the request.
+    // File > Open scene (RON): with no path the request is refused, and with
+    // a saved scene it loads that scene back.
+    a.scene_io_path = String::new();
     click_menu_item(&mut a, "File", "Open scene (RON)");
     assert!(
         a.engine
             .log
             .snapshot()
             .iter()
-            .any(|e| e.message == "open scene requested"),
-        "Open scene logged its request"
+            .any(|e| e.message.contains("set a scene path")),
+        "Open scene with no path logs the refusal"
     );
+    let open_path = std::env::temp_dir().join("editor_deep_open.ron");
+    let s_open = open_path.to_str().unwrap().to_string();
+    editor::scene_ops::add_node(
+        &mut a.engine.scene,
+        &mut a.engine.world,
+        &mut a.undo,
+        "Opened",
+        None,
+    );
+    assert!(
+        a.save_scene(Some(&s_open)).is_ok(),
+        "the open fixture saves"
+    );
+    click_menu_item(&mut a, "File", "New");
+    assert!(a.engine.scene.nodes().is_empty());
+    a.scene_io_path = s_open.clone();
+    click_menu_item(&mut a, "File", "Open scene (RON)");
+    assert_eq!(
+        a.engine.scene.nodes().len(),
+        1,
+        "Open scene loaded the saved scene"
+    );
+    assert_eq!(a.scene_path.as_deref(), Some(s_open.as_str()));
 
     // File > Save scene writes to the current path and clears the dirty flag.
     let path = std::env::temp_dir().join("editor_deep_save.ron");
@@ -286,15 +311,49 @@ fn menu_bar_file_menu_runs_every_command() {
     assert!(path.exists(), "Save scene wrote the file");
     assert!(!a.dirty, "Save scene cleared the dirty flag");
 
-    // File > Save scene as writes to the current path too.
+    // File > Save scene as writes to the menu's scene path, not the current one.
+    let as_path = std::env::temp_dir().join("editor_deep_saveas.ron");
     a.dirty = true;
+    a.scene_io_path = as_path.to_str().unwrap().to_string();
     click_menu_item(&mut a, "File", "Save scene as");
+    assert!(as_path.exists(), "Save scene as wrote to the menu path");
     assert!(!a.dirty, "Save scene as cleared the dirty flag");
+    assert_eq!(
+        a.scene_path.as_deref(),
+        Some(as_path.to_str().unwrap()),
+        "Save scene as repointed the current path"
+    );
 
-    // File > Import glTF closes the menu without touching the scene.
+    // File > Import glTF runs the real import: a missing file logs an error
+    // and leaves the scene untouched. (The success path is the content
+    // browser's, covered there.)
     let before = a.engine.scene.nodes().len();
+    let errs_before = a
+        .engine
+        .log
+        .snapshot()
+        .iter()
+        .filter(|e| matches!(e.level, rusty::jobs::LogLevel::Error))
+        .count();
+    a.import_path = std::env::temp_dir()
+        .join("editor_deep_missing.glb")
+        .to_str()
+        .unwrap()
+        .to_string();
     click_menu_item(&mut a, "File", "Import glTF");
-    assert_eq!(a.engine.scene.nodes().len(), before);
+    assert_eq!(
+        a.engine.scene.nodes().len(),
+        before,
+        "a failed import changes nothing"
+    );
+    let errs_after = a
+        .engine
+        .log
+        .snapshot()
+        .iter()
+        .filter(|e| matches!(e.level, rusty::jobs::LogLevel::Error))
+        .count();
+    assert!(errs_after > errs_before, "the failed import was logged");
 
     // File > Export selected as glTF writes the selection and logs it.
     let node = editor::scene_ops::add_node(
@@ -321,9 +380,12 @@ fn menu_bar_file_menu_runs_every_command() {
     );
     let _ = std::fs::remove_file(&export_path);
 
-    // File > Quit closes the menu.
+    // File > Quit sets the exit flag the windowed frame driver checks.
     click_menu_item(&mut a, "File", "Quit");
+    assert!(a.should_quit, "Quit set the exit flag");
     let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&open_path);
+    let _ = std::fs::remove_file(&as_path);
 }
 
 #[test]
@@ -1719,12 +1781,22 @@ fn viewport_drag_commits_a_gizmo_move_in_every_mode() {
             before,
             "the drag moved the node in {mode:?} mode"
         );
-        assert!(
-            a.undo.len() > undos_before,
-            "the drag pushed an undoable transform in {mode:?} mode"
+        // The live drag writes the scene but must NOT push an undo entry per
+        // frame — the whole drag is one coalesced entry, recorded on release.
+        // (The old behaviour pushed a command every frame and this test
+        // enshrined it; a two-second drag consumed 120 of the 200-entry cap.)
+        assert_eq!(
+            a.undo.len(),
+            undos_before,
+            "the drag must not push an undo entry per frame in {mode:?} mode"
         );
         viewport_frame(&mut a, vec![release(to, egui::PointerButton::Primary, m)]);
         assert_eq!(a.viewport.drag, None, "the release ended the drag");
+        assert_eq!(
+            a.undo.len(),
+            undos_before + 1,
+            "the release recorded exactly one coalesced entry in {mode:?} mode"
+        );
     }
 }
 

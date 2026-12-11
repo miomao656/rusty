@@ -197,17 +197,21 @@ impl SceneGraph {
         }
     }
 
-    /// Reparent `child` under `parent`.
+    /// Reparent `child` under `parent`. Returns false when the call was
+    /// ignored — unknown node, self-parenting, or a cycle — so callers can
+    /// avoid recording work that never happened.
     ///
-    /// The child is detached from its old parent first. A node cannot become
-    /// its own parent or the parent of one of its own ancestors, so the call is
-    /// ignored when it would close a cycle.
-    pub fn parent(&mut self, child: ecs::Entity, parent: ecs::Entity) {
+    /// The child is detached from its old parent first. The cycle guard reads
+    /// the hierarchy bottom-up: the call is refused when `child` is `parent`
+    /// or above it — i.e. when `parent` sits inside `child`'s own subtree, the
+    /// only arrangement that would close a cycle. Moving a node *under one of
+    /// its ancestors* is legal and stays allowed.
+    pub fn parent(&mut self, child: ecs::Entity, parent: ecs::Entity) -> bool {
         if !self.contains(child) || !self.contains(parent) || same(child, parent) {
-            return;
+            return false;
         }
-        if self.is_ancestor_of(child, parent) {
-            return;
+        if self.is_ancestor_of(parent, child) {
+            return false;
         }
         if let Some(old) = self.node(child).and_then(|n| n.parent)
             && let Some(oi) = self.live_index(old)
@@ -223,6 +227,27 @@ impl SceneGraph {
         {
             parent_node.children.push(child);
         }
+        true
+    }
+
+    /// Detach `child` from its parent, making it a root. Returns false when
+    /// the node is unknown or already a root.
+    pub fn detach(&mut self, child: ecs::Entity) -> bool {
+        if !self.contains(child) {
+            return false;
+        }
+        let Some(old) = self.node(child).and_then(|n| n.parent) else {
+            return false;
+        };
+        if let Some(node) = self.node_mut(child) {
+            node.parent = None;
+        }
+        if let Some(oi) = self.live_index(old)
+            && let Some(old_parent) = self.nodes[oi].as_mut()
+        {
+            old_parent.children.retain(|c| !same(*c, child));
+        }
+        true
     }
 
     /// True when `ancestor` is `of` or above it in the hierarchy.
@@ -703,6 +728,48 @@ mod tests {
         graph.set_position(e, Vec3::new(i as f32, 0.5 * i as f32, 0.0));
         graph.set_rotation(e, [0.0, 0.0, (i as f32) * 0.1, 1.0]);
         graph.set_scale(e, Vec3::new(1.0 + i as f32 * 0.1, 1.0, 1.0));
+    }
+
+    /// `parent` reports whether it applied: true for a real reparent, false
+    /// for self-parenting, a cycle, and unknown nodes.
+    #[test]
+    fn parent_reports_whether_it_applied() {
+        let mut g = SceneGraph::new();
+        let chain = chain(&mut g, 3); // a <- b <- c
+        // A real reparent applies.
+        let d = g.spawn("d");
+        assert!(g.parent(d, chain[0]));
+        // Self-parenting and cycles do not.
+        assert!(!g.parent(chain[0], chain[0]));
+        assert!(!g.parent(chain[0], chain[2]), "cycle refused");
+        // Unknown nodes do not.
+        let ghost = g.spawn("ghost");
+        g.despawn(ghost);
+        assert!(!g.parent(ghost, chain[0]));
+        assert!(!g.parent(d, ghost));
+    }
+
+    /// `detach` makes a node a root and reports whether anything changed.
+    #[test]
+    fn detach_makes_a_root() {
+        let mut g = SceneGraph::new();
+        let chain = chain(&mut g, 3);
+        assert!(g.detach(chain[2]));
+        assert!(g.children(chain[1]).is_empty());
+        // Detaching again changes nothing: the node is already a root.
+        assert!(!g.detach(chain[2]));
+        // A detached node's world transform no longer inherits the old
+        // parent's.
+        g.set_position(chain[1], Vec3::new(100.0, 0.0, 0.0));
+        let p = g.world_transform(chain[2]).transform_point(Vec3::ZERO);
+        assert!(
+            p.x.abs() < 1e-6,
+            "detached node still inherits the old parent's transform: {p:?}"
+        );
+        // An unknown node detaches nothing.
+        let ghost = g.spawn("ghost2");
+        g.despawn(ghost);
+        assert!(!g.detach(ghost));
     }
 
     /// The world transform of the deepest node equals every parent's composed.

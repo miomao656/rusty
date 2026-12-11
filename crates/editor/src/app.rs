@@ -37,6 +37,16 @@ pub mod tab;
 #[path = "ui.rs"]
 pub mod ui;
 
+/// A property drag in progress: which inspector row, and the node snapshot
+/// captured before the drag's first silent write. The release records one
+/// coalesced undo entry from this snapshot to the node's state then.
+pub struct PropDrag {
+    /// (entity, component name, row index) of the dragged row.
+    pub key: (Entity, String, usize),
+    /// The node as it was before the drag started.
+    pub before: crate::undo::NodeSnapshot,
+}
+
 /// The editor application.
 pub struct EditorApp {
     /// The engine the editor drives, on its wgpu 31 device.
@@ -100,6 +110,13 @@ pub struct EditorApp {
     pub content_search: String,
     /// The path the content browser's import buttons read from.
     pub import_path: String,
+    /// The path the File menu's Open / Save-as buttons read from and write to.
+    pub scene_io_path: String,
+    /// Set by the Quit menu button; the frame driver exits the event loop on it.
+    pub should_quit: bool,
+    /// The property drag in progress, so a whole inspector drag is one undo
+    /// entry instead of one per frame.
+    pub prop_drag: Option<PropDrag>,
     /// The texture shown in the preview window, if any.
     pub preview_texture: Option<rusty::asset::server::TextureHandle>,
     /// True when the preview window is open.
@@ -110,6 +127,11 @@ pub struct EditorApp {
     pub frame_count: u64,
     /// The milliseconds the last frame took.
     pub last_frame_ms: f32,
+    /// The most recent cursor position, in egui points. winit's `MouseInput`
+    /// events carry no position, and egui uses the `pos` of a `PointerButton`
+    /// verbatim for `latest_pos`, `interact_pos` and `press_origin` — so the
+    /// last `CursorMoved` position is what a click must be reported at.
+    pub last_pointer_pos: egui::Pos2,
 }
 
 impl EditorApp {
@@ -233,11 +255,15 @@ impl EditorApp {
             profiler: ProfilerHistory::new(240),
             content_search: String::new(),
             import_path: String::new(),
+            scene_io_path: String::from("scene.ron"),
+            should_quit: false,
+            prop_drag: None,
             preview_texture: None,
             preview_open: false,
             watcher: ContentWatcher::new(),
             frame_count: 0,
             last_frame_ms: 0.0,
+            last_pointer_pos: egui::pos2(0.0, 0.0),
         };
         app.engine.log.info("editor starting", 0.0);
         app
@@ -279,9 +305,14 @@ impl EditorApp {
         let (w, h) = self.viewport_size;
         let device = self.engine.gpu.device.clone();
         let queue = self.engine.gpu.queue.clone();
+        // wgpu requires bytes_per_row to be a multiple of 256 unless
+        // UNRESTRICTED_BYTES_PER_ROW is enabled, which the engine does not
+        // request — and the windowed path feeds it arbitrary window widths.
+        let row_bytes = (w * 4) as usize;
+        let bytes_per_row = row_bytes.div_ceil(256) * 256;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scene readback"),
-            size: u64::from(w * h * 4),
+            size: bytes_per_row as u64 * u64::from(h),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -299,7 +330,7 @@ impl EditorApp {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(w * 4),
+                    bytes_per_row: Some(bytes_per_row as u32),
                     rows_per_image: Some(h),
                 },
             },
@@ -320,8 +351,20 @@ impl EditorApp {
             .slice(..)
             .get_mapped_range()
             .expect("scene readback mapped");
-        let mut rgba = vec![0u8; mapped.len()];
-        rgba.copy_from_slice(&mapped);
+        // Strip the 256-byte row padding, then normalise the channel order:
+        // the scene target is the surface format, Bgra8UnormSrgb on the
+        // platforms this runs on, and egui wants RGBA.
+        let mut rgba = vec![0u8; row_bytes * h as usize];
+        for row in 0..h {
+            let src = row as usize * bytes_per_row;
+            let dst = row as usize * row_bytes;
+            rgba[dst..dst + row_bytes].copy_from_slice(&mapped[src..src + row_bytes]);
+        }
+        if self.engine.gpu.surface_format == wgpu::TextureFormat::Bgra8UnormSrgb {
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
         drop(mapped);
         buffer.unmap();
         rgba
@@ -562,14 +605,16 @@ pub fn run_windowed_frame(
     };
     for event in events.iter() {
         if let winit::event::Event::WindowEvent { event, .. } = event
-            && let Some(egui_event) = winit_to_egui(event, scale)
+            && let Some(egui_event) = winit_to_egui(event, scale, &mut app.last_pointer_pos)
         {
             raw.events.push(egui_event);
         }
     }
 
     app.tick();
-    if app.watcher.poll() {
+    // Debounced: one save can emit a burst of events; react once, after the
+    // file system has been quiet for a moment.
+    if app.watcher.poll_settled(0.4) {
         app.engine
             .log
             .info("content changed", app.engine.clock.time.elapsed);
@@ -691,15 +736,22 @@ pub const fn wgpu30_screen_descriptor(
 }
 
 /// Convert one winit window event into an egui event, scaling positions by
-/// `scale`.
-#[must_use]
-pub fn winit_to_egui(event: &winit::event::WindowEvent, scale: f32) -> Option<egui::Event> {
+/// `scale`. `last_pos` tracks the most recent cursor position: winit's
+/// `MouseInput` carries none, and egui uses a `PointerButton`'s `pos` verbatim
+/// for hit-testing, so a click reported at a stale (0,0) lands every press at
+/// the top-left corner.
+pub fn winit_to_egui(
+    event: &winit::event::WindowEvent,
+    scale: f32,
+    last_pos: &mut egui::Pos2,
+) -> Option<egui::Event> {
     use winit::event::{ElementState, MouseScrollDelta};
 
     match event {
-        winit::event::WindowEvent::CursorMoved { position, .. } => Some(egui::Event::PointerMoved(
-            egui::pos2(position.x as f32 / scale, position.y as f32 / scale),
-        )),
+        winit::event::WindowEvent::CursorMoved { position, .. } => {
+            *last_pos = egui::pos2(position.x as f32 / scale, position.y as f32 / scale);
+            Some(egui::Event::PointerMoved(*last_pos))
+        }
         winit::event::WindowEvent::MouseWheel { delta, .. } => {
             let y = match delta {
                 MouseScrollDelta::LineDelta(_, y) => *y,
@@ -715,7 +767,7 @@ pub fn winit_to_egui(event: &winit::event::WindowEvent, scale: f32) -> Option<eg
         }
         winit::event::WindowEvent::MouseInput { state, button, .. } => {
             Some(egui::Event::PointerButton {
-                pos: egui::pos2(0.0, 0.0),
+                pos: *last_pos,
                 button: match button {
                     winit::event::MouseButton::Left => egui::PointerButton::Primary,
                     winit::event::MouseButton::Right => egui::PointerButton::Secondary,
@@ -818,6 +870,11 @@ pub fn windowed_event(
     let exit = match &event {
         winit::event::WindowEvent::CloseRequested => true,
         winit::event::WindowEvent::Resized(size) => {
+            // The swapchain only needs reconfiguring when the physical size
+            // changes. A ScaleFactorChanged without a resize (moving between
+            // monitors) changes no pixels, and the frame driver re-reads
+            // `window.scale_factor()` and `inner_size()` every frame, so DPI
+            // changes heal on the next frame without an arm here.
             let (w, h) = (size.width.max(1), size.height.max(1));
             app.engine.resize(w, h);
             app.viewport_size = (w, h);

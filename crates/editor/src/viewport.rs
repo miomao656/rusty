@@ -476,12 +476,17 @@ pub fn screen_drag_to_world(
     right * (delta.x * world_per_point) + up * (-delta.y * world_per_point)
 }
 
-/// Apply a finished gizmo drag to the scene, writing the result back to the
-/// node's transform through the undoable scene ops.
-pub fn commit_gizmo_drag(
+/// Apply the live gizmo drag to the scene, writing the result directly to the
+/// node's transform without touching the undo stack.
+///
+/// The drag is computed from the values captured at press (`GizmoDrag`'s
+/// start fields), so every frame writes an absolute value, never an
+/// accumulation. The caller records ONE undo entry on release via
+/// `scene_ops::record_move`/`record_rotate`/`record_scale` with the start and
+/// final values — a per-frame command stack entry would consume the 200-entry
+/// cap in a two-second drag.
+pub fn apply_gizmo_drag(
     scene: &mut SceneGraph,
-    world: &mut rusty::ecs::World,
-    stack: &mut crate::undo::CommandStack,
     drag: &GizmoDrag,
     world_delta: Vec3,
     angle: f32,
@@ -490,18 +495,12 @@ pub fn commit_gizmo_drag(
     match drag.mode {
         GizmoMode::Translate => {
             let delta = gizmo::gizmo_translate_delta(drag.axis, world_delta);
-            crate::scene_ops::set_position(
-                scene,
-                world,
-                stack,
-                drag.entity,
-                drag.start_position + delta,
-            );
+            scene.set_position(drag.entity, drag.start_position + delta);
         }
         GizmoMode::Rotate => {
             let rot = gizmo::rotate_about(drag.axis, angle);
             let new_rot = gizmo::quat_normalize(gizmo::quat_mul(rot, drag.start_rotation));
-            crate::scene_ops::set_rotation(scene, world, stack, drag.entity, new_rot);
+            scene.set_rotation(drag.entity, new_rot);
         }
         GizmoMode::Scale => {
             let axis = drag.axis.unit();
@@ -515,7 +514,7 @@ pub fn commit_gizmo_drag(
                 drag.start_scale.y * factor.y,
                 drag.start_scale.z * factor.z,
             );
-            crate::scene_ops::set_scale(scene, world, stack, drag.entity, new_scale);
+            scene.set_scale(drag.entity, new_scale);
         }
     }
 }

@@ -16,6 +16,8 @@ pub struct ContentWatcher {
     receiver: Option<mpsc::Receiver<notify::Result<Event>>>,
     /// The last time a change was reported, for debouncing.
     last_change: Option<Instant>,
+    /// True when a change arrived since the last settled report.
+    pending: bool,
 }
 
 impl ContentWatcher {
@@ -27,6 +29,7 @@ impl ContentWatcher {
             watcher: None,
             receiver: None,
             last_change: None,
+            pending: false,
         }
     }
 
@@ -67,7 +70,9 @@ impl ContentWatcher {
     /// Drain pending file-system events, returning true when anything changed.
     ///
     /// Create, remove and rename events count as changes; access-only events
-    /// and errors do not.
+    /// and errors do not — an error means the watch itself misbehaved, not
+    /// that content moved, and counting it made a broken watcher spam the
+    /// console as though the assets kept changing.
     pub fn poll(&mut self) -> bool {
         let Some(rx) = self.receiver.as_ref() else {
             return false;
@@ -75,15 +80,34 @@ impl ContentWatcher {
         let mut changed = false;
         while let Ok(event) = rx.try_recv() {
             match event {
-                Ok(event) if is_change(&event.kind) => changed = true,
+                Ok(event) if is_change(&event.kind) => {
+                    changed = true;
+                    self.pending = true;
+                    self.last_change = Some(Instant::now());
+                }
                 Ok(_) => {}
-                Err(_) => changed = true,
+                Err(_) => {}
             }
         }
-        if changed {
-            self.last_change = Some(Instant::now());
-        }
         changed
+    }
+
+    /// Drain events and report once the file system has been quiet for
+    /// `quiet_secs`. Returns true on the frame where the quiet period elapsed
+    /// after the most recent change — the moment a browser should rebuild.
+    /// One save can emit a burst of events; this reports the burst once.
+    pub fn poll_settled(&mut self, quiet_secs: f32) -> bool {
+        self.poll();
+        if !self.pending {
+            return false;
+        }
+        let quiet = self
+            .last_change
+            .is_some_and(|t| t.elapsed().as_secs_f32() >= quiet_secs);
+        if quiet {
+            self.pending = false;
+        }
+        quiet
     }
 
     /// Seconds since the last reported change, or `None` when nothing has

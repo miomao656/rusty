@@ -138,6 +138,73 @@ fn delete_node_detaches_children_and_round_trips() {
     assert_eq!(stack.redo_len(), 1);
 }
 
+/// Regression (review P1-3): rebuild-style commands captured the original
+/// entity, so a second undo→redo cycle despawned a dead slot — nodes survived
+/// an undo, or a redo duplicated them. Every cycle must operate on the node
+/// that actually exists now, and the node count must never drift.
+#[test]
+fn undo_redo_cycles_never_lose_or_duplicate_nodes() {
+    let (mut scene, mut world, mut stack) = scene_world();
+
+    // Add: two full cycles, exactly one node at a time.
+    scene_ops::add_node(&mut scene, &mut world, &mut stack, "A", None);
+    for cycle in 0..2 {
+        stack.undo(&mut scene, &mut world);
+        assert_eq!(
+            count_named(&scene, "A"),
+            0,
+            "cycle {cycle}: undo removed it"
+        );
+        stack.redo(&mut scene, &mut world);
+        assert_eq!(
+            count_named(&scene, "A"),
+            1,
+            "cycle {cycle}: redo restored exactly one"
+        );
+    }
+
+    // Delete: delete→undo→redo→undo, contents checked at every step. The old
+    // code's redo despawned the stale captured handle, so the restored node
+    // survived the redo.
+    let node = scene_ops::add_node(&mut scene, &mut world, &mut stack, "B", None);
+    stack.clear();
+    scene_ops::delete_node(&mut scene, &mut world, &mut stack, node);
+    assert_eq!(count_named(&scene, "B"), 0);
+    stack.undo(&mut scene, &mut world);
+    assert_eq!(count_named(&scene, "B"), 1, "undo restored it");
+    stack.redo(&mut scene, &mut world);
+    assert_eq!(
+        count_named(&scene, "B"),
+        0,
+        "redo deleted the restored node, not a stale handle"
+    );
+    stack.undo(&mut scene, &mut world);
+    assert_eq!(
+        count_named(&scene, "B"),
+        1,
+        "the second undo restored it again"
+    );
+
+    // Duplicate: two cycles, and the source is never touched.
+    let src = scene_ops::add_node(&mut scene, &mut world, &mut stack, "C", None);
+    stack.clear();
+    scene_ops::duplicate_node(&mut scene, &mut world, &mut stack, src);
+    for cycle in 0..2 {
+        stack.undo(&mut scene, &mut world);
+        assert_eq!(
+            count_named(&scene, "C"),
+            1,
+            "cycle {cycle}: undo removed the copy, source survives"
+        );
+        stack.redo(&mut scene, &mut world);
+        assert_eq!(
+            count_named(&scene, "C"),
+            2,
+            "cycle {cycle}: redo restored exactly one copy"
+        );
+    }
+}
+
 #[test]
 fn duplicate_node_copies_transform_components_and_parent() {
     let (mut scene, mut world, mut stack) = scene_world();
@@ -367,16 +434,34 @@ fn add_component_uses_the_registry_and_rejects_unknown_names() {
         "(mesh: 0, material: 0)"
     );
     assert_eq!(stack.undo_label(), Some("Add MeshHandle"));
-    // The component command's undo rebuilds to the after snapshot, so the
-    // component survives the undo on a fresh entity.
+    // Undo of an add removes the component again — on whichever entity the
+    // node lives under now (a rebuild hands out a fresh one). The old code
+    // rebuilt to the after snapshot here, so the component "survived" its own
+    // undo; the test used to enshrine that.
     stack.undo(&mut scene, &mut world);
-    let rebuilt = scene.nodes()[0];
+    let after_undo = scene.nodes()[0];
+    assert_eq!(
+        scene.nodes().len(),
+        1,
+        "undo rebuilt in place, no duplicate"
+    );
     assert!(
-        scene.component(rebuilt, "MeshHandle").is_some(),
-        "undo rebuilt the node"
+        scene.component(after_undo, "MeshHandle").is_none(),
+        "undo of an add removes the component"
     );
     stack.redo(&mut scene, &mut world);
+    assert_eq!(
+        scene.nodes().len(),
+        1,
+        "redo rebuilt in place, no duplicate"
+    );
     assert!(scene.component(scene.nodes()[0], "MeshHandle").is_some());
+    // And the whole cycle runs again without drifting.
+    stack.undo(&mut scene, &mut world);
+    assert!(
+        scene.component(scene.nodes()[0], "MeshHandle").is_none(),
+        "second undo also removes it"
+    );
 }
 
 #[test]
@@ -425,11 +510,20 @@ fn add_component_ron_and_set_component_ron_cover_success_and_failure() {
         "(mesh: 9, material: 2)"
     );
     assert_eq!(stack.undo_label(), Some("Change MeshHandle"));
+    // Undo of a change restores the BEFORE value. The old code rebuilt to the
+    // after value here — the change was not undoable at all — and the test
+    // used to assert that.
     stack.undo(&mut scene, &mut world);
     assert_eq!(
         scene.component(scene.nodes()[0], "MeshHandle").unwrap(),
+        "(mesh: 3, material: 1)",
+        "undo restores the value from before the change"
+    );
+    stack.redo(&mut scene, &mut world);
+    assert_eq!(
+        scene.component(scene.nodes()[0], "MeshHandle").unwrap(),
         "(mesh: 9, material: 2)",
-        "the change command's undo rebuilds to the after value"
+        "redo re-applies the change"
     );
 
     // set_component_ron on a missing node fails.
@@ -468,11 +562,24 @@ fn remove_component_rebuilds_the_node_and_round_trips() {
     stack.undo(&mut scene, &mut world);
     let after_undo = scene.nodes()[0];
     assert!(
-        scene.component(after_undo, "MeshHandle").is_none(),
-        "undo rebuilt without the component"
+        scene.component(after_undo, "MeshHandle").is_some(),
+        "undo of a remove restores the component"
+    );
+    assert_eq!(
+        scene.nodes().len(),
+        1,
+        "undo rebuilt in place, no duplicate"
     );
     stack.redo(&mut scene, &mut world);
-    assert!(scene.component(scene.nodes()[0], "MeshHandle").is_none());
+    assert!(
+        scene.component(scene.nodes()[0], "MeshHandle").is_none(),
+        "redo removes it again"
+    );
+    assert_eq!(
+        scene.nodes().len(),
+        1,
+        "redo rebuilt in place, no duplicate"
+    );
 }
 
 #[test]
@@ -1192,6 +1299,50 @@ fn wait_for_change(watcher: &mut watcher::ContentWatcher, tries: u32) -> bool {
     watcher.poll()
 }
 
+/// `poll_settled` reports a burst of changes once, after the quiet period, and
+/// stays silent until the next change arrives.
+#[test]
+fn poll_settled_reports_a_burst_once_after_the_quiet_period() {
+    let dir = std::env::temp_dir().join("editor_watcher_settled_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut watcher = watcher::ContentWatcher::new();
+    watcher.watch(dir.to_str().unwrap()).expect("watch starts");
+
+    // Nothing has changed: nothing settles.
+    assert!(!watcher.poll_settled(0.0));
+
+    // A change with a zero quiet period settles immediately — and only once.
+    let file = dir.join("a.txt");
+    std::fs::write(&file, b"one").unwrap();
+    assert!(wait_for_change(&mut watcher, 30), "the create arrived");
+    assert!(watcher.poll_settled(0.0), "settles immediately");
+    assert!(!watcher.poll_settled(0.0), "and only once per burst");
+
+    // With a real quiet period, the report waits for the file system to go
+    // quiet, then fires — and not again until the next change.
+    std::fs::write(&file, b"two").unwrap();
+    for _ in 0..30 {
+        if watcher.poll() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        !watcher.poll_settled(0.3),
+        "still inside the quiet period, no report"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    assert!(watcher.poll_settled(0.3), "quiet elapsed, reports once");
+    assert!(
+        !watcher.poll_settled(0.3),
+        "no second report for the same burst"
+    );
+
+    watcher.unwatch();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn content_watcher_tracks_create_modify_remove_and_unwatches() {
     let dir = std::env::temp_dir().join("editor_watcher_test");
@@ -1447,7 +1598,7 @@ fn screen_drag_to_world_scales_with_distance_and_fov() {
 }
 
 #[test]
-fn commit_gizmo_drag_writes_back_for_every_mode() {
+fn apply_gizmo_drag_writes_back_for_every_mode() {
     let (mut scene, mut world, mut stack) = scene_world();
     let node = scene_ops::add_node(&mut scene, &mut world, &mut stack, "n", None);
     scene_ops::set_position(
@@ -1469,10 +1620,8 @@ fn commit_gizmo_drag_writes_back_for_every_mode() {
     };
 
     // Translate moves the node along the axis.
-    viewport::commit_gizmo_drag(
+    viewport::apply_gizmo_drag(
         &mut scene,
-        &mut world,
-        &mut stack,
         &drag(gizmo::GizmoMode::Translate),
         Vec3::new(2.0, 0.0, 0.0),
         0.0,
@@ -1481,10 +1630,8 @@ fn commit_gizmo_drag_writes_back_for_every_mode() {
     assert!((scene.position(node).x - 3.0).abs() < 1e-4);
 
     // Rotate changes the node's rotation.
-    viewport::commit_gizmo_drag(
+    viewport::apply_gizmo_drag(
         &mut scene,
-        &mut world,
-        &mut stack,
         &drag(gizmo::GizmoMode::Rotate),
         Vec3::ZERO,
         1.0,
@@ -1493,10 +1640,8 @@ fn commit_gizmo_drag_writes_back_for_every_mode() {
     assert_ne!(scene.rotation(node), [0.0, 0.0, 0.0, 1.0]);
 
     // Scale changes the node's scale along the axis.
-    viewport::commit_gizmo_drag(
+    viewport::apply_gizmo_drag(
         &mut scene,
-        &mut world,
-        &mut stack,
         &drag(gizmo::GizmoMode::Scale),
         Vec3::ZERO,
         0.0,

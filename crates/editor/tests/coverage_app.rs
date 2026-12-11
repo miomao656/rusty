@@ -418,24 +418,27 @@ fn winit_to_egui_converts_every_event_it_cares_about() {
     let scale = 2.0;
     let id = winit::window::WindowId::dummy();
     let dev = winit::event::DeviceId::dummy();
+    let mut last_pos = egui::pos2(0.0, 0.0);
 
     let moved = winit::event::WindowEvent::CursorMoved {
         device_id: dev,
         position: winit::dpi::PhysicalPosition { x: 100.0, y: 50.0 },
     };
-    match app::winit_to_egui(&moved, scale) {
+    match app::winit_to_egui(&moved, scale, &mut last_pos) {
         Some(egui::Event::PointerMoved(p)) => {
             assert_eq!(p, egui::pos2(50.0, 25.0), "positions are divided by scale");
         }
         other => panic!("CursorMoved did not convert: {other:?}"),
     }
+    // The move is remembered for the clicks below.
+    assert_eq!(last_pos, egui::pos2(50.0, 25.0));
 
     let line = winit::event::WindowEvent::MouseWheel {
         device_id: dev,
         delta: winit::event::MouseScrollDelta::LineDelta(0.0, -1.5),
         phase: winit::event::TouchPhase::Moved,
     };
-    match app::winit_to_egui(&line, scale) {
+    match app::winit_to_egui(&line, scale, &mut last_pos) {
         Some(egui::Event::MouseWheel { delta, .. }) => {
             assert_eq!(delta, egui::vec2(0.0, -1.5));
         }
@@ -449,7 +452,7 @@ fn winit_to_egui_converts_every_event_it_cares_about() {
         )),
         phase: winit::event::TouchPhase::Moved,
     };
-    match app::winit_to_egui(&pixel, scale) {
+    match app::winit_to_egui(&pixel, scale, &mut last_pos) {
         Some(egui::Event::MouseWheel { delta, .. }) => {
             assert_eq!(
                 delta,
@@ -483,12 +486,22 @@ fn winit_to_egui_converts_every_event_it_cares_about() {
             state: winit::event::ElementState::Pressed,
             button,
         };
-        match app::winit_to_egui(&input, scale) {
+        match app::winit_to_egui(&input, scale, &mut last_pos) {
             Some(egui::Event::PointerButton {
-                button: b, pressed, ..
+                button: b,
+                pressed,
+                pos,
+                ..
             }) => {
                 assert_eq!(b, expected);
                 assert!(pressed);
+                // Regression: winit carries no position on MouseInput, and
+                // egui hit-tests with this pos verbatim. Reporting (0,0)
+                // teleported every windowed click to the top-left corner.
+                assert_eq!(
+                    pos, last_pos,
+                    "the click must carry the last cursor position, not (0,0)"
+                );
             }
             other => panic!("{button:?} did not convert: {other:?}"),
         }
@@ -499,20 +512,23 @@ fn winit_to_egui_converts_every_event_it_cares_about() {
         state: winit::event::ElementState::Released,
         button: winit::event::MouseButton::Left,
     };
-    match app::winit_to_egui(&released, scale) {
-        Some(egui::Event::PointerButton { pressed, .. }) => assert!(!pressed),
+    match app::winit_to_egui(&released, scale, &mut last_pos) {
+        Some(egui::Event::PointerButton { pressed, pos, .. }) => {
+            assert!(!pressed);
+            assert_eq!(pos, last_pos);
+        }
         other => panic!("a release did not convert: {other:?}"),
     }
 
     let focused = winit::event::WindowEvent::Focused(true);
-    match app::winit_to_egui(&focused, scale) {
+    match app::winit_to_egui(&focused, scale, &mut last_pos) {
         Some(egui::Event::WindowFocused(true)) => {}
         other => panic!("Focused did not convert: {other:?}"),
     }
 
     // An event the converter does not care about yields nothing.
     let other = winit::event::WindowEvent::HoveredFileCancelled;
-    assert!(app::winit_to_egui(&other, scale).is_none());
+    assert!(app::winit_to_egui(&other, scale, &mut last_pos).is_none());
     let _ = id;
 }
 

@@ -77,7 +77,9 @@ pub fn run_offscreen(args: &Args) {
 
     for frame in 0..args.frames {
         app.tick();
-        if app.watcher.poll() {
+        // Debounced: one save can emit a burst of events; react once, after
+        // the file system has been quiet for a moment.
+        if app.watcher.poll_settled(0.4) {
             app.engine
                 .log
                 .info("content changed", app.engine.clock.time.elapsed);
@@ -168,6 +170,12 @@ fn run_windowed(args: &Args) {
                         size.height,
                     );
                     events.clear();
+                    // The Quit menu button sets the flag; the UI has no other
+                    // handle on the event loop.
+                    if app.should_quit {
+                        target.exit();
+                        return;
+                    }
                     window.request_redraw();
                 }
                 _ => {}
@@ -188,9 +196,13 @@ fn capture_screenshot(
     };
     let device = app.ui_device.clone();
     let queue = app.ui_queue.clone();
+    // Same 256-byte row alignment wgpu enforces on bytes_per_row as the
+    // engine's readback; arbitrary capture widths are not multiples of 64.
+    let row_bytes = (width * 4) as usize;
+    let bytes_per_row = row_bytes.div_ceil(256) * 256;
     let buffer = device.create_buffer(&wgpu30::BufferDescriptor {
         label: Some("screenshot"),
-        size: u64::from(width * height * 4),
+        size: bytes_per_row as u64 * u64::from(height),
         usage: wgpu30::BufferUsages::COPY_DST | wgpu30::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -208,7 +220,7 @@ fn capture_screenshot(
             buffer: &buffer,
             layout: wgpu30::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(width * 4),
+                bytes_per_row: Some(bytes_per_row as u32),
                 rows_per_image: Some(height),
             },
         },
@@ -234,8 +246,13 @@ fn capture_screenshot(
         .slice(..)
         .get_mapped_range()
         .expect("screenshot mapped");
-    let mut rgba = vec![0u8; mapped.len()];
-    rgba.copy_from_slice(&mapped);
+    // Strip the row padding.
+    let mut rgba = vec![0u8; row_bytes * height as usize];
+    for row in 0..height {
+        let src = row as usize * bytes_per_row;
+        let dst = row as usize * row_bytes;
+        rgba[dst..dst + row_bytes].copy_from_slice(&mapped[src..src + row_bytes]);
+    }
     drop(mapped);
     buffer.unmap();
     screenshot::write_bmp(path, width, height, &rgba)
