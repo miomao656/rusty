@@ -15,11 +15,23 @@ use crate::math::Vec2;
 pub enum Tonemap {
     /// `x / (1 + x)`: cheap, keeps highlights, washes out saturation.
     Reinhard,
-    /// The Narkowicz ACES curve, which is what `shaders/post.wgsl` implements.
+    /// The Narkowicz ACES curve.
     #[default]
     ACES,
     /// A filmic shoulder curve with more contrast in the mid tones.
     Filmic,
+}
+
+impl Tonemap {
+    /// The mode the composite shader branches on (`post.tonemap_mode`).
+    #[must_use]
+    pub const fn mode(self) -> u32 {
+        match self {
+            Tonemap::ACES => 0,
+            Tonemap::Reinhard => 1,
+            Tonemap::Filmic => 2,
+        }
+    }
 }
 
 /// Every knob the post stack exposes.

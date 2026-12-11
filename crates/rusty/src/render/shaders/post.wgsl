@@ -1,5 +1,5 @@
-// Post pass: bright extract, separable blur, then ACES tonemap + vignette +
-// the overlay composited on top by the engine in a second draw.
+// Post pass: bright extract, separable blur, then the selectable tonemap +
+// vignette + the overlay composited on top by the engine in a second draw.
 
 struct PostParams {
   resolution : vec2<f32>,
@@ -8,6 +8,7 @@ struct PostParams {
   bloom_intensity : f32,
   vignette : f32,
   desaturate : f32,
+  tonemap_mode : u32,
 };
 
 @group(0) @binding(0) var<uniform> post : PostParams;
@@ -44,6 +45,30 @@ fn aces(x : vec3<f32>) -> vec3<f32> {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn reinhard(x : vec3<f32>) -> vec3<f32> {
+  return x / (vec3<f32>(1.0) + x);
+}
+
+// The Hejl–Ulimya filmic curve: a rational shoulder with more mid-tone
+// contrast than ACES.
+fn filmic(x : vec3<f32>) -> vec3<f32> {
+  let a = x * (x + 0.0245786) - 0.000090537;
+  let b = x * (0.983729 * x + 0.4329510) + 0.238081;
+  return clamp(a / b, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn tonemap(x : vec3<f32>, mode : u32) -> vec3<f32> {
+  // Plain branches, not a switch: the mode values are few and this keeps the
+  // shader parseable across naga versions without case-label subtleties.
+  if mode == 1u {
+    return reinhard(x);
+  }
+  if mode == 2u {
+    return filmic(x);
+  }
+  return aces(x);
+}
+
 @fragment
 fn fs_composite(input : VertexOutput) -> @location(0) vec4<f32> {
   var color = textureSample(scene_tex, linear_sampler, input.uv).rgb;
@@ -51,7 +76,7 @@ fn fs_composite(input : VertexOutput) -> @location(0) vec4<f32> {
   color = color + bloom * post.bloom_intensity;
   color = color * post.exposure;
 
-  color = aces(color);
+  color = tonemap(color, post.tonemap_mode);
 
   // Vignette.
   let d = distance(input.uv, vec2<f32>(0.5));

@@ -153,7 +153,7 @@ pub struct SkyUniform {
 }
 
 /// Post uniform block, mirrored in WGSL. The field order must match
-/// `PostParams` in post.wgsl exactly: resolution is a vec2, then four scalars.
+/// `PostParams` in post.wgsl exactly: resolution is a vec2, then five scalars.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct PostUniform {
@@ -163,7 +163,7 @@ pub struct PostUniform {
     pub bloom_intensity: f32,
     pub vignette: f32,
     pub desaturate: f32,
-    pub pad: [f32; 1],
+    pub tonemap_mode: u32,
 }
 
 /// Shadow uniform block, mirrored in WGSL.
@@ -211,8 +211,6 @@ pub struct Renderer {
     pub bloom_b: wgpu::Texture,
     pub bloom_b_view: wgpu::TextureView,
     pub depth_view: wgpu::TextureView,
-    pub noise_view: wgpu::TextureView,
-    pub noise_sampler: wgpu::Sampler,
     pub font_view: wgpu::TextureView,
     pub font_sampler: wgpu::Sampler,
     pub size: wgpu::Extent3d,
@@ -227,6 +225,8 @@ pub struct Renderer {
     /// Horizontal+vertical blur pairs per frame. 0 skips the blur entirely;
     /// the demo drives this from `PostSettings::bloom_iterations`.
     pub bloom_iterations: u32,
+    /// Which tonemap the composite applies (`Tonemap::mode`).
+    pub tonemap_mode: u32,
     pub vignette: f32,
     pub desaturate: f32,
 }
@@ -241,8 +241,6 @@ impl Renderer {
 
         // ---- textures ----------------------------------------------------
         let mut materials = Vec::new();
-        let noise_view;
-        let noise_sampler;
         for id in TexId::ALL {
             let albedo: TextureData = crate::asset::texture::albedo(*id, texture_size);
             let normal: TextureData = crate::asset::texture::normal(*id, texture_size);
@@ -273,10 +271,6 @@ impl Renderer {
             });
             let _ = a_tex;
         }
-        let noise = crate::asset::texture::noise(256);
-        let (_, ns, nv) = gpu.upload_texture(noise.width, noise.height, &noise.rgba, "noise");
-        noise_view = Some(nv);
-        noise_sampler = Some(ns);
 
         let font = crate::asset::font::build();
         let (font_tex, _, font_view) =
@@ -469,54 +463,29 @@ impl Renderer {
         });
 
         // ---- sky and post bind groups --------------------------------------
+        // The sky samples no texture: its clouds are the pure-WGSL
+        // `value_noise2` in sky.wgsl. (It used to declare a noise texture and
+        // sampler it never read, and the renderer uploaded and bound one.)
         let sky_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+                count: None,
+            }],
         });
         let sky_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sky"),
             layout: &sky_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: sky_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(noise_view.as_ref().unwrap()),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(noise_sampler.as_ref().unwrap()),
-                },
-            ],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: sky_buffer.as_entire_binding(),
+            }],
         });
 
         let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -942,8 +911,6 @@ impl Renderer {
             bloom_b,
             bloom_b_view,
             depth_view,
-            noise_view: noise_view.unwrap(),
-            noise_sampler: noise_sampler.unwrap(),
             font_view,
             font_sampler,
             size,
@@ -953,6 +920,7 @@ impl Renderer {
             bloom_threshold: 0.85,
             bloom_intensity: 0.35,
             bloom_iterations: 1,
+            tonemap_mode: 0,
             vignette: 0.35,
             desaturate: 0.0,
         };
@@ -1329,13 +1297,14 @@ impl Renderer {
         self.gpu.queue.present(texture);
     }
 
-    /// Advance skeletal animation for every animated entity.
-    pub fn tick_animation(&mut self, _world: &mut crate::ecs::World, _dt: f32) {}
-
-    /// Advance the GPU particle systems.
-    pub fn tick_particles(&mut self, _world: &mut crate::ecs::World, _dt: f32) {}
-
     /// Build the per-frame scene view from the world and scene.
+    ///
+    /// NOT the world→view assembly: this returns an empty view with a fixed
+    /// sun and fog, so the engine's own `build_scene_view`/`render` path draws
+    /// a constant image. Every real consumer (the examples, the editor)
+    /// builds its own `SceneView` and calls [`Renderer::render_view`]. Wiring
+    /// the assembly up is the seam this stub marks; until then the honest
+    /// state is a documented placeholder rather than a hidden one.
     pub fn scene_view(
         &mut self,
         _world: &mut crate::ecs::World,
@@ -1587,7 +1556,7 @@ impl Renderer {
                 bloom_intensity: self.bloom_intensity,
                 vignette: self.vignette,
                 desaturate: self.desaturate,
-                pad: [0.0; 1],
+                tonemap_mode: self.tonemap_mode,
             };
             queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post_uniform));
 

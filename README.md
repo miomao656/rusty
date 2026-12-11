@@ -33,7 +33,7 @@ engine/
     cube/               lit rotating cube
     particles/          GPU particle plume
     animation/          skeletal animation with cross-fade
-    raytracing/         ray-traced shadows and reflections
+    raytracing/         CPU ray-traced shadows and reflections
     demo/               the showcase: every technology at once
   assets/               logo, sample scenes and imported content
   scenes/               RON scene files
@@ -83,23 +83,25 @@ glTF import that converts meshes and node hierarchies into scene nodes.
 generation, PNG and glTF loading, and hot reloading through a filesystem
 watcher.
 
-**Renderer** — wgpu 31, with a capability query at startup so every path has a
-fallback:
+**Renderer** — wgpu 31. What runs today:
 
-| feature | gate | fallback |
-| --- | --- | --- |
-| ray-traced shadows and reflections | `EXPERIMENTAL_RAY_TRACING_PIPELINES` | shadow maps + screen-space reflections |
-| ray queries in compute | `EXPERIMENTAL_RAY_QUERY` | clustered forward lighting |
-| mesh/task shader draws | `EXPERIMENTAL_MESH_SHADER` | indexed draws with GPU indirect buffers |
-| GPU occlusion and frustum culling | compute | always on |
-| clustered forward lighting | compute | always on |
-| TAA, SSAO, SSR, bloom, DOF, FXAA, exposure, three tonemappers | — | always on |
-| atmospheric sky with irradiance and prefiltered specular IBL | — | always on |
-| GPU particles | compute | always on |
-| GPU skeletal skinning | compute | CPU skinning |
+| feature | status |
+| --- | --- |
+| orthographic shadow map (one fitted cascade, PCF) | always on |
+| flat forward lighting, up to 16 lights | always on |
+| atmospheric sky (procedural; nothing samples IBL yet) | always on |
+| bloom (bright extract → separable blur), exposure, vignette | always on |
+| tonemapping: ACES (default), Reinhard, filmic | selectable |
+| hot reload, physics, audio, glTF import, diagnostic overlay | always on |
+| ray-traced shadows/reflections, ray queries, mesh/task-shader draws | **not implemented** — CPU reference traces exist, are tested, and are diagnostics |
+| GPU culling, clustered lighting, TAA, SSAO, SSR, DoF, FXAA, GPU particles, GPU skinning | **not implemented** — the cluster grid and meshlet clustering are CPU diagnostics; there is no compute pipeline in the workspace |
 
-The render graph is declarative: passes declare their inputs and outputs and
-the scheduler topologically orders them, reporting a cycle by name.
+The capability gate (`render::features`) reports what the hardware supports and
+what the engine actually ships (`Feature::implemented`), so "active" always
+means "runs". The render graph's ordering machinery (`order_passes`,
+`run_passes`) exists and is tested, but the frame path does not consult
+registered passes yet — `docs/architecture.md` carries the per-seam status
+table.
 
 **Physics** — rapier3d rigid bodies, colliders, ray and shape casts, and a
 character controller with step-up and slide. The engine's own convex brush

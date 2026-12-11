@@ -11,18 +11,24 @@
 //! - [`scene`] the scene graph, RON serialisation and glTF import.
 //! - [`asset`] the asset server: typed handles, procedural sources and hot
 //!   reloading through a filesystem watcher.
-//! - [`render`] the wgpu 31 renderer: cascaded shadow maps, clustered forward
-//!   lighting, atmospheric sky and IBL, a GPU post stack, GPU-driven culling,
-//!   meshlet and task-shader draws, ray-traced shadows and reflections, GPU
-//!   particles and GPU skeletal skinning.
+//! - [`render`] the wgpu 31 renderer: one orthographic shadow map with PCF,
+//!   flat forward lighting (up to 16 lights), an atmospheric sky, and a post
+//!   chain of bright extract, separable bloom, ACES tonemap, vignette and
+//!   exposure. CPU reference implementations of the cluster grid, meshlet
+//!   clustering and ray-traced shadows/reflections exist and are tested, but
+//!   they are diagnostics, not the render path. The GPU-driven variants —
+//!   compute culling, clustered lighting, TAA, SSAO, SSR, FXAA, DoF, GPU
+//!   particles, GPU skinning, mesh/task-shader draws — are not implemented;
+//!   the [`crate::render::features`] gate reports them inactive.
 //! - [`physics`] rapier rigid bodies plus the convex brush world for static
 //!   level geometry.
 //! - [`audio`] a cpal mixer over a synthesised sound bank.
 //! - [`jobs`], [`time`], [`input`] the supporting systems.
 //!
-//! Every subsystem degrades instead of failing: a GPU without ray tracing gets
-//! the rasterisation path, a machine without an audio device runs silent, and a
-//! missing asset shows as a placeholder rather than a panic.
+//! Every subsystem degrades instead of failing: a machine without an audio
+//! device runs silent, a missing asset shows as a placeholder rather than a
+//! panic, and the renderer's optional technologies are negotiated through the
+//! feature gate instead of assumed.
 
 pub mod asset;
 pub mod audio;

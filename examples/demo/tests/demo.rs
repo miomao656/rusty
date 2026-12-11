@@ -422,13 +422,15 @@ fn the_cluster_grid_reports_clusters_and_culls_lights_into_them() {
     ]);
     let lines = evidence_lines(&stdout);
     let last = lines.last().copied().expect("no evidence lines");
-    // 16 depth slices x 16 x 16 tiles.
+    // 16 depth slices x 16 x 16 tiles. The lighting grid is a CPU diagnostic:
+    // the renderer lights flat, so these figures describe the grid, not the
+    // rendered lighting.
     assert_eq!(
-        int_field(last, "cluster_grid"),
+        int_field(last, "light_grid"),
         Some(4096),
         "cluster grid in: {last}"
     );
-    let marked = int_field(last, "clusters_marked").expect("marked cluster count");
+    let marked = int_field(last, "light_marked").expect("marked cluster count");
     let pairs = int_field(last, "light_pairs").expect("light pair count");
     assert!(marked > 0, "no light was culled into a cluster: {last}");
     assert!(pairs >= marked, "fewer pairs than clusters: {last}");
@@ -510,12 +512,14 @@ fn the_scene_graph_round_trips_through_ron() {
     assert_eq!(loaded_count, saved_count, "the node counts differ");
 }
 
-/// 10. The renderer takes the ray-traced path when `Capabilities::ray_traced()`
-///     and the screen-space path otherwise, and the demo prints which it took.
+/// 10. The reflection trace matches `Capabilities::ray_traced()`: the TLAS
+///     structure when the adapter has the ray capabilities, plain AABB casts
+///     otherwise. Both trace on the CPU — the engine has no GPU ray-query
+///     path — and the demo prints which one it took.
 ///
 ///     The check runs the demo offscreen and reads which path it reported.
 #[test]
-fn the_renderer_takes_the_path_the_capabilities_allow() {
+fn the_reflection_trace_matches_the_capabilities() {
     let stdout = run_checked(&[
         "--offscreen",
         "--frames",
@@ -551,13 +555,13 @@ fn the_renderer_takes_the_path_the_capabilities_allow() {
     let path = field(last, "reflections").expect("no reflection path");
     if supported {
         assert_eq!(
-            path, "ray-traced",
-            "the adapter supports ray tracing but took {path}: {caps}"
+            path, "cpu_tlas",
+            "the adapter supports ray queries but took {path}: {caps}"
         );
     } else {
         assert_eq!(
-            path, "screen-space",
-            "the adapter lacks ray tracing but took {path}: {caps}"
+            path, "cpu_aabb",
+            "the adapter lacks ray queries but took {path}: {caps}"
         );
     }
     // The reflection measurement backs the path with real numbers.

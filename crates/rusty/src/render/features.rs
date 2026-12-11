@@ -2,13 +2,15 @@
 //!
 //! Every optional technology in the renderer is a [`Feature`]. At startup the
 //! engine asks the adapter what it supports and records the answer in
-//! [`Capabilities`]; from then on every pass asks [`FeatureGate::active`] before
-//! it runs. That is how a new technology is added: declare a [`Feature`], say
-//! what it needs from [`Capabilities`], and every caller degrades on its own.
+//! [`Capabilities`]. [`FeatureGate::active`] then answers three questions at
+//! once: does the hardware allow it ([`Feature::requires`]), does the engine
+//! actually ship it ([`Feature::implemented`]), and did the user leave it on.
+//! "Active" therefore always means "runs" — a technology the hardware could
+//! run but the renderer has not implemented reports inactive.
 //!
-//! The gate also carries a user override, so a machine that supports ray
-//! tracing can still be run with it off, and a machine that does not can be
-//! told to try anyway and fall back at runtime.
+//! The gate also carries a user override, so a feature can be forced off, and
+//! forced on against unsupported hardware (where [`FeatureGate::active`] then
+//! reports false and [`FeatureGate::wants_but_unsupported`] says why).
 
 use crate::engine::Capabilities;
 
@@ -34,14 +36,15 @@ pub enum Feature {
     /// Bloom.
     Bloom,
     /// Depth of field.
-    Dog,
+    Dof,
     /// Fast approximate antialiasing.
     Fxaa,
     /// Automatic exposure adaptation.
     Exposure,
     /// GPU particle simulation.
     GpuParticles,
-    /// GPU skeletal skinning, with a CPU fallback.
+    /// GPU skeletal skinning. Not implemented: animation and skinning run on
+    /// the CPU (see [`crate::render::anim`]).
     GpuSkinning,
     /// Asset hot reloading.
     HotReload,
@@ -67,7 +70,7 @@ impl Feature {
         Feature::Ssao,
         Feature::Ssr,
         Feature::Bloom,
-        Feature::Dog,
+        Feature::Dof,
         Feature::Fxaa,
         Feature::Exposure,
         Feature::GpuParticles,
@@ -91,7 +94,7 @@ impl Feature {
             Feature::Ssao => "ssao",
             Feature::Ssr => "ssr",
             Feature::Bloom => "bloom",
-            Feature::Dog => "dof",
+            Feature::Dof => "dof",
             Feature::Fxaa => "fxaa",
             Feature::Exposure => "exposure",
             Feature::GpuParticles => "gpu_particles",
@@ -107,14 +110,17 @@ impl Feature {
     /// What this feature needs from the GPU, or from the machine.
     ///
     /// A feature that needs nothing reports `true` for everything, which is how
-    /// a pure-CPU or pure-shader feature stays always-on.
+    /// a pure-CPU or pure-shader feature stays always-on. This describes the
+    /// hardware, not the engine: see [`Feature::implemented`] for what the
+    /// renderer actually ships.
     pub fn requires(self, caps: &Capabilities) -> bool {
         match self {
             Feature::RayTracing => caps.ray_tracing_pipelines || caps.ray_query,
             Feature::RayQuery => caps.ray_query,
             Feature::MeshShaders => caps.mesh_shaders,
-            // Compute is assumed everywhere wgpu runs; the cull and the lighting
-            // clusters are compute passes with no fallback needed.
+            // Compute is assumed everywhere wgpu runs; these report what the
+            // hardware could do. None of them is implemented in the renderer
+            // yet — `implemented` is what keeps the gate from claiming them.
             Feature::GpuCulling
             | Feature::ClusteredLighting
             | Feature::GpuParticles
@@ -128,9 +134,45 @@ impl Feature {
             | Feature::Ssao
             | Feature::Ssr
             | Feature::Bloom
-            | Feature::Dog
+            | Feature::Dof
             | Feature::Fxaa
             | Feature::Exposure => true,
+        }
+    }
+
+    /// Whether the engine's renderer actually ships this technology today.
+    ///
+    /// `requires` answers "could the hardware run it"; this answers "does the
+    /// code run it". The two diverge for everything the renderer has not
+    /// implemented — no compute pipeline exists in the workspace, the post
+    /// chain drives bright/blur/composite only, and the ray-tracing and
+    /// mesh-shader paths are absent. [`FeatureGate::active`] folds this in, so
+    /// the gate never claims a technology that cannot run. Flip these to
+    /// `true` as each technology ships.
+    pub fn implemented(self) -> bool {
+        match self {
+            // What the renderer runs today: the bloom/post chain applies
+            // exposure, and these are real CPU-side subsystems.
+            Feature::Bloom | Feature::Exposure => true,
+            Feature::HotReload | Feature::Physics | Feature::Audio => true,
+            Feature::GltfImport | Feature::Overlay => true,
+            // Hardware paths the renderer does not implement: no compute
+            // pipeline, no RT pipeline, no mesh/task shaders, and no TAA/SSAO/
+            // SSR/FXAA/DoF shaders. The CPU references (cluster grid, meshlet
+            // clustering, CPU ray traces) exist and are tested, but they are
+            // diagnostics, not the rendering path.
+            Feature::RayTracing
+            | Feature::RayQuery
+            | Feature::MeshShaders
+            | Feature::GpuCulling
+            | Feature::ClusteredLighting
+            | Feature::Taa
+            | Feature::Ssao
+            | Feature::Ssr
+            | Feature::Dof
+            | Feature::Fxaa
+            | Feature::GpuParticles
+            | Feature::GpuSkinning => false,
         }
     }
 
@@ -180,9 +222,11 @@ impl FeatureGate {
         feature.requires(&self.caps)
     }
 
-    /// True when this feature is both supported and enabled.
+    /// True when this feature is both supported and enabled — and implemented
+    /// by the renderer, so "active" always means "runs".
     pub fn active(&self, feature: Feature) -> bool {
-        self.supported(feature)
+        feature.implemented()
+            && self.supported(feature)
             && self.enabled.contains(&feature)
             && !self.disabled.contains(&feature)
     }
@@ -253,45 +297,65 @@ mod tests {
     }
 
     #[test]
-    fn gate_enables_what_the_hardware_supports() {
+    fn gate_enables_what_the_hardware_supports_and_the_engine_ships() {
         let full = caps(true, true, true);
         let gate = FeatureGate::new(full);
-        assert!(gate.active(Feature::RayTracing));
-        assert!(gate.active(Feature::RayQuery));
-        assert!(gate.active(Feature::MeshShaders));
+        // Hardware capability is reported honestly…
+        assert!(gate.supported(Feature::RayTracing));
+        assert!(gate.supported(Feature::RayQuery));
+        assert!(gate.supported(Feature::MeshShaders));
+        // …but the renderer does not implement those paths, so the gate never
+        // claims them as running.
+        assert!(!gate.active(Feature::RayTracing));
+        assert!(!gate.active(Feature::RayQuery));
+        assert!(!gate.active(Feature::MeshShaders));
+        // Bloom is implemented and needs nothing from the hardware: active.
         assert!(gate.active(Feature::Bloom));
 
         let poor = caps(false, false, false);
         let gate2 = FeatureGate::new(poor);
-        assert!(!gate2.active(Feature::RayTracing));
-        assert!(!gate2.active(Feature::RayQuery));
-        assert!(!gate2.active(Feature::MeshShaders));
-        // Pure shader features stay on regardless.
+        assert!(!gate2.supported(Feature::RayTracing));
+        assert!(!gate2.supported(Feature::RayQuery));
+        assert!(!gate2.supported(Feature::MeshShaders));
+        // Implemented features stay on regardless of the hardware.
         assert!(gate2.active(Feature::Bloom));
-        assert!(gate2.active(Feature::Taa));
-        assert!(gate2.active(Feature::GpuParticles));
+        assert!(gate2.active(Feature::HotReload));
+        // Unimplemented GPU features are inactive even where compute exists.
+        assert!(!gate2.active(Feature::GpuParticles));
+        assert!(!gate2.active(Feature::Taa));
     }
 
     #[test]
-    fn ray_tracing_falls_back_to_screen_space_reflections() {
+    fn the_ssr_fallback_stays_dormant_until_ssr_is_implemented() {
+        // RayTracing names Ssr as its fallback. Neither is implemented, so
+        // `fallback_for` reports nothing today — the mechanism exists and
+        // wakes up when SSR ships.
         let gate = FeatureGate::new(caps(false, false, false));
         assert!(!gate.active(Feature::RayTracing));
-        assert!(gate.active(Feature::Ssr));
-        assert_eq!(gate.fallback_for(Feature::RayTracing), Some(Feature::Ssr));
-
+        assert_eq!(gate.fallback_for(Feature::RayTracing), None);
         let full = FeatureGate::new(caps(true, true, true));
         assert_eq!(full.fallback_for(Feature::RayTracing), None);
+        // The wiring itself: with a hypothetical active fallback the chain
+        // resolves, which is what `fallback` declares.
+        assert_eq!(Feature::RayTracing.fallback(), Some(Feature::Ssr));
     }
 
     #[test]
     fn set_overrides_in_both_directions() {
         let mut gate = FeatureGate::new(caps(true, true, true));
-        assert!(gate.active(Feature::RayTracing));
+        // Bloom is implemented and supported: on by default, off by request.
+        assert!(gate.active(Feature::Bloom));
+        gate.set(Feature::Bloom, false);
+        assert!(!gate.active(Feature::Bloom));
+        assert!(gate.supported(Feature::Bloom));
+        gate.set(Feature::Bloom, true);
+        assert!(gate.active(Feature::Bloom));
+        // An unimplemented feature stays inactive in both directions: the
+        // override moves the user's choice, not what the renderer runs.
+        gate.set(Feature::RayTracing, true);
+        assert!(!gate.active(Feature::RayTracing));
         gate.set(Feature::RayTracing, false);
         assert!(!gate.active(Feature::RayTracing));
-        assert!(gate.supported(Feature::RayTracing));
-        gate.set(Feature::RayTracing, true);
-        assert!(gate.active(Feature::RayTracing));
     }
 
     #[test]

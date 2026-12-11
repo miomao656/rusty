@@ -15,6 +15,11 @@ Keep a Changelog; the versioning follows SemVer.
   `asset::loader::AssetLoader` and `LoaderRegistry`; `scene::format::SceneFormat`
   and `FormatRegistry`; `physics::backend::PhysicsBackend`;
   `audio::backend::AudioBackend`.
+  (Dispatch status per the 2026-12-11 deep review: the plugin system's
+  systems/components/loaders/formats and both registries reach live
+  subsystems; `RenderPass`, `PhysicsBackend` and `AudioBackend` are stored but
+  the frame path does not consult them yet — `docs/architecture.md` marks
+  each seam's status.)
 - **Engine integration of the seams.** `Engine::features`, `Engine::plugins`,
   `Engine::physics_backend`, `Engine::audio_backend`, `Engine::set_feature`,
   `Engine::feature_active`, `Engine::build_plugins`, `Engine::update_plugins`,

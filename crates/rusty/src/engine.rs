@@ -202,6 +202,9 @@ impl Engine {
         for _ in 0..steps {
             self.simulate(self.step);
         }
+        // Plugin hooks run once per frame, after the simulation and before
+        // the draw — the architecture's step 3.
+        self.update_plugins(self.window.is_none(), self.clock.time.delta);
         self.render();
         self.input.end_frame();
         self.started = true;
@@ -213,9 +216,6 @@ impl Engine {
         self.physics.step(dt, &mut self.world);
         // Then the scheduled systems.
         self.world.run_scheduled(dt, &mut self.jobs);
-        // Then animation and particles, which read the settled transforms.
-        self.renderer.tick_animation(&mut self.world, dt);
-        self.renderer.tick_particles(&mut self.world, dt);
     }
 
     /// Draw one frame into the swapchain or the offscreen target.
@@ -555,7 +555,8 @@ impl Engine {
         self.features.set(feature, on);
     }
 
-    /// True when a feature is both supported and enabled.
+    /// True when a feature runs: supported by the hardware, implemented by
+    /// the renderer, and enabled by the user.
     pub fn feature_active(&self, feature: crate::render::features::Feature) -> bool {
         self.features.active(feature)
     }

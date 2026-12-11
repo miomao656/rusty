@@ -606,20 +606,6 @@ impl rusty::render::passes::RenderPass for CountingPass {
     }
 }
 
-/// `tick_animation` and `tick_particles` are the engine's hooks; with an empty
-/// world they are no-ops that must not panic.
-#[test]
-fn renderer_ticking_an_empty_world_is_a_no_op() {
-    let mut renderer = offscreen_renderer(16, 16);
-    let mut world = rusty::ecs::World::new();
-    renderer.tick_animation(&mut world, 1.0 / 60.0);
-    renderer.tick_particles(&mut world, 1.0 / 60.0);
-    // A zero delta and a negative one are equally harmless.
-    renderer.tick_animation(&mut world, 0.0);
-    renderer.tick_particles(&mut world, -1.0);
-    assert!(renderer.meshes.is_empty());
-}
-
 /// The swapchain path: a real window, a real surface, a real present.
 ///
 /// winit's macOS event loop and window handle are only available on the process

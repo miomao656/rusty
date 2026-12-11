@@ -27,14 +27,15 @@
 //!   the clusters its sphere overlaps; the scene shader then lights the floor
 //!   from those, which is what makes the light pools read as pools.
 //! - [`rusty::render::sky`] is the twilight atmosphere: a low sun, a drifting
-//!   cloud band, and the irradiance and prefiltered-specular cubemaps built at
-//!   startup. The scene shader has no IBL sampler, so the sky feeds every
-//!   material through the fog colour and the ambient tint the demo derives from
-//!   [`rusty::render::sky::sample_sky`] and
-//!   [`rusty::render::sky::build_irradiance`].
-//! - [`rusty::render::particles`] runs four ember emitters and one dust field on
-//!   the CPU mirror of the GPU sim, with colour-over-life and size-over-life
-//!   expressed by age buckets, each bucket drawn with its own tinted material.
+//!   cloud band. The scene shader has no IBL sampler — the sky feeds every
+//!   material through the fog colour and the ambient tint the demo derives
+//!   from [`rusty::render::sky::sample_sky`]. The irradiance and
+//!   prefiltered-specular builders exist and are tested, but nothing samples
+//!   them yet.
+//! - [`rusty::render::particles`] runs four ember emitters and one dust field
+//!   on the CPU, with colour-over-life and size-over-life expressed by age
+//!   buckets, each bucket drawn with its own tinted material. There is no GPU
+//!   particle path.
 //! - [`rusty::render::anim`] skins two banners: an [`Animator`] cross-fades
 //!   between the idle and gust clips and [`rusty::render::anim::skin`] writes
 //!   the posed vertices every frame.
@@ -46,11 +47,13 @@
 //!   [`rusty::engine::Capabilities::ray_traced`] holds, and against AABB ray
 //!   casts otherwise, exactly as `examples/raytracing` does. The measured
 //!   coverage drives the water's roughness, so the two paths give different water.
-//! - [`rusty::render::post`] is the full stack: TAA with jitter, SSAO, bloom on
-//!   the embers and the sun, depth of field focused on the pool, FXAA and the
-//!   ACES tonemap. The renderer's composite pass is fixed, so the demo drives it
-//!   through the renderer's exposure, bloom and vignette knobs and reports the
-//!   [`rusty::render::post::PostChain`] it built.
+//! - [`rusty::render::post`] is the post stack: bright extract, separable bloom
+//!   on the embers and the sun, and a selectable tonemap (ACES, Reinhard or
+//!   filmic). The renderer's composite pass applies exposure, bloom, vignette
+//!   and the tonemap the demo selects; TAA, SSAO, SSR, FXAA and DoF have no
+//!   shader in this engine, so the demo does not claim them — the
+//!   [`rusty::render::post::PostChain`] it builds is a description, not a
+//!   list of passes the renderer runs.
 //! - [`rusty::render::overlay`] draws the diagnostic overlay: the cluster grid,
 //!   the cascade splits, the light radii and the camera frustum.
 //! - [`rusty::render::profiler`] times the simulate, upload, render and overlay
@@ -951,12 +954,15 @@ impl Demo {
         );
         let atlas = ShadowAtlas::new(&ShadowSettings::default());
 
-        // ---- ray tracing ------------------------------------------------
+        // ---- reflection tracing ------------------------------------------
         let tlas = build_tlas(&columns, &props, &platform);
+        // Both paths trace on the CPU: one against the built TLAS structure,
+        // the other with plain AABB casts. The GPU has no ray-query pipeline
+        // in this engine, so neither is "ray-traced" in the hardware sense.
         let reflection_path = if engine.caps.ray_traced() {
-            "ray-traced"
+            "cpu_tlas"
         } else {
-            "screen-space"
+            "cpu_aabb"
         };
         let prop_aabbs: Vec<Aabb> = props
             .iter()
@@ -1004,16 +1010,11 @@ impl Demo {
         engine.renderer.bloom_threshold = post.bloom_threshold;
         engine.renderer.bloom_intensity = post.bloom_intensity;
         engine.renderer.bloom_iterations = post.bloom_iterations;
+        engine.renderer.tonemap_mode = post.tonemap.mode();
         engine.renderer.vignette = post.vignette;
         engine.renderer.desaturate = post.desaturate;
 
         let meshlet_count = columns.iter().map(|c| c.data.clusters.len()).sum();
-
-        // Build the IBL the sky feeds every material: the irradiance cubemap and
-        // the prefiltered specular chain, both integrated from the same sky the
-        // shader's atmosphere mirrors.
-        let _irradiance = sky::build_irradiance(&sky, 16, 0.0);
-        let _prefiltered = sky::build_prefiltered(&sky, 16, 4, 0.0);
 
         Self {
             floor_mesh,
@@ -1325,9 +1326,9 @@ impl Demo {
         self.light_clusters = clusters.len();
 
         // Reflect the view direction off the water across a sample grid and ask
-        // the acceleration structure what it sees. The ray-traced path traces the
-        // TLAS; the fallback answers the same question with AABB ray casts,
-        // exactly as `examples/raytracing` does.
+        // the acceleration structure what it sees. The TLAS path traces the
+        // built structure; the fallback answers the same question with AABB ray
+        // casts, exactly as `examples/raytracing` does. Both trace on the CPU.
         let ray_traced = engine.caps.ray_traced();
         let up = Vec3::Z;
         let mut hits = 0;
@@ -2213,22 +2214,18 @@ fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
         cmds,
         y,
         &format!(
-            "reflections={} shadows={}x{} cascades={} atlas={}x{}",
-            demo.reflection_path,
-            RENDERER_SHADOW_MAP,
-            RENDERER_SHADOW_MAP,
-            bands,
-            demo.atlas.width,
-            demo.atlas.height
+            "reflections={} shadows=ortho {}x{} cascade_bands={} (overlay diag)",
+            demo.reflection_path, RENDERER_SHADOW_MAP, RENDERER_SHADOW_MAP, bands
         ),
     );
     y = line(
         cmds,
         y,
         &format!(
-            "clusters={} visible={} light_clusters={} light_pairs={}",
-            demo.grid.cluster_count(),
+            "meshlets={} meshlets_visible={} light_grid={} light_marked={} light_pairs={}",
+            demo.meshlet_count,
             demo.visible_clusters,
+            demo.grid.cluster_count(),
             demo.light_clusters,
             demo.light_pairs
         ),
@@ -2272,13 +2269,8 @@ fn print_capabilities(engine: &Engine) {
 
 fn print_paths(demo: &Demo) {
     println!(
-        "demo: reflections={} shadows=shadow_map({}x{} cascaded) cascades={} atlas={}x{}",
-        demo.reflection_path,
-        RENDERER_SHADOW_MAP,
-        RENDERER_SHADOW_MAP,
-        demo.cascades.views.len(),
-        demo.atlas.width,
-        demo.atlas.height,
+        "demo: reflections={} shadows=ortho({}x{})",
+        demo.reflection_path, RENDERER_SHADOW_MAP, RENDERER_SHADOW_MAP,
     );
 }
 
@@ -2303,13 +2295,11 @@ fn print_scene_nodes(engine: &Engine, args: &Args) {
 /// The per-second and final evidence line.
 fn print_evidence(demo: &Demo, frames: u32, sim_time: f32, avg_ms: f64, worst_ms: f32, tag: &str) {
     println!(
-        "demo: {tag}={}s reflections={} shadows=cascaded({}x{} atlas {}x{}) particles=embers={} dust={} anim=banner {} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} cluster_grid={} clusters_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
+        "demo: {tag}={}s reflections={} shadows=ortho({}x{}) particles=embers={} dust={} anim=banner {} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} light_grid={} light_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
         sim_time,
         demo.reflection_path,
-        demo.cascades.views.len(),
-        demo.shadow_resolution,
-        demo.atlas.width,
-        demo.atlas.height,
+        RENDERER_SHADOW_MAP,
+        RENDERER_SHADOW_MAP,
         demo.embers_alive(),
         demo.last_dust,
         demo.clip_name,
@@ -2323,7 +2313,11 @@ fn print_evidence(demo: &Demo, frames: u32, sim_time: f32, avg_ms: f64, worst_ms
         demo.light_pairs,
         frames,
         sim_time,
-        if demo.no_post { "off" } else { "full" },
+        if demo.no_post {
+            "off"
+        } else {
+            "bright+blur+composite"
+        },
     );
 }
 
@@ -2354,11 +2348,10 @@ fn print_final(demo: &Demo) {
         Tonemap::Filmic => "filmic",
     };
     println!(
-        "demo: final settled=[{}] reflection_hits={}/{} post_passes={} tonemap={} exposure={:.2} bloom={:.2} vignette={:.2} peak_scope={:.3}ms",
+        "demo: final settled=[{}] reflection_hits={}/{} tonemap={} exposure={:.2} bloom={:.2} vignette={:.2} peak_scope={:.3}ms",
         settled.join(","),
         demo.reflection_hits,
         demo.reflection_samples,
-        demo.post_chain.passes().len(),
         tonemap,
         demo.post.exposure,
         demo.post.bloom_intensity,

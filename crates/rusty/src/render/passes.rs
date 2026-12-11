@@ -2,10 +2,14 @@
 //! graph without the renderer knowing it exists.
 //!
 //! A pass declares its name, what it reads, what it writes and where in the
-//! graph it sits. The renderer topologically orders the declared passes and
-//! calls [`RenderPass::execute`] in that order. Adding a technique — a new
-//! tonemapper, a motion blur, a nanite visibility resolve — is one file and one
-//! `add_pass` call.
+//! graph it sits; [`order_passes`] topologically orders the declared passes
+//! and reports a cycle by name.
+//!
+//! STATUS: this seam is not yet wired into the frame. `Renderer::run_passes`
+//! exists but has no caller in the render path, and [`PassContext`] carries
+//! no device, queue or encoder — a registered pass could not draw even if it
+//! ran. Until that lands, the built-in passes are the only ones that run, and
+//! adding a technique is not "one file and one `add_pass` call".
 
 use crate::math::{Mat4, Vec2};
 

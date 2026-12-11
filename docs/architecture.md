@@ -7,55 +7,72 @@ than assumed.
 
 ## The seams
 
-| seam | trait | what slots in | built-in implementation |
+| seam | trait | what slots in | status |
 | --- | --- | --- | --- |
-| extension | `plugin::Plugin` | anything at all | none — the engine ships no plugins |
-| rendering technique | `render::passes::RenderPass` | a new pass in the graph | the built-in shadow, sky, scene and post passes |
-| GPU capability | `render::features::Feature` + `FeatureGate` | a new optional technology | ray tracing, mesh shaders, culling, clustered lighting, TAA, SSAO, SSR, bloom, DOF, FXAA, exposure, GPU particles, GPU skinning, hot reload, physics, audio, glTF, overlay |
-| file format | `asset::loader::AssetLoader` | a new asset format | PNG, glTF, procedural, raw |
-| scene format | `scene::format::SceneFormat` | a new scene container | RON |
-| physics | `physics::backend::PhysicsBackend` | a new physics engine | rapier3d |
-| audio | `audio::backend::AudioBackend` | a new audio system | cpal over the synthesised bank |
+| extension | `plugin::Plugin` | anything at all | **dispatches** — systems, components, loaders, formats and feature toggles all reach live subsystems; the engine ships no plugins of its own |
+| file format | `asset::loader::AssetLoader` | a new asset format | **dispatches** — `asset/server.rs` looks the loader up by extension |
+| scene format | `scene::format::SceneFormat` | a new scene container | **dispatches** — `scene/graph.rs` saves and loads through it; RON is the built-in |
+| rendering technique | `render::passes::RenderPass` | a new pass in the graph | **not wired** — `Renderer::run_passes` exists but the frame never calls it, and `PassContext` carries no device/queue/encoder, so a pass could not draw. The built-in shadow/sky/scene/post passes are hardcoded, not registered |
+| physics | `physics::backend::PhysicsBackend` | a new physics engine | **not dispatched** — the backend is stored on the engine and read nowhere; the frame calls the concrete rapier world |
+| audio | `audio::backend::AudioBackend` | a new audio system | **not dispatched** — same shape as physics |
+
+The three "not wired" rows are the seam story's open debt: the traits, the
+registries and the ordering machinery exist and are tested, but the frame path
+does not consult them yet. Until it does, a plugin that registers a render
+pass, a physics backend or an audio backend changes nothing observable — which
+is why this table says so instead of listing them as live seams.
 
 A plugin registers through `App`, which exposes the engine and the registry and
 nothing else. That is the whole extension model: a plugin can add systems,
-components, render passes, asset loaders, scene formats, physics backends and
-audio backends, and it can turn features on and off. It cannot reach into the
-engine's internals, which is what keeps the core small.
+components, asset loaders, scene formats and feature toggles, and it can turn
+features on and off. It cannot reach into the engine's internals, which is what
+keeps the core small.
 
 ## Feature negotiation
 
 Every optional technology is a `Feature`. At startup the engine asks the adapter
-what it supports and records the answer in `Capabilities`; `FeatureGate` then
-answers `active(feature)` for every caller. A feature that the hardware cannot
-run reports `wants_but_unsupported`, and `fallback_for` names the substitute —
-ray-traced reflections fall back to screen-space reflections, GPU skinning falls
-back to CPU skinning.
+what it supports and records the answer in `Capabilities`. `FeatureGate::active`
+then answers three questions at once: does the hardware allow it
+(`Feature::requires`), does the engine actually ship it (`Feature::implemented`),
+and did the user leave it on — so "active" always means "runs". A feature the
+hardware cannot run reports `wants_but_unsupported`.
 
-Adding a technology is three edits: a `Feature` variant, a line in
-`Feature::requires`, and a line in `Feature::fallback` if it has a substitute.
-No caller changes.
+`implemented()` is `false` for everything the renderer has not built: ray
+tracing, ray queries, mesh/task shaders, compute culling, clustered lighting,
+TAA, SSAO, SSR, DoF, FXAA, GPU particles and GPU skinning. The CPU references
+(cluster grid, meshlet clustering, CPU ray traces) exist and are tested, but
+they are diagnostics, not the render path. `fallback_for` is wired but dormant
+while both ends of a fallback chain are unimplemented — ray tracing names SSR,
+and neither runs today.
+
+Adding a technology is the edits in `features.rs` (a variant, its `requires`,
+its `implemented` flag as it ships, and a `fallback` line if it has a
+substitute).
 
 ## The frame
 
-One rendered frame:
+One rendered frame (`Engine::frame`):
 
-1. **Sample input.** Keyboard state and accumulated mouse deltas become one
-   `InputState`. Nothing else reads the keyboard.
-2. **Advance the simulation** in fixed 1/60 s steps, up to eight per frame, so a
-   slow render never changes the physics. Each step runs the physics backend,
-   then the scheduled systems, then animation and particles.
-3. **Run plugin hooks.** `Engine::update_plugins` calls every plugin's `update`.
-4. **Assemble the scene.** Static geometry is meshed once at startup and grouped
-   by material; dynamic geometry is rebuilt每 frame into a `GpuMesh::dynamic`
-   buffer.
-5. **Render.** The built-in passes run in stage order, then every registered
-   `RenderPass`, then the HUD overlay.
-6. **Present**, or read back in headless mode.
+1. **Advance the clock and the simulation** in fixed 1/60 s steps, up to eight
+   per frame, so a slow render never changes the physics. The clock advances
+   exactly once per tick. Each step runs the physics world, then the
+   dependency-ordered system schedule; a cyclic schedule reports its names and
+   skips, and a panicking system is restored and reported.
+2. **Run plugin hooks.** `Engine::update_plugins` calls every plugin's
+   `update` once per frame.
+3. **Render.** The built-in passes run: one fitted orthographic shadow map,
+   the sky, the scene (flat forward lighting, up to 16 lights), and the post
+   chain (bright extract, separable bloom, tonemap, vignette, exposure), then
+   the HUD overlay. The engine's own world→scene-view assembly
+   (`Renderer::scene_view`) is a documented placeholder returning an empty
+   view — every real consumer (the examples, the editor) builds its own
+   `SceneView` and calls `Renderer::render_view`.
+4. **Present**, or read back in headless mode.
 
-The render graph is declarative: passes declare their name, stage, inputs and
-outputs, and `order_passes` topologically sorts them and reports a cycle by
-name. `can_parallel` says when two passes may run at once.
+Registered `RenderPass`es are not part of this path yet: `order_passes`
+topologically sorts declared passes and reports a cycle by name, but the frame
+never calls `run_passes` and `PassContext` carries no device, queue or encoder.
+Wiring that up is the seam that is marked, not the seam that runs.
 
 ## Collision
 

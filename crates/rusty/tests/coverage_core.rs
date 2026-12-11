@@ -3398,11 +3398,17 @@ fn features_can_be_turned_on_and_off_through_the_engine() {
     assert!(!e.feature_active(Feature::Bloom));
     e.set_feature(Feature::Bloom, true);
     assert!(e.feature_active(Feature::Bloom));
-    // Ray tracing depends on the adapter; whatever the answer, the gate agrees.
-    let supported = e.features.supported(Feature::RayTracing);
-    assert_eq!(e.feature_active(Feature::RayTracing), supported);
-    e.set_feature(Feature::RayTracing, !supported);
-    assert_eq!(e.feature_active(Feature::RayTracing), !supported);
+    // Ray tracing: the gate reports the adapter's answer under `supported`,
+    // but the renderer does not implement it, so it is never active — in
+    // either setting.
+    assert!(!e.feature_active(Feature::RayTracing));
+    e.set_feature(Feature::RayTracing, true);
+    assert!(
+        !e.feature_active(Feature::RayTracing),
+        "unimplemented features stay inactive"
+    );
+    e.set_feature(Feature::RayTracing, false);
+    assert!(!e.feature_active(Feature::RayTracing));
     // The gate reports every feature with its support and active flags.
     let report = e.features.report();
     assert_eq!(report.len(), Feature::ALL.len());
@@ -3638,19 +3644,12 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
     assert!(!gate.supported(Feature::RayQuery));
     assert!(!gate.supported(Feature::MeshShaders));
     assert!(!gate.active(Feature::RayTracing));
-    // Pure shader and pure CPU features stay on.
+    // Implemented features stay on regardless of the hardware; the rest are
+    // supported where the hardware allows but the renderer does not ship
+    // them, so the gate never claims them as running.
     for f in [
         Feature::Bloom,
-        Feature::Dog,
-        Feature::Fxaa,
         Feature::Exposure,
-        Feature::Taa,
-        Feature::Ssao,
-        Feature::Ssr,
-        Feature::GpuCulling,
-        Feature::ClusteredLighting,
-        Feature::GpuParticles,
-        Feature::GpuSkinning,
         Feature::HotReload,
         Feature::Physics,
         Feature::Audio,
@@ -3658,7 +3657,24 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
         Feature::Overlay,
     ] {
         assert!(gate.supported(f), "{f:?} should need nothing");
-        assert!(gate.active(f), "{f:?} should be on");
+        assert!(gate.active(f), "{f:?} is implemented and should be on");
+    }
+    for f in [
+        Feature::Dof,
+        Feature::Fxaa,
+        Feature::Taa,
+        Feature::Ssao,
+        Feature::Ssr,
+        Feature::GpuCulling,
+        Feature::ClusteredLighting,
+        Feature::GpuParticles,
+        Feature::GpuSkinning,
+    ] {
+        assert!(gate.supported(f), "{f:?} needs at most compute");
+        assert!(
+            !gate.active(f),
+            "{f:?} is not implemented and must not report active"
+        );
     }
     // Nothing is wanted-but-unsupported on a fresh gate.
     assert!(!gate.wants_but_unsupported(Feature::RayTracing));
@@ -3673,11 +3689,22 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
     };
     let full = FeatureGate::new(rich.clone());
     assert!(full.supported(Feature::RayTracing));
-    assert!(full.active(Feature::RayTracing));
-    assert!(full.active(Feature::MeshShaders));
-    assert_eq!(full.active_list().len(), Feature::ALL.len());
+    assert!(full.supported(Feature::MeshShaders));
+    // The hardware has them; the renderer does not implement those paths.
+    assert!(!full.active(Feature::RayTracing));
+    assert!(!full.active(Feature::MeshShaders));
+    // Every implemented feature is active on capable hardware.
+    assert_eq!(
+        full.active_list().len(),
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| f.implemented())
+            .count()
+    );
 
-    // set turns a feature off and back on, in both directions.
+    // set moves the user's choice; an unimplemented feature stays inactive in
+    // both directions while the hardware still reports support.
     let mut gate = FeatureGate::new(rich.clone());
     gate.set(Feature::RayTracing, false);
     assert!(
@@ -3687,14 +3714,22 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
     assert!(!gate.active(Feature::RayTracing));
     assert!(!gate.wants_but_unsupported(Feature::RayTracing));
     gate.set(Feature::RayTracing, true);
-    assert!(gate.active(Feature::RayTracing));
+    assert!(
+        !gate.active(Feature::RayTracing),
+        "not implemented, so never active"
+    );
+    // An implemented feature toggles in both directions.
+    gate.set(Feature::Bloom, false);
+    assert!(!gate.active(Feature::Bloom));
+    gate.set(Feature::Bloom, true);
+    assert!(gate.active(Feature::Bloom));
     // Setting the same value twice is idempotent.
-    gate.set(Feature::RayTracing, false);
-    gate.set(Feature::RayTracing, false);
-    assert!(!gate.active(Feature::RayTracing));
-    gate.set(Feature::RayTracing, true);
-    gate.set(Feature::RayTracing, true);
-    assert!(gate.active(Feature::RayTracing));
+    gate.set(Feature::Bloom, false);
+    gate.set(Feature::Bloom, false);
+    assert!(!gate.active(Feature::Bloom));
+    gate.set(Feature::Bloom, true);
+    gate.set(Feature::Bloom, true);
+    assert!(gate.active(Feature::Bloom));
 
     // A feature the hardware cannot run can still be asked for.
     let mut gate = FeatureGate::new(poor);
@@ -3760,16 +3795,15 @@ fn the_feature_gate_reports_lists_and_fallbacks() {
         }
     }
 
-    // Turn ray tracing off and the gate points at screen-space reflections.
+    // The fallback chain is wired but dormant: SSR is not implemented, so
+    // there is nothing to fall back to until it ships.
     let mut gate = FeatureGate::new(rich.clone());
     gate.set(Feature::RayTracing, false);
     assert!(!gate.active(Feature::RayTracing));
-    assert!(gate.active(Feature::Ssr));
-    assert_eq!(gate.fallback_for(Feature::RayTracing), Some(Feature::Ssr));
-    // With the fallback also off, there is nothing to fall back to.
-    let mut gate = FeatureGate::new(rich);
-    gate.set(Feature::RayTracing, false);
-    gate.set(Feature::Ssr, false);
+    assert!(
+        !gate.active(Feature::Ssr),
+        "SSR is not implemented, so it is never the active fallback"
+    );
     assert_eq!(gate.fallback_for(Feature::RayTracing), None);
     // A feature with no fallback ever reports None.
     assert_eq!(gate.fallback_for(Feature::Bloom), None);
@@ -3783,9 +3817,9 @@ fn the_feature_gate_reports_lists_and_fallbacks() {
     }
     assert_eq!(seen.len(), Feature::ALL.len());
     assert_eq!(Feature::RayTracing.name(), "ray_tracing");
-    assert_eq!(Feature::Dog.name(), "dof");
+    assert_eq!(Feature::Dof.name(), "dof");
     // The features are ordered, copyable and hashable.
-    assert!(Feature::Bloom < Feature::Dog);
+    assert!(Feature::Bloom < Feature::Dof);
     let mut set = std::collections::HashSet::new();
     set.insert(Feature::Ssr);
     assert!(set.contains(&Feature::Ssr));
