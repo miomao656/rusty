@@ -64,6 +64,77 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **The 2026-12-11 deep review campaign** (findings and fixes in
+  `docs/review-2026-12-11-deep.md`, seven commits):
+  - **Clock:** `Engine::tick`/`frame` advanced `Time` a second time after
+    `Clock::tick` — every reading ran at 2x wall clock. One advance per tick.
+  - **Timestep:** the eight-step cap banked its surplus, growing the
+    accumulator without bound under sustained slow frames; the backlog is
+    dropped at the cap.
+  - **Scheduler:** `threads()` collapsed every pool to 1; the real worker
+    count is resolved at construction.
+  - **Lighting:** the light uniform reported the unclamped count over a
+    16-slot array — a 17th light was a WGSL out-of-bounds read; clamped.
+  - **Schedule diagnostics:** a cyclic schedule ran nothing forever in
+    silence, and a panicking system's name went nowhere; both are now
+    recorded on the schedule and reported once.
+  - **Meshlets:** the index buffer referenced each cluster's seed triangle;
+    every cluster drew one triangle. Running base fixed, with an
+    index-coverage assertion the old test could not express.
+  - **Cluster grid:** `cluster_bounds` read P23/P33 out of `P*V`'s last
+    column as P22/P23 — wrong for any translated camera (11x off at the
+    demo's depths). Reconstructed from row lengths instead, with a
+    moved-camera test proven red against the old code.
+  - **Bloom:** the "vertical" pass re-ran the horizontal kernel (a streak,
+    not a glow) at the wrong texel size; a real `fs_blur_v`, target-sized
+    texels, and `bloom_iterations`/`bloom_threshold` now drive the chain.
+  - **Tonemap:** the selection was data nothing read; ACES/Reinhard/filmic
+    are wired through `PostUniform.tonemap_mode`.
+  - **Shadow:** the fit folded receivers into the caster box, spending 3-7x
+    the texel density; casters only now. The alpha-discard and front-face
+    culling asymmetries are documented decisions.
+  - **ECS:** `Commands::get` froze at its first fetch (every `get` now
+    re-queues); `Commands::spawn`'s docs claimed real handles it never
+    returned (docs corrected); `before` constraints were unreachable
+    (`schedule_system_ordered`); archetype blocks get a debug-asserted
+    alignment base; `Feature::Dog` is `Feature::Dof`.
+  - **Feature gate:** `Feature::implemented()` folds into `active()`, so
+    "active" always means "runs" — the gate no longer claims ray tracing,
+    TAA, SSAO, SSR, DoF, FXAA, GPU particles, GPU skinning or clustered
+    lighting, none of which the renderer implements.
+  - **Editor:** windowed clicks were reported at (0,0) (last cursor
+    position now rides `PointerButton`); the viewport readback violated
+    wgpu's 256-byte row alignment at arbitrary window widths and fed BGRA
+    to egui as RGBA; undo/redo lost entity identity on the second cycle
+    (shared live-entity state; `ComponentCommand`'s undo/redo targeted the
+    same snapshot — component edits were not undoable at all); gizmo and
+    inspector drags flooded the undo stack (one coalesced entry per drag);
+    the redo button's guard was always true; reparent could not detach and
+    recorded phantom commands; the File menu's Open/Save-as/Import/Quit
+    were no-ops; the content watcher counted its own errors as changes and
+    never applied its documented debounce.
+  - **Scene graph:** `parent`'s cycle guard read the hierarchy the wrong
+    way round — it refused legal moves under an ancestor while allowing the
+    real cycle; fixed and tested in both directions. `parent` returns bool,
+    `detach` exists.
+  - **Frame path:** `Engine::frame` now runs the plugin hooks; the empty
+    `tick_animation`/`tick_particles` stubs are gone; `scene_view` documents
+    that it is a placeholder.
+  - **Docs and evidence:** lib.rs, passes.rs, the demo's module docs,
+    README, CHANGELOG, `docs/architecture.md` (seam status table, frame)
+    and the demo's evidence lines now describe the engine that is in the
+    repository — `shadows=ortho(2048x2048)`, `reflections=cpu_tlas`,
+    `post=bright+blur+composite`, and the lighting grid labelled the CPU
+    diagnostic it is.
+  - **Hygiene:** LICENSE-MIT/LICENSE-APACHE exist (the manifest declared
+    them); the toolchain is pinned to 1.100.1 locally and in CI; CI's
+    Vulkan check can no longer pass on a broken ICD; the stats file is
+    untracked; `verify.sh` is portable; CHANGELOG/CONTRIBUTING/README
+    inconsistencies resolved.
+  - **Per-frame churn:** the offscreen `TextureView`, the post bind-group
+    layout and the double `view_proj` build are cached/halved; the overlay
+    uniform mirrors its WGSL at 16 bytes.
+
 - **Hierarchy rows never saw a click.** `ui.rs` allocated each row with
   `allocate_response(…, click_and_drag())` and then `ui.put` an eye Button and a
   selectable Label on top of it; those tile the row edge to edge, so egui handed
