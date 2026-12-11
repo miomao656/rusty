@@ -98,7 +98,10 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{WindowAttributes, WindowId};
 
+/// The fixed simulation step.
 const STEP: f32 = 1.0 / 60.0;
+
+/// The binary's name in its own log lines.
 const NAME: &str = "demo";
 
 // ---- scene layout ---------------------------------------------------------
@@ -1730,6 +1733,103 @@ fn project(vp: Mat4, width: f32, height: f32, p: Vec3) -> Option<(f32, f32)> {
 
 /// Draw the diagnostic overlay: the cluster grid, the cascade splits, the light
 /// radii and the camera frustum, plus a text block naming every measurement.
+/// Draw the ESC menu: a dimmed backdrop, a panel, and one row per action with
+/// the live state substituted into the label.
+fn draw_menu(cmds: &mut OverlayCmds, mouse: (f32, f32), preset: Preset, overlay_on: bool) {
+    let (w, h) = (cmds.width(), cmds.height());
+    let (px, py, pw, ph) = menu_panel(w, h);
+
+    // Dim everything behind the panel so the menu reads as modal.
+    cmds.rect(0.0, 0.0, w, h, [0.0, 0.0, 0.0, 0.55]);
+    cmds.rect(px, py, pw, ph, [0.10, 0.11, 0.14, 0.96]);
+    cmds.rect_outline(px, py, pw, ph, 1.5, [0.45, 0.50, 0.60, 1.0]);
+
+    let scale = 2.0f32;
+    cmds.text_centered(
+        px + pw * 0.5,
+        py + 22.0,
+        "PAUSED",
+        scale,
+        [0.95, 0.97, 1.0, 1.0],
+        1.4,
+    );
+
+    let row_h = 34.0f32;
+    let first = py + 56.0;
+    for (i, action) in MENU_ACTIONS.iter().enumerate() {
+        let y = first + i as f32 * row_h;
+        let hovered = mouse.0 >= px && mouse.0 <= px + pw && mouse.1 >= y && mouse.1 <= y + row_h;
+        if hovered {
+            cmds.rect(px + 10.0, y, pw - 20.0, row_h, [0.28, 0.34, 0.46, 0.9]);
+        }
+        let label = match *action {
+            "resume" => "Resume".to_string(),
+            "preset" => format!("Preset: {}", preset_name(preset)),
+            "overlay" => format!("Overlay: {}", if overlay_on { "on" } else { "off" }),
+            "quit" => "Quit".to_string(),
+            _ => continue,
+        };
+        let color = if *action == "quit" {
+            [1.0, 0.65, 0.60, 1.0]
+        } else {
+            [0.92, 0.94, 1.0, 1.0]
+        };
+        cmds.text(
+            px + 22.0,
+            y + 8.0,
+            &label,
+            scale,
+            if hovered { [1.0, 1.0, 1.0, 1.0] } else { color },
+            1.4,
+        );
+    }
+
+    cmds.text_centered(
+        px + pw * 0.5,
+        py + ph - 26.0,
+        "click Resume or press Esc to play",
+        1.4,
+        [0.65, 0.70, 0.80, 1.0],
+        1.0,
+    );
+}
+
+/// The engine's name for a preset, for the menu label.
+fn preset_name(p: Preset) -> &'static str {
+    match p {
+        Preset::Wide => "wide",
+        Preset::Pool => "pool",
+        Preset::Colonnade => "colonnade",
+        Preset::Overlay => "overlay",
+    }
+}
+
+/// The ESC menu's actions, in order. The labels are built at draw time from
+/// the live state; this is only the order they appear in.
+const MENU_ACTIONS: [&str; 4] = ["resume", "preset", "overlay", "quit"];
+
+/// The menu panel's rectangle: centred, sized to four rows.
+fn menu_panel(w: f32, h: f32) -> (f32, f32, f32, f32) {
+    let pw = (w * 0.34).clamp(280.0, 520.0);
+    let row = 34.0f32;
+    let ph = row * 4.0 + 74.0;
+    ((w - pw) * 0.5, (h - ph) * 0.5, pw, ph)
+}
+
+/// Which menu row a click landed on, or None.
+fn menu_hit(pos: (f32, f32), w: f32, h: f32) -> Option<usize> {
+    let (px, py, pw, ph) = menu_panel(w, h);
+    if pos.0 < px || pos.0 > px + pw || pos.1 < py || pos.1 > py + ph {
+        return None;
+    }
+    let row = 34.0f32;
+    let first = py + 56.0;
+    if pos.1 < first || pos.1 > first + row * 4.0 {
+        return None;
+    }
+    Some(((pos.1 - first) / row) as usize)
+}
+
 fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
     let width = cmds.width();
     let height = cmds.height();
@@ -2174,36 +2274,150 @@ struct App {
     orbit_pitch: f32,
     orbit_dist: f32,
     orbit_target: Vec3,
+    /// Where the orbit state is heading. Input writes these and the live values
+    /// ease toward them each frame, so the camera glides instead of snapping
+    /// one-to-one with the mouse.
+    want_yaw: f32,
+    want_pitch: f32,
+    want_dist: f32,
+    want_target: Vec3,
+    /// True while the cursor is captured for mouse-look. ESC releases it.
+    captured: bool,
+    /// True while the ESC menu is open. While it is open the mouse is free and
+    /// the movement keys do nothing.
+    menu_open: bool,
+    /// Set by the menu's Quit row. Only the event loop can leave the loop, so
+    /// the row raises this and `about_to_wait` acts on it.
+    quit: bool,
+    /// The engine's settings. The demo owns the instance; the engine defines
+    /// what is in it and what the ranges are.
+    settings: rusty::settings::Settings,
 }
 
 impl App {
+    /// Act on the menu row a click landed on.
+    fn menu_click(&mut self, pos: (f32, f32)) {
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let (w, h) = (engine.width as f32, engine.height as f32);
+        let Some(row) = menu_hit(pos, w, h) else {
+            // A click outside the panel resumes.
+            self.capture_cursor();
+            return;
+        };
+        match MENU_ACTIONS[row] {
+            "resume" => self.capture_cursor(),
+            "preset" => {
+                let next = match self.preset {
+                    Preset::Wide => Preset::Pool,
+                    Preset::Pool => Preset::Colonnade,
+                    Preset::Colonnade => Preset::Wide,
+                    Preset::Overlay => Preset::Wide,
+                };
+                self.preset = next;
+                apply_preset(engine, next);
+                let (eye, target) = next.pose();
+                self.orbit_target = target;
+                self.want_target = target;
+                self.orbit_dist = (eye - target).length();
+                self.want_dist = self.orbit_dist;
+                let (yaw, pitch) = (target - eye).normalized().to_angles();
+                self.orbit_yaw = yaw;
+                self.want_yaw = yaw;
+                self.orbit_pitch = pitch;
+                self.want_pitch = pitch;
+            }
+            "overlay" => self.overlay_on = !self.overlay_on,
+            "quit" => self.quit = true,
+            _ => {}
+        }
+    }
+
+    /// Capture the cursor for mouse-look.
+    fn capture_cursor(&mut self) {
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let Some(window) = engine.window.as_ref() else {
+            return;
+        };
+        // `Confined` is documented as not implemented on macOS, so it silently
+        // did nothing there. `Locked` is the pointer-lock mode the FPS
+        // convention uses: the cursor is hidden and movement is unbounded.
+        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Locked);
+        window.set_cursor_visible(false);
+        self.captured = true;
+        self.menu_open = false;
+    }
+
+    /// Release the cursor and open the menu.
+    fn release_cursor(&mut self) {
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let Some(window) = engine.window.as_ref() else {
+            return;
+        };
+        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
+        window.set_cursor_visible(true);
+        self.captured = false;
+        self.menu_open = true;
+    }
+
     /// Orbit, pan, zoom, fly and the toggles, read from one frame of input.
     fn frame_input(&mut self) {
         let Some(engine) = self.engine.as_mut() else {
             return;
         };
         let input = engine.input_state().clone();
-        if input.button_down(Button::Middle) {
-            let (dx, dy) = input.mouse_delta;
-            if input.is_down(Key::LShift) {
-                // Pan: move the orbit target along the camera's right and up.
-                let scale = self.orbit_dist * 0.0016;
-                self.orbit_target = self.orbit_target - engine.camera.right() * dx * scale;
-                self.orbit_target += engine.camera.up() * dy * scale;
+
+        // ESC toggles between mouse-look and the menu. It is handled before
+        // anything else so the menu can always be reached.
+        if input.was_pressed(Key::Escape) {
+            if self.captured {
+                self.release_cursor();
             } else {
-                self.orbit_yaw = f32::mul_add(dx, -0.005, self.orbit_yaw);
-                self.orbit_pitch = f32::mul_add(dy, -0.005, self.orbit_pitch).clamp(-1.4, 1.4);
+                self.capture_cursor();
             }
+            return;
+        }
+
+        if self.menu_open {
+            // The menu owns the mouse while it is open: no look, no movement.
+            if input.buttons_pressed.contains(&Button::Left) {
+                self.menu_click(input.mouse_position);
+            }
+            return;
+        }
+
+        if !self.captured {
+            // A click recaptures the cursor and resumes mouse-look.
+            if input.buttons_pressed.contains(&Button::Left) {
+                self.capture_cursor();
+            }
+            return;
+        }
+
+        // Captured: the mouse points the camera. Movement is relative, so the
+        // cursor itself is hidden and never moves.
+        {
+            let (dx, dy) = input.mouse_delta;
+            let (dyaw, dpitch) = self.settings.look_delta(dx, dy);
+            self.want_yaw += dyaw;
+            self.want_pitch = (self.want_pitch + dpitch).clamp(-1.45, 1.45);
         }
         if input.scroll != 0.0 {
-            self.orbit_dist =
-                (self.orbit_dist * f32::mul_add(input.scroll, -0.1, 1.0)).clamp(120.0, 6000.0);
+            self.want_dist =
+                (self.want_dist * f32::mul_add(input.scroll, -0.1, 1.0)).clamp(120.0, 6000.0);
         }
         if input.was_pressed(Key::G) {
             self.grid_on = !self.grid_on;
+            self.settings.grid = self.grid_on;
         }
         if input.was_pressed(Key::O) {
             self.overlay_on = !self.overlay_on;
+            self.settings.overlay = self.overlay_on;
         }
         if input.was_pressed(Key::P) {
             self.paused = !self.paused;
@@ -2222,29 +2436,68 @@ impl App {
                 let (yaw, pitch) = (target - eye).normalized().to_angles();
                 self.orbit_yaw = yaw;
                 self.orbit_pitch = pitch;
+                // A preset switch is a cut, not a move: snap both states so the
+                // ease does not fly the camera across the scene.
+                self.want_target = target;
+                self.want_dist = self.orbit_dist;
+                self.want_yaw = yaw;
+                self.want_pitch = pitch;
             }
         }
-        // Fly with WASD when the viewport has focus.
-        if input.focused {
-            let speed = 620.0 * STEP;
+        // Fly with WASD. It moves the orbit target rather than the eye directly:
+        // writing the eye and then reconstructing the target from it
+        // round-tripped through the same numbers and left the fly direction a
+        // frame stale.
+        if input.focused && self.captured {
+            // FPS movement, not flight: forward and strafe live in the
+            // horizontal plane, so looking at the sky and pressing W walks
+            // rather than climbing. The forward vector is the look direction
+            // with its pitch dropped, and right is the same vector rotated a
+            // quarter turn in yaw.
+            let forward = Vec3::from_angles(self.want_yaw, 0.0);
+            let right = Vec3::from_angles(self.want_yaw + std::f32::consts::FRAC_PI_2, 0.0);
             let mut move_vec = Vec3::ZERO;
             if input.is_down(Key::W) {
-                move_vec += engine.camera.dir();
+                move_vec += forward;
             }
             if input.is_down(Key::S) {
-                move_vec = move_vec - engine.camera.dir();
+                move_vec = move_vec - forward;
             }
             if input.is_down(Key::A) {
-                move_vec = move_vec - engine.camera.right();
+                move_vec = move_vec - right;
             }
             if input.is_down(Key::D) {
-                move_vec += engine.camera.right();
+                move_vec += right;
+            }
+            // Vertical is a free-fly convenience rather than a jump: this demo
+            // has no ground collision for the camera to stand on.
+            if input.is_down(Key::Space) {
+                move_vec += Vec3::Z;
+            }
+            if input.is_down(Key::LControl) {
+                move_vec = move_vec - Vec3::Z;
             }
             if move_vec.length_sq() > 0.0 {
-                engine.camera.eye += move_vec.normalized() * speed;
-                self.orbit_target = engine.camera.eye + engine.camera.dir() * self.orbit_dist;
+                let sprint = if input.is_down(Key::LShift) {
+                    self.settings.sprint_multiplier
+                } else {
+                    1.0
+                };
+                self.want_target +=
+                    move_vec.normalized() * self.settings.move_speed * sprint * STEP;
             }
         }
+
+        // Ease the live state toward where the input wants it. The factor is
+        // framerate-independent: at 60 fps it closes about a fifth of the
+        // remaining distance per frame, and it closes the same fraction at any
+        // other rate.
+        let k = 1.0 - (-12.0 * STEP).exp();
+        self.orbit_yaw += (self.want_yaw - self.orbit_yaw) * k;
+        self.orbit_pitch += (self.want_pitch - self.orbit_pitch) * k;
+        self.orbit_dist += (self.want_dist - self.orbit_dist) * k;
+        self.orbit_target += (self.want_target - self.orbit_target) * k;
+
         let dir = Vec3::from_angles(self.orbit_yaw, self.orbit_pitch);
         engine.camera.eye = self.orbit_target - dir * self.orbit_dist;
         engine.camera.yaw = self.orbit_yaw;
@@ -2323,21 +2576,38 @@ impl ApplicationHandler for App {
         };
         match event {
             WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::Resized(size) => engine.resize(size.width.max(1), size.height.max(1)),
+            // Draw in response to the redraw the loop asked for, not in
+            // `about_to_wait`.
+            WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::Resized(size) => {
+                engine.resize(size.width.max(1), size.height.max(1));
+                self.draw();
+            }
             other => engine.handle_event(&other),
         }
     }
 
-    fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
+    /// Simulate, upload and schedule the next frame. Drawing happens in
+    /// `RedrawRequested`, not here.
+    ///
+    /// winit's application handler treats `AboutToWait` as "all events are
+    /// processed and the loop is about to block": the place to advance state and
+    /// ask for a redraw. Drawing from it presented a frame the window server
+    /// never composited, which showed as a black window on macOS even though the
+    /// swapchain reported `Success` and no validation error was raised.
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // The menu's Quit row can only raise the flag; leaving the loop is the
+        // event loop's job.
+        if self.quit {
+            el.exit();
+            return;
+        }
         let tick_start = Instant::now();
         self.frame_input();
         let Some(engine) = self.engine.as_mut() else {
             return;
         };
         let Some(state) = self.state.as_ref() else {
-            return;
-        };
-        let Some(overlay) = self.overlay.as_mut() else {
             return;
         };
         if !self.paused {
@@ -2365,19 +2635,6 @@ impl ApplicationHandler for App {
                 print_evidence(&s, self.frames, self.sim_time, avg, self.worst_ms, "t");
                 self.next_evidence += 1.0;
             }
-            let view = s.scene_view(engine);
-            let render_t = Instant::now();
-            engine.render_view(view);
-            let render_ms = render_t.elapsed().as_secs_f32() * 1000.0;
-            profiler.scope("render", render_ms);
-            if self.overlay_on || self.grid_on {
-                let overlay_t = Instant::now();
-                overlay.begin(engine.width as f32, engine.height as f32);
-                draw_overlay_commands(overlay, engine, &s);
-                let target = engine.renderer.offscreen_view();
-                overlay.draw(&mut engine.renderer, &target);
-                profiler.scope("overlay", overlay_t.elapsed().as_secs_f32() * 1000.0);
-            }
             profiler.end();
             s.frame += 1;
             s.profiler = profiler;
@@ -2389,6 +2646,48 @@ impl ApplicationHandler for App {
         self.total_ms += ms;
         self.worst_ms = self.worst_ms.max(ms as f32);
         self.frames += 1;
+    }
+}
+
+impl App {
+    /// Draw one frame into the window's swapchain.
+    fn draw(&mut self) {
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        let Some(overlay) = self.overlay.as_mut() else {
+            return;
+        };
+        let mut s = state.lock().unwrap();
+        let mut profiler = std::mem::replace(&mut s.profiler, Profiler::new());
+        profiler.begin(s.frame);
+        let view = s.scene_view(engine);
+        let render_t = Instant::now();
+        // The overlay has to go through the same target as the composite.
+        // Drawing it into the offscreen texture after `render_view` had already
+        // presented put the whole HUD on a texture nobody looked at, so the
+        // window showed the scene with no readout and no menu.
+        if self.menu_open {
+            let mouse = engine.input_state().mouse_position;
+            // `draw_menu` reads the app's state while `engine` is borrowed from
+            // it, so the handful of fields it needs are copied out first.
+            let (preset, overlay_on) = (self.preset, self.overlay_on);
+            overlay.begin(engine.width as f32, engine.height as f32);
+            draw_menu(overlay, mouse, preset, overlay_on);
+            engine.render_view_with_overlay(view, overlay);
+        } else if self.overlay_on || self.grid_on {
+            overlay.begin(engine.width as f32, engine.height as f32);
+            draw_overlay_commands(overlay, engine, &s);
+            engine.render_view_with_overlay(view, overlay);
+        } else {
+            engine.render_view(view);
+        }
+        profiler.scope("render", render_t.elapsed().as_secs_f32() * 1000.0);
+        profiler.end();
+        s.profiler = profiler;
     }
 }
 
@@ -2423,6 +2722,14 @@ fn run_windowed(args: &Args) {
         orbit_pitch: 0.0,
         orbit_dist: 2000.0,
         orbit_target: Vec3::ZERO,
+        want_yaw: 0.0,
+        want_pitch: 0.0,
+        want_dist: 2000.0,
+        want_target: Vec3::ZERO,
+        captured: false,
+        menu_open: false,
+        quit: false,
+        settings: rusty::settings::Settings::default(),
     };
     event_loop
         .run_app(&mut app)

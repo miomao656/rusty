@@ -1111,31 +1111,55 @@ impl Renderer {
         }
     }
 
+    /// Rebuild every post-processing bind group against the current textures.
+    ///
+    /// There are four: the bright extract reads the scene, the two blur passes
+    /// read and write the bloom chain, and the composite reads the scene plus
+    /// whichever bloom target is final. `resize` replaces all of those textures,
+    /// so rebuilding only one left the other three pointing at views that had
+    /// been dropped — the composite then sampled a dead texture and the whole
+    /// frame came out black. Nothing showed it because the offscreen path never
+    /// resizes, so every screenshot in the repository was taken on a renderer
+    /// whose bind groups had never gone stale.
     fn rebuild_post_bind_group(&mut self) {
-        let device = &self.gpu.device;
         let layout = self.post_bind_group_layout();
-        self.post_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("post"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.post_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&self.scene_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&self.bloom_b_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.materials[0].sampler),
-                },
-            ],
-        });
+        let device = self.gpu.device.clone();
+        let buffer = self.post_buffer.clone();
+        let sampler = self.materials[0].sampler.clone();
+        let scene = self.scene_view.clone();
+        let bloom_a = self.bloom_a_view.clone();
+        let bloom_b = self.bloom_b_view.clone();
+
+        let make = |label: &'static str, a: &wgpu::TextureView, b: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(a),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(b),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            })
+        };
+
+        // The pairings match the groups `Renderer::new` builds.
+        self.post_bind_group = make("post scene", &scene, &bloom_b);
+        self.post_bind_composite = make("post composite", &scene, &bloom_a);
+        self.post_bind_bloom_a = make("post bloom a", &bloom_a, &bloom_a);
+        self.post_bind_bloom_b = make("post bloom b", &bloom_b, &bloom_b);
     }
 
     fn post_bind_group_layout(&self) -> wgpu::BindGroupLayout {
