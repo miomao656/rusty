@@ -55,9 +55,12 @@ struct ReadSlot {
 
 /// A queue of world mutations applied together by [`Commands::run`].
 ///
-/// Handles returned by [`Commands::spawn`] are real arena slots reserved at
-/// queue time, so the caller can store them immediately; the entity only becomes
-/// visible to the world when the commands run.
+/// [`Commands::spawn`] returns [`Entity::NULL`]: the arena belongs to the
+/// world, and the slot is reserved when the queue is applied, so there is no
+/// handle to hand back at queue time. A system that must act on the entity in
+/// the same frame should use `World::spawn`; a queued spawn is for work that
+/// only needs to exist by the next run. Ops queued against [`Entity::NULL`]
+/// fail loudly at run time rather than silently doing nothing.
 pub struct Commands {
     ops: Vec<Op>,
     reads: Vec<ReadSlot>,
@@ -71,15 +74,11 @@ impl Commands {
         }
     }
 
-    /// Queue a spawn. Returns the entity that will exist once [`run`](Self::run)
-    /// applies the queue.
+    /// Queue a spawn. Returns [`Entity::NULL`]: the world owns the arena and
+    /// reserves the slot when [`run`](Self::run) applies the queue, so there
+    /// is no real handle at queue time. Use `World::spawn` when the caller
+    /// needs the entity itself; see the type-level docs.
     pub fn spawn(&mut self, name: &str) -> Entity {
-        // The world reserves the slot when it applies the op; here we hand back
-        // a placeholder the world recognises and replaces. To keep the returned
-        // handle stable, the world allocates the real entity at run time and the
-        // caller reads it back through the entity the world stored. Because the
-        // world owns the arena, the placeholder is a NULL the world fills in;
-        // callers that need the handle before run use `World::spawn` instead.
         let entity = Entity::NULL;
         self.ops.push(Op::Spawn {
             name: name.to_string(),
@@ -111,32 +110,47 @@ impl Commands {
         });
     }
 
-    /// Queue reading a component. The value is available after [`run`](Self::run);
-    /// calling `get` again after the run returns the fetched component.
+    /// Queue reading a component.
+    ///
+    /// The returned value is the one fetched by the most recent [`run`](Self::run)
+    /// (`None` before the first). Every call also queues a fresh fetch, so a
+    /// [`Commands`] reused across frames never serves data older than its last
+    /// run — the old behaviour cached a slot forever and never re-queued, which
+    /// froze the value at whatever the first run had seen.
     pub fn get<A: Component>(&mut self, entity: Entity) -> Option<&A> {
         let type_id = TypeId::of::<A>();
-        if let Some(slot) = self
+        let slot = match self
             .reads
             .iter()
             .position(|r| r.entity == entity && r.type_id == type_id)
         {
-            return self.reads[slot].value.as_ref().map(|v| {
-                let data = &**v as *const dyn Component as *const u8;
-                unsafe { &*(data as *const A) }
-            });
-        }
-        self.reads.push(ReadSlot {
-            entity,
-            type_id,
-            value: None,
-        });
-        let slot = self.reads.len() - 1;
+            Some(slot) => slot,
+            None => {
+                self.reads.push(ReadSlot {
+                    entity,
+                    type_id,
+                    value: None,
+                });
+                self.reads.len() - 1
+            }
+        };
+        // Always re-queue: the cached value is only as fresh as the last run,
+        // and the world may have changed since.
         self.ops.push(Op::Get {
             entity,
             type_id,
             slot,
         });
-        None
+        self.reads[slot].value.as_ref().map(|v| {
+            let stored = std::mem::size_of_val(&**v);
+            debug_assert_eq!(
+                stored,
+                std::mem::size_of::<A>(),
+                "read slot keyed by TypeId must hold exactly one A"
+            );
+            let data = &**v as *const dyn Component as *const u8;
+            unsafe { &*(data as *const A) }
+        })
     }
 
     /// Queue moving an entity's transform.
@@ -274,5 +288,36 @@ mod tests {
         cmd.run(&mut world);
         let t = cmd.get::<Transform>(e).expect("fetched after run");
         assert_eq!(t.position, Vec3::new(4.0, 0.0, 0.0));
+    }
+
+    /// A reused `Commands` must never serve frozen data: each `get` re-queues
+    /// the fetch, so the value follows the world across runs. The old code
+    /// cached the first fetched value forever and never re-queued.
+    #[test]
+    fn get_requeues_so_a_reused_commands_is_not_stale() {
+        let mut world = World::new();
+        let e = world.spawn("");
+        world.insert(
+            e,
+            Transform {
+                position: Vec3::new(1.0, 0.0, 0.0),
+                ..Default::default()
+            },
+        );
+        let mut cmd = Commands::new();
+        cmd.get::<Transform>(e);
+        cmd.run(&mut world);
+        assert_eq!(cmd.get::<Transform>(e).unwrap().position.x, 1.0);
+
+        // The world changes outside the command queue...
+        world.set_position(e, Vec3::new(9.0, 0.0, 0.0));
+        // ...and the reused Commands picks the change up on its next run.
+        cmd.get::<Transform>(e); // re-queues the fetch
+        cmd.run(&mut world);
+        assert_eq!(
+            cmd.get::<Transform>(e).unwrap().position.x,
+            9.0,
+            "the second run refetched instead of serving the frozen value"
+        );
     }
 }

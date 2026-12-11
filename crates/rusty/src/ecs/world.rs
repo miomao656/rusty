@@ -63,10 +63,53 @@ struct Archetype {
     sizes: Vec<usize>,
     /// Bytes per entity record.
     stride: usize,
+    /// Largest component alignment in this archetype. The stride is a multiple
+    /// of it, so every record starts aligned exactly like the block base — and
+    /// the base itself is checked in debug builds (see [`Archetype::base`]).
+    max_align: usize,
     /// The entities stored here, in row order.
     entities: Vec<Entity>,
     /// The contiguous storage: `entities.len() * stride` bytes.
     block: Vec<u8>,
+}
+
+impl Archetype {
+    /// Base of the record storage, for the typed derefs.
+    ///
+    /// The stride is a multiple of `max_align`, so every record starts aligned
+    /// exactly like this base — but the base itself comes from a `Vec<u8>`,
+    /// whose alignment Rust does not guarantee (the global allocator happens to
+    /// return at least 16-byte-aligned memory, which covers every component
+    /// that exists today). A `#[repr(align(N))]` component with N beyond the
+    /// allocator's base would be silent UB; this turns it into a loud debug
+    /// failure instead. The real fix, if ever needed, is allocating the block
+    /// with `Layout::from_size_align`.
+    #[inline]
+    fn base(&self) -> *const u8 {
+        debug_assert_eq!(
+            self.block.as_ptr().align_offset(self.max_align),
+            0,
+            "archetype block base is not aligned to the largest component \
+             alignment ({}); a component with #[repr(align)] beyond the \
+             allocator's base alignment would be UB here",
+            self.max_align
+        );
+        self.block.as_ptr()
+    }
+
+    /// Mutable base of the record storage, same alignment contract as [`base`](Self::base).
+    #[inline]
+    fn base_mut(&mut self) -> *mut u8 {
+        debug_assert_eq!(
+            self.block.as_ptr().align_offset(self.max_align),
+            0,
+            "archetype block base is not aligned to the largest component \
+             alignment ({}); a component with #[repr(align)] beyond the \
+             allocator's base alignment would be UB here",
+            self.max_align
+        );
+        self.block.as_mut_ptr()
+    }
 }
 
 /// A cached [`Query1`] result, valid until the layout changes.
@@ -160,6 +203,7 @@ impl World {
             offsets: Vec::new(),
             sizes: Vec::new(),
             stride: 0,
+            max_align: 1,
             entities: Vec::new(),
             block: Vec::new(),
         });
@@ -270,8 +314,7 @@ impl World {
         let arch = &self.archetypes[arch_id as usize];
         let ci = arch.layout.iter().position(|t| *t == type_id)?;
         let ptr = unsafe {
-            arch.block
-                .as_ptr()
+            arch.base()
                 .add(row as usize * arch.stride + arch.offsets[ci])
                 .cast::<A>()
         };
@@ -285,8 +328,7 @@ impl World {
         let arch = &mut self.archetypes[arch_id as usize];
         let ci = arch.layout.iter().position(|t| *t == type_id)?;
         let ptr = unsafe {
-            arch.block
-                .as_mut_ptr()
+            arch.base_mut()
                 .add(row as usize * arch.stride + arch.offsets[ci])
                 .cast::<A>()
         };
@@ -424,8 +466,7 @@ impl World {
         let ci = arch.layout.iter().position(|t| *t == type_id)?;
         let as_dyn = *self.comp_as_dyn.get(&type_id)?;
         let ptr = unsafe {
-            arch.block
-                .as_ptr()
+            arch.base()
                 .add(row as usize * arch.stride + arch.offsets[ci])
         };
         Some(unsafe { &*as_dyn(ptr) })
@@ -450,7 +491,7 @@ impl World {
         let mut ptrs = Vec::new();
         for arch in self.archetypes.iter() {
             if let Some(ci) = arch.layout.iter().position(|t| *t == type_id) {
-                let base = arch.block.as_ptr();
+                let base = arch.base();
                 for (r, &e) in arch.entities.iter().enumerate() {
                     entities.push(e);
                     ptrs.push(unsafe {
@@ -497,7 +538,7 @@ impl World {
                 arch.layout.iter().position(|t| *t == ta),
                 arch.layout.iter().position(|t| *t == tb),
             ) {
-                let base = arch.block.as_ptr();
+                let base = arch.base();
                 for (r, &e) in arch.entities.iter().enumerate() {
                     entities.push(e);
                     a_ptrs.push(unsafe {
@@ -543,20 +584,27 @@ impl World {
         commands.run(self);
     }
 
-    /// Add a system that runs after `after`.
-    pub fn add_system<F>(&mut self, name: &str, after: Vec<String>, run: F)
+    /// Add a system that runs after `after`; the schedule's primary entry
+    /// point.
+    pub fn schedule_system<F>(&mut self, name: &str, after: Vec<String>, run: F)
     where
         F: FnMut(&mut World, f32, &mut Scheduler) + Send + Sync + 'static,
     {
         self.schedule.add(name, after, Vec::new(), run);
     }
 
-    /// Add a system that runs after `after`; the schedule's primary entry point.
-    pub fn schedule_system<F>(&mut self, name: &str, after: Vec<String>, run: F)
-    where
+    /// Add a system with both ordering constraints: it runs after every name
+    /// in `after` and before every name in `before`.
+    pub fn schedule_system_ordered<F>(
+        &mut self,
+        name: &str,
+        after: Vec<String>,
+        before: Vec<String>,
+        run: F,
+    ) where
         F: FnMut(&mut World, f32, &mut Scheduler) + Send + Sync + 'static,
     {
-        self.schedule.add(name, after, Vec::new(), run);
+        self.schedule.add(name, after, before, run);
     }
 
     /// The current schedule.
@@ -653,6 +701,7 @@ impl World {
             offsets,
             sizes,
             stride,
+            max_align,
             entities: Vec::new(),
             block: Vec::new(),
         });
@@ -1697,6 +1746,35 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), vec!["a", "b", "c"]);
         world.run_scheduled(1.0 / 60.0, &mut scheduler);
         assert_eq!(*log.lock().unwrap(), vec!["a", "b", "c", "a", "b", "c"]);
+    }
+
+    /// A `before` constraint orders a system ahead of the named one — the
+    /// parameter `Schedule::add` always took, unreachable through the public
+    /// API until `schedule_system_ordered` existed.
+    #[test]
+    fn before_constraints_order_through_the_public_api() {
+        let mut world = World::new();
+        let mut scheduler = Scheduler::new(1);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let l1 = log.clone();
+        world.schedule_system_ordered(
+            "first",
+            vec![],
+            vec!["second".to_string()],
+            move |_w, _d, _s| {
+                l1.lock().unwrap().push("first".to_string());
+            },
+        );
+        let l2 = log.clone();
+        world.schedule_system("second", vec![], move |_w, _d, _s| {
+            l2.lock().unwrap().push("second".to_string());
+        });
+        world.run_scheduled(1.0 / 60.0, &mut scheduler);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["first".to_string(), "second".to_string()],
+            "before ordered first ahead of second without an after edge"
+        );
     }
 
     /// A cyclic schedule runs nothing — and says so. The names of the systems

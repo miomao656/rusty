@@ -82,7 +82,7 @@ impl<'a> App<'a> {
         after: Vec<String>,
         run: crate::ecs::schedule::SystemBody,
     ) {
-        self.engine.world.add_system(name, after, run);
+        self.engine.world.schedule_system(name, after, run);
     }
 
     /// Register a render pass into the render graph.

@@ -98,6 +98,12 @@ impl GenerationalArena {
     /// Retire an entity: bump its generation and return the slot to the free
     /// list so the next [`alloc`](Self::alloc) hands it out with a new
     /// generation.
+    ///
+    /// The generation wraps at 2^32 recycles of one slot, which would in
+    /// principle let a stale handle alias a live one (ABA). Not reachable
+    /// through `World`: `despawn` guards on the location map and `is_live`,
+    /// so a recycled slot's stale handle fails the containment check long
+    /// before 2^32 recycles could bring the generation back around.
     pub fn release(&mut self, entity: Entity) {
         let i = entity.index as usize;
         if i < self.generations.len() {

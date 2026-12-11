@@ -2253,8 +2253,9 @@ fn insert_then_despawn_on_the_same_entity() {
     assert_eq!(world.len(), 0);
 }
 
-/// `Commands::get` reads nothing before the run and the fetched value after,
-/// and a second `get` returns the cached component.
+/// `Commands::get` reads nothing before the run and the fetched value after.
+/// A second `get` returns the cached component and re-queues the fetch, so a
+/// reused `Commands` never serves frozen data.
 #[test]
 fn a_queued_get_fills_after_the_run() {
     let mut world = World::new();
@@ -2271,11 +2272,15 @@ fn a_queued_get_fills_after_the_run() {
     cmd.run(&mut world);
     let t = cmd.get::<Transform>(e).expect("fetched after the run");
     assert_eq!(t.position, Vec3::new(4.0, 0.0, 0.0));
-    // The second call reads the cached slot instead of queueing another op.
+    // Every `get` re-queues the fetch, so the next run refreshes the slot. The
+    // old behaviour served the cache forever and never re-queued, which froze
+    // the value at the first run's world.
+    assert_eq!(cmd.len(), 1, "the read was re-queued");
     assert!(cmd.get::<Transform>(e).is_some());
-    assert_eq!(cmd.len(), 0);
+    assert_eq!(cmd.len(), 2);
     // A different type on the same entity queues a fresh read.
     assert!(cmd.get::<MeshHandle>(e).is_none());
+    assert_eq!(cmd.len(), 3);
     cmd.run(&mut world);
     assert!(
         cmd.get::<MeshHandle>(e).is_none(),
@@ -2354,7 +2359,7 @@ fn nested_commands_run_inside_a_system() {
     let log = Arc::new(Mutex::new(Vec::new()));
 
     let log_in = log.clone();
-    world.add_system("queue", vec![], move |w: &mut World, _dt, _s| {
+    world.schedule_system("queue", vec![], move |w: &mut World, _dt, _s| {
         let mut cmd = w.commands();
         cmd.insert(
             target,
@@ -2369,7 +2374,7 @@ fn nested_commands_run_inside_a_system() {
         log_in.lock().unwrap().push("queue".to_string());
     });
     let log_in = log.clone();
-    world.add_system(
+    world.schedule_system(
         "observe",
         vec!["queue".into()],
         move |w: &mut World, _dt, _s| {
@@ -2388,12 +2393,12 @@ fn nested_commands_run_inside_a_system() {
     assert_eq!(world.schedule().systems.len(), 2);
 }
 
-/// `add_system` and `schedule_system` both append to the world's schedule, and
-/// the schedule is readable.
+/// `schedule_system` appends to the world's schedule, and the schedule is
+/// readable.
 #[test]
 fn the_world_owns_a_readable_schedule() {
     let mut world = World::new();
-    world.add_system("first", vec![], |_w, _dt, _s| {});
+    world.schedule_system("first", vec![], |_w, _dt, _s| {});
     world.schedule_system("second", vec!["first".into()], |_w, _dt, _s| {});
     let schedule = world.schedule();
     assert_eq!(schedule.systems.len(), 2);
@@ -2588,10 +2593,10 @@ fn run_scheduled_runs_each_system_once_in_order() {
     let mut cyclic = World::new();
     let ran = Arc::new(Mutex::new(false));
     let ran_in = ran.clone();
-    cyclic.add_system("x", vec!["y".into()], move |_w, _dt, _s| {
+    cyclic.schedule_system("x", vec!["y".into()], move |_w, _dt, _s| {
         *ran_in.lock().unwrap() = true;
     });
-    cyclic.add_system("y", vec!["x".into()], |_w, _dt, _s| {});
+    cyclic.schedule_system("y", vec!["x".into()], |_w, _dt, _s| {});
     cyclic.run_scheduled(1.0, &mut scheduler);
     assert!(
         !*ran.lock().unwrap(),
