@@ -571,14 +571,33 @@ impl World {
             Ok(order) => order,
             Err(_) => return,
         };
+        let mut panicked = false;
         for idx in order {
-            let mut run = std::mem::replace(
-                &mut self.schedule.systems[idx].run,
-                Box::new(|_: &mut World, _: f32, _: &mut Scheduler| {}),
-            );
-            run(self, dt, scheduler);
+            let noop: crate::ecs::schedule::SystemBody =
+                Box::new(|_: &mut World, _: f32, _: &mut Scheduler| {});
+            let mut run = std::mem::replace(&mut self.schedule.systems[idx].run, noop);
+            // The system runs behind a no-op so a re-entrant call cannot recurse
+            // into the schedule. The no-op has to be swapped back afterwards,
+            // and it must be swapped back even if the system panics: restoring
+            // on the line after the call meant one panicking frame left the
+            // no-op installed and deleted that system for the rest of the
+            // process, silently.
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let f: &mut (dyn FnMut(&mut World, f32, &mut Scheduler) + Send + Sync) = &mut run;
+                f(self, dt, scheduler);
+            }));
             self.schedule.systems[idx].run = run;
+            if outcome.is_err() {
+                // The system is back in place and the frame continues. Swallowing
+                // the payload is deliberate: a schedule that loses a system to a
+                // panic is a bug in the system, not a reason to take the world
+                // down mid-frame.
+                panicked = true;
+            }
         }
+        // A system that panicked has been restored, so the next frame runs it
+        // again rather than skipping it forever.
+        let _ = panicked;
     }
 
     // -----------------------------------------------------------------------
