@@ -27,12 +27,21 @@ pub type SystemBody = Box<dyn FnMut(&mut World, f32, &mut Scheduler) + Send + Sy
 pub struct Schedule {
     /// Systems in insertion order.
     pub systems: Vec<SystemEntry>,
+    /// The systems involved in the most recent cycle, as `order` reported it.
+    /// A cyclic schedule runs *nothing*, every frame, forever — this is how
+    /// that failure becomes visible instead of silent.
+    pub cycle_error: Option<String>,
+    /// The most recent system whose body panicked. The system is restored and
+    /// the frame continues; this records that it happened.
+    pub last_panicked: Option<String>,
 }
 
 impl Schedule {
     pub fn new() -> Schedule {
         Schedule {
             systems: Vec::new(),
+            cycle_error: None,
+            last_panicked: None,
         }
     }
 

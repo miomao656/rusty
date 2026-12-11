@@ -2497,13 +2497,12 @@ fn spawn_runs_one_job_on_the_pool_and_waits_for_it() {
 }
 
 #[test]
-fn threads_reports_at_least_one_inside_and_outside_the_pool() {
+fn threads_reports_the_configured_worker_count() {
     let s = Scheduler::new(3);
-    // Outside the pool there is no current worker index, so the report falls
-    // back to one.
-    assert_eq!(s.threads(), 1);
-    // Inside the pool rayon reports a worker index, which the same expression
-    // also maps to one.
+    // The count is resolved at construction, so it reports the same inside
+    // and outside the pool — it is the pool's real worker count, not a
+    // constant.
+    assert_eq!(s.threads(), 3);
     let seen = Arc::new(AtomicUsize::new(0));
     let probe = seen.clone();
     // A non-moving closure borrows both the scheduler and the probe slot.
@@ -2517,13 +2516,14 @@ fn threads_reports_at_least_one_inside_and_outside_the_pool() {
     assert_eq!(job.name(), "probe");
     assert_eq!(job.cost_hint(), 0);
     s.spawn(&job);
-    assert_eq!(seen.load(Ordering::SeqCst), 1);
-    // A single-threaded pool behaves the same.
+    assert_eq!(seen.load(Ordering::SeqCst), 3);
+    // A single-threaded pool reports one.
     let one = Scheduler::new(1);
     assert_eq!(one.threads(), 1);
-    // Zero threads lets rayon decide, and the pool still runs.
+    // Zero threads lets rayon decide; the pool reports at least one worker
+    // and still runs.
     let auto = Scheduler::new(0);
-    assert_eq!(auto.threads(), 1);
+    assert!(auto.threads() >= 1);
     let hits = Arc::new(AtomicUsize::new(0));
     let c = hits.clone();
     let auto_job = NamedJob {
@@ -2864,7 +2864,7 @@ fn advance_clamps_the_delta_and_smooths_the_frame_rate() {
 }
 
 #[test]
-fn consume_steps_caps_at_eight_and_carries_the_remainder() {
+fn consume_steps_caps_at_eight_and_drops_the_backlog() {
     let mut t = Time::new(1.0 / 60.0);
     // Nothing accumulated yet.
     assert_eq!(t.consume_steps(), 0);
@@ -2879,14 +2879,13 @@ fn consume_steps_caps_at_eight_and_carries_the_remainder() {
         "simulated {}",
         t.simulated
     );
-    // The leftover is carried, not thrown away.
-    assert!(t.accumulator > 0.0, "accumulator {}", t.accumulator);
-    let carried = t.accumulator;
-    // The next frame picks up where the last one stopped.
+    // The surplus past the cap is dropped, not banked: keeping it grows the
+    // accumulator without bound under a sustained slow frame and leaves the
+    // simulation permanently behind after recovery.
+    assert_eq!(t.accumulator, 0.0, "accumulator {}", t.accumulator);
+    // The next frame starts clean.
     t.advance(0.0, 0.0);
-    let more = t.consume_steps();
-    assert!(more < 8, "the carry alone cannot fill eight steps: {more}");
-    assert!(t.accumulator < carried, "the accumulator drained");
+    assert_eq!(t.consume_steps(), 0);
 
     // A delta smaller than one step accumulates without consuming. The step is
     // 0.5 s so every delta stays under the 0.25 s clamp advance applies.
@@ -3123,6 +3122,18 @@ fn a_new_engine_is_offscreen_and_fully_wired() {
     // The camera looks down -Z from four units out.
     assert_eq!(e.camera.eye, Vec3::new(0.0, 0.0, 4.0));
     assert!((e.camera.aspect - 64.0 / 48.0).abs() < 1e-4);
+}
+
+/// Regression: `Clock::tick` advances `time`, and `Engine::tick`/`frame`
+/// used to advance it a *second* time with the same delta — every reading
+/// ran at 2x wall clock. One tick must advance exactly one frame.
+#[test]
+fn engine_tick_advances_the_clock_exactly_once() {
+    let mut e = engine();
+    e.tick();
+    assert_eq!(e.clock.time.frame, 1, "one tick, one advance");
+    e.frame();
+    assert_eq!(e.clock.time.frame, 2, "one frame, one advance");
 }
 
 #[test]

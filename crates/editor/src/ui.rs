@@ -152,7 +152,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                 ui.close();
             }
             if ui
-                .add_enabled(!app.undo.redo_len() > 0, egui::Button::new(redo_label(app)))
+                .add_enabled(app.undo.redo_len() > 0, egui::Button::new(redo_label(app)))
                 .clicked()
             {
                 app.redo();

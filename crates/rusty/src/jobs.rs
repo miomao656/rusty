@@ -48,6 +48,9 @@ impl<F: Fn() + Send + Sync> Job for NamedJob<F> {
 /// The scheduler. Holds the rayon pool and a per-frame timing record.
 pub struct Scheduler {
     pool: rayon::ThreadPool,
+    /// Worker threads the pool was built with (resolved at construction, so
+    /// `threads()` reports the real count instead of a constant).
+    threads: usize,
     /// Nanoseconds spent in the pool last frame.
     pub pooled_ns: u64,
     /// Nanoseconds spent inline last frame.
@@ -66,8 +69,13 @@ impl Scheduler {
         } else {
             rayon::ThreadPoolBuilder::new().num_threads(threads)
         };
+        let pool = builder.build().expect("rayon pool");
+        // Resolved inside the pool: `current_num_threads` reports the active
+        // pool's worker count there, which is the number callers want.
+        let threads = pool.install(rayon::current_num_threads);
         Scheduler {
-            pool: builder.build().expect("rayon pool"),
+            pool,
+            threads,
             pooled_ns: 0,
             inline_ns: 0,
             jobs_run: 0,
@@ -121,11 +129,7 @@ impl Scheduler {
 
     /// Number of worker threads.
     pub fn threads(&self) -> usize {
-        self.pool
-            .current_thread_index()
-            .map(|_| 0)
-            .unwrap_or(0)
-            .max(1)
+        self.threads
     }
 }
 

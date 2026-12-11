@@ -185,19 +185,19 @@ impl Engine {
 
     /// Advance the clock and run the fixed simulation steps.
     pub fn tick(&mut self) -> u32 {
-        let delta = self.clock.tick().delta;
-        let time = &mut self.clock.time;
-        time.advance(delta, delta * 1000.0);
-        time.consume_steps()
+        // Clock::tick is the single place `time` advances. Advancing again here
+        // with the same delta doubled every reading: elapsed ran at 2x wall
+        // clock and anything driven from it (the editor's scene view) ran at
+        // double speed.
+        self.clock.tick();
+        self.clock.time.consume_steps()
     }
 
     /// Run one rendered frame: simulate, then draw.
     pub fn frame(&mut self) {
-        let delta = self.clock.tick().delta;
         let steps = {
-            let time = &mut self.clock.time;
-            time.advance(delta, delta * 1000.0);
-            time.consume_steps()
+            self.clock.tick();
+            self.clock.time.consume_steps()
         };
         for _ in 0..steps {
             self.simulate(self.step);

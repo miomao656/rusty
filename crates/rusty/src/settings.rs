@@ -31,6 +31,7 @@
 //!         if key != "difficulty" { return false; }
 //!         if let SettingValue::Choice(i) = value { self.difficulty = i; true } else { false }
 //!     }
+//!     fn as_any(&self) -> &(dyn std::any::Any + 'static) { self }
 //! }
 //!
 //! let mut registry = SettingsRegistry::new();

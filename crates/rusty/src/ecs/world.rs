@@ -565,13 +565,22 @@ impl World {
     }
 
     /// Run every scheduled system once, in dependency order, sharing one
-    /// scheduler. A cyclic schedule is skipped rather than panicking mid-frame.
+    /// scheduler. A cyclic schedule runs nothing rather than panicking
+    /// mid-frame — and says so, once, instead of failing silently forever.
     pub fn run_scheduled(&mut self, dt: f32, scheduler: &mut Scheduler) {
         let order = match self.schedule.order() {
             Ok(order) => order,
-            Err(_) => return,
+            Err(names) => {
+                // A schedule that runs nothing, every frame, with no diagnostic
+                // is indistinguishable from a broken engine. Report the names.
+                let message = format!("schedule cycle among {names:?}; no systems ran");
+                if self.schedule.cycle_error.as_deref() != Some(message.as_str()) {
+                    self.schedule.cycle_error = Some(message.clone());
+                    eprintln!("rusty: {message}");
+                }
+                return;
+            }
         };
-        let mut panicked = false;
         for idx in order {
             let noop: crate::ecs::schedule::SystemBody =
                 Box::new(|_: &mut World, _: f32, _: &mut Scheduler| {});
@@ -588,16 +597,19 @@ impl World {
             }));
             self.schedule.systems[idx].run = run;
             if outcome.is_err() {
-                // The system is back in place and the frame continues. Swallowing
-                // the payload is deliberate: a schedule that loses a system to a
-                // panic is a bug in the system, not a reason to take the world
-                // down mid-frame.
-                panicked = true;
+                // The system is back in place and the frame continues; the next
+                // frame runs it again. Record and report the name once per
+                // distinct system so a per-frame panicker does not flood the
+                // console.
+                let name = self.schedule.systems[idx].name.clone();
+                if self.schedule.last_panicked.as_deref() != Some(name.as_str()) {
+                    self.schedule.last_panicked = Some(name.clone());
+                    eprintln!(
+                        "rusty: scheduled system '{name}' panicked; it was restored and the frame continues"
+                    );
+                }
             }
         }
-        // A system that panicked has been restored, so the next frame runs it
-        // again rather than skipping it forever.
-        let _ = panicked;
     }
 
     // -----------------------------------------------------------------------
@@ -1685,6 +1697,55 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), vec!["a", "b", "c"]);
         world.run_scheduled(1.0 / 60.0, &mut scheduler);
         assert_eq!(*log.lock().unwrap(), vec!["a", "b", "c", "a", "b", "c"]);
+    }
+
+    /// A cyclic schedule runs nothing — and says so. The names of the systems
+    /// involved are recorded on the schedule instead of vanishing into a
+    /// silent `return` that is indistinguishable from a broken engine.
+    #[test]
+    fn cyclic_schedule_is_reported_not_silent() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut world = World::new();
+        let mut scheduler = Scheduler::new(1);
+        let ran = Arc::new(AtomicBool::new(false));
+        for (name, after) in [("a", "b"), ("b", "a")] {
+            let ran = ran.clone();
+            world.schedule_system(name, vec![after.to_string()], move |_w, _d, _s| {
+                ran.store(true, Ordering::SeqCst);
+            });
+        }
+        world.run_scheduled(1.0 / 60.0, &mut scheduler);
+        world.run_scheduled(1.0 / 60.0, &mut scheduler);
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "a cyclic schedule runs nothing"
+        );
+        let err = world
+            .schedule
+            .cycle_error
+            .as_deref()
+            .expect("the cycle is reported");
+        assert!(err.contains('a') && err.contains('b'), "{err}");
+    }
+
+    /// A panicking system is restored, reported by name, and runs again on the
+    /// next frame — it is not silently deleted, and the failure is not silent.
+    #[test]
+    fn panicking_system_is_restored_and_reported() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut world = World::new();
+        let mut scheduler = Scheduler::new(1);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counter = runs.clone();
+        world.schedule_system("boom", vec![], move |_w, _d, _s| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("first frame only");
+            }
+        });
+        world.run_scheduled(1.0 / 60.0, &mut scheduler);
+        world.run_scheduled(1.0 / 60.0, &mut scheduler);
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "ran again after the panic");
+        assert_eq!(world.schedule.last_panicked.as_deref(), Some("boom"));
     }
 
     /// Test 8: register_builtins puts every built-in name in the registry, and

@@ -85,6 +85,11 @@ impl Time {
     }
 
     /// Consume the accumulator and return how many fixed steps to run.
+    ///
+    /// The loop is capped at eight steps so a slow frame cannot cascade into a
+    /// death spiral. The surplus past the cap is dropped, not banked: keeping
+    /// it would grow the accumulator without bound under a sustained slow
+    /// frame and leave the simulation permanently behind after recovery.
     pub fn consume_steps(&mut self) -> u32 {
         self.accumulator += self.scaled_delta;
         let mut steps = 0;
@@ -92,6 +97,10 @@ impl Time {
             self.accumulator -= self.step;
             self.simulated += self.step;
             steps += 1;
+        }
+        if self.accumulator >= self.step {
+            // The cap was hit with backlog left: discard the overrun.
+            self.accumulator = 0.0;
         }
         self.steps = steps;
         steps
@@ -190,11 +199,15 @@ mod tests {
         t.advance(0.25, 250.0);
         let steps = t.consume_steps();
         assert_eq!(steps, 8, "capped at eight steps, got {steps}");
-        // Eight steps of 1/60 consume 8/60 = 0.1333 s of the 0.25 s budget,
-        // leaving 0.1167 s, which is still under one step? No: one step is
-        // 0.0167 s, so the remainder is several steps. Assert the cap instead.
-        assert!(t.accumulator >= 0.0);
+        // Eight steps of 1/60 consume 8/60 = 0.1333 s of the 0.25 s budget.
+        // The 0.1167 s remainder is backlog past the cap and is discarded:
+        // banking it would grow the accumulator without bound under a
+        // sustained slow frame and leave the sim permanently behind.
+        assert_eq!(t.accumulator, 0.0, "backlog must be dropped at the cap");
         assert!((t.simulated - 8.0 / 60.0).abs() < 1e-4);
+        // And with no new delta, nothing more runs.
+        t.advance(0.0, 0.0);
+        assert_eq!(t.consume_steps(), 0);
     }
 
     #[test]

@@ -120,12 +120,17 @@ pub struct CameraUniform {
     pub light_count: [u32; 4],
 }
 
+/// Slots in the light array. `scene.wgsl` loops `light_count` over exactly
+/// this many, so the uploaded count must never exceed it — an unclamped count
+/// is a WGSL out-of-bounds read.
+const MAX_LIGHTS: usize = 16;
+
 /// Light block, mirrored in WGSL.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct LightBlockUniform {
     pub shadow_view_proj: [f32; 16],
-    pub lights: [[f32; 8]; 16],
+    pub lights: [[f32; 8]; MAX_LIGHTS],
 }
 
 /// Material parameter block, mirrored in WGSL.
@@ -1360,7 +1365,12 @@ impl Renderer {
                 self.size.height as f32,
                 0.0,
             ],
-            light_count: [view.lights.len() as u32, 0, 0, 0],
+            light_count: [
+                view.lights.len().min(MAX_LIGHTS) as u32,
+                0,
+                0,
+                0,
+            ],
         };
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera_uniform));
 
@@ -1386,7 +1396,12 @@ impl Renderer {
             shadow_view_proj: shadow_vp.m,
             lights: [[0.0; 8]; 16],
         };
-        for (i, l) in view.lights.iter().take(16).enumerate() {
+        for (i, l) in view
+            .lights
+            .iter()
+            .take(MAX_LIGHTS)
+            .enumerate()
+        {
             lights.lights[i] = [
                 l.position.x,
                 l.position.y,
