@@ -590,9 +590,14 @@ fn seeding_records_nested_files_so_their_first_change_is_a_modification() {
 
     // Both files existed before the watch, so neither is a creation.
     //
-    // The backend registers asynchronously: a write that lands before the
-    // watch is live is lost, and no deadline recovers a lost event. Rewrite
-    // and extend the window rather than failing on backend timing.
+    // Two timing hazards, both real: the backend registers asynchronously,
+    // so a write that lands before the watch is live is lost; and the
+    // backend also reports the containing directories, which used to
+    // satisfy a "two entries" break before the second file's own event
+    // arrived. Wait for the two file keys specifically, and rewrite while
+    // they are still missing.
+    let root_key = root_file.to_string_lossy().into_owned();
+    let nested_key = nested_file.to_string_lossy().into_owned();
     let mut kinds = std::collections::HashMap::new();
     for attempt in 0..3u32 {
         std::fs::write(&root_file, format!("root changed {attempt}")).expect("root file rewritten");
@@ -603,16 +608,19 @@ fn seeding_records_nested_files_so_their_first_change_is_a_modification() {
             for change in reloader.poll() {
                 kinds.insert(change.path.clone(), change.kind);
             }
-            if kinds.len() >= 2 {
+            if kinds.contains_key(&root_key) && kinds.contains_key(&nested_key) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        if kinds.len() >= 2 {
+        if kinds.contains_key(&root_key) && kinds.contains_key(&nested_key) {
             break;
         }
     }
-    assert!(kinds.len() >= 2, "both changes were reported: {kinds:?}");
+    assert!(
+        kinds.contains_key(&root_key) && kinds.contains_key(&nested_key),
+        "both files reported: {kinds:?}"
+    );
     assert_eq!(
         kinds.get(root_file.to_string_lossy().as_ref()),
         Some(&rusty::asset::hot_reload::HotChangeKind::Modified)
