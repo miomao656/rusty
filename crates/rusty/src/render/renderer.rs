@@ -217,6 +217,12 @@ pub struct Renderer {
     /// The offscreen colour target, in the swapchain format. Created lazily by
     /// `ensure_offscreen` so the offscreen path matches the composite pass.
     pub offscreen: Option<wgpu::Texture>,
+    /// The view of `offscreen`, cached beside it: `offscreen_view` used to
+    /// build a fresh `TextureView` every frame.
+    offscreen_view_cached: Option<wgpu::TextureView>,
+    /// The post bind-group layout, created once. It is immutable; rebuilding
+    /// it on every resize re-created an identical object.
+    pub post_layout: wgpu::BindGroupLayout,
     /// Plugin-registered render passes, run after the built-in ones.
     pub passes: Vec<Box<dyn crate::render::passes::RenderPass>>,
     pub exposure: f32,
@@ -915,6 +921,8 @@ impl Renderer {
             font_sampler,
             size,
             offscreen: None,
+            offscreen_view_cached: None,
+            post_layout,
             passes: Vec::new(),
             exposure: 1.1,
             bloom_threshold: 0.85,
@@ -1084,6 +1092,10 @@ impl Renderer {
             self.gpu.surface_format,
             1,
         ));
+        self.offscreen_view_cached = self
+            .offscreen
+            .as_ref()
+            .map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
         self.rebuild_post_bind_group();
     }
 
@@ -1096,6 +1108,10 @@ impl Renderer {
                     self.gpu
                         .color_texture(self.size.width, self.size.height, want, 1),
                 );
+            self.offscreen_view_cached = self
+                .offscreen
+                .as_ref()
+                .map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
         }
     }
 
@@ -1110,7 +1126,7 @@ impl Renderer {
     /// resizes, so every screenshot in the repository was taken on a renderer
     /// whose bind groups had never gone stale.
     fn rebuild_post_bind_group(&mut self) {
-        let layout = self.post_bind_group_layout();
+        let layout = self.post_layout.clone();
         let device = self.gpu.device.clone();
         let buffer = self.post_buffer.clone();
         let sampler = self.materials[0].sampler.clone();
@@ -1150,53 +1166,6 @@ impl Renderer {
         self.post_bind_bloom_b = make("post bloom b", &bloom_b, &bloom_b);
     }
 
-    fn post_bind_group_layout(&self) -> wgpu::BindGroupLayout {
-        // The layout is owned by the pipeline; re-create an identical one.
-        self.gpu
-            .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("post layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            })
-    }
-
     /// Clone the GPU handles so the engine can hold them beside the renderer.
     /// The surface is not cloned — wgpu surfaces are not `Clone`, and the
     /// engine's copy only needs the device, queue and adapter.
@@ -1218,9 +1187,8 @@ impl Renderer {
     /// match the swapchain format, because the composite pass writes to it in
     /// that format.
     pub fn offscreen_view(&self) -> wgpu::TextureView {
-        self.offscreen
-            .as_ref()
-            .map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()))
+        self.offscreen_view_cached
+            .clone()
             .unwrap_or_else(|| self.scene_view.clone())
     }
 
@@ -1330,9 +1298,12 @@ impl Renderer {
 
         // ---- uniforms ----------------------------------------------------
         let cam = view.camera;
-        let inv_vp = cam.view_proj().inverse();
+        // One projection build per frame; the old code computed view_proj
+        // twice (once for the inverse, once for the uniform).
+        let vp = cam.view_proj();
+        let inv_vp = vp.inverse();
         let camera_uniform = CameraUniform {
-            view_proj: cam.view_proj().m,
+            view_proj: vp.m,
             view: cam.view().m,
             inv_view_proj: inv_vp.m,
             camera_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],

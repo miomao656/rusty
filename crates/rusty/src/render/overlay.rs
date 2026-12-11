@@ -75,8 +75,8 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 struct OverlayParams {
-    resolution: [f32; 4],
-    pad: [f32; 4],
+    resolution: [f32; 2],
+    pad: [f32; 2],
 }
 
 /// The CPU-side command list: rectangles and glyphs in pixel space.
@@ -476,8 +476,8 @@ impl Overlay {
             &self.params,
             0,
             bytemuck::bytes_of(&OverlayParams {
-                resolution: [self.cmds.width, self.cmds.height, 0.0, 0.0],
-                pad: [0.0; 4],
+                resolution: [self.cmds.width, self.cmds.height],
+                pad: [0.0, 0.0],
             }),
         );
         let vertex_count = self
