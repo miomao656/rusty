@@ -272,6 +272,42 @@ fn facing_camera(width: f32, height: f32) -> Camera {
     )
 }
 
+/// Mean byte value of a readback buffer — the contact-darkening measure.
+fn mean_byte(bytes: &[u8]) -> f64 {
+    bytes.iter().map(|b| *b as f64).sum::<f64>() / bytes.len() as f64
+}
+
+/// A cube resting on a wide floor slab: the contact where the two meet is
+/// what SSAO should darken. Returns the draws to push (both share one
+/// material).
+fn floor_and_cube_draws(renderer: &mut Renderer) -> Vec<Draw> {
+    let device = renderer.gpu.device.clone();
+    let mut cube_builder = rusty::render::mesh::MeshBuilder::new();
+    cube_builder.cube(Vec3::ZERO, Vec3::new(16.0, 16.0, 16.0));
+    let cube = renderer.add_mesh(rusty::render::mesh::GpuMesh::new(&device, &cube_builder));
+    // Floor: a slab whose top face sits exactly at the cube's bottom (z=-8).
+    let mut floor_builder = rusty::render::mesh::MeshBuilder::new();
+    floor_builder.cube(Vec3::new(0.0, 0.0, -12.0), Vec3::new(400.0, 400.0, 8.0));
+    let floor = renderer.add_mesh(rusty::render::mesh::GpuMesh::new(&device, &floor_builder));
+    let material = renderer.add_material(
+        Material::new(TexId::Rock)
+            .tinted([0.8, 0.8, 0.8, 1.0])
+            .rough(0.9),
+    );
+    vec![
+        Draw {
+            mesh: cube,
+            material,
+            model: Mat4::IDENTITY,
+        },
+        Draw {
+            mesh: floor,
+            material,
+            model: Mat4::IDENTITY,
+        },
+    ]
+}
+
 /// A full frame offscreen: sky, shadow map, lit scene with a point light, then
 /// the post chain, with geometry actually on screen.
 #[test]
@@ -413,6 +449,172 @@ fn the_dof_pass_blurs_out_of_focus_frames_when_enabled() {
     let on = renderer.readback_offscreen().expect("offscreen target");
     assert!(brightness(&on) > 0, "the DoF frame is entirely black");
     assert_ne!(off1, on, "DoF changed the out-of-focus frame");
+}
+
+/// SSAO darkens the contact where geometry meets: the same floor-and-cube
+/// frame renders identically with the flag off across two calls, and the
+/// enabled pass lowers the mean byte (contact darkening) while keeping the
+/// frame lit.
+#[test]
+fn the_ssao_pass_darkens_contact_geometry_when_enabled() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.extend(floor_and_cube_draws(&mut renderer));
+    view.lights.push(PointLightGpu {
+        position: Vec3::new(0.0, 0.0, 40.0),
+        radius: 200.0,
+        color: [1.0, 0.5, 0.2],
+        intensity: 4000.0,
+    });
+
+    // Off: renders, and renders the same frame twice identically.
+    renderer.ssao_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off1 = renderer.readback_offscreen().expect("offscreen target");
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off2 = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(off1, off2, "the disabled SSAO is fully deterministic");
+    assert!(brightness(&off1) > 0, "the frame is entirely black");
+
+    // On: the cube-floor contact darkens, so the mean byte drops.
+    renderer.ssao_enabled = true;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let on = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&on) > 0, "the SSAO frame is entirely black");
+    assert_ne!(off1, on, "SSAO changed the contact frame");
+    assert!(
+        mean_byte(&on) < mean_byte(&off1),
+        "contact darkening must lower the mean byte: {} vs {}",
+        mean_byte(&on),
+        mean_byte(&off1)
+    );
+}
+
+/// The intensity knob is honest: SSAO on with `ssao_intensity = 0` is
+/// pixel-identical to SSAO off — the pass-through must not perturb a byte.
+#[test]
+fn ssao_intensity_zero_is_pixel_identical_to_ssao_off() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.extend(floor_and_cube_draws(&mut renderer));
+
+    renderer.ssao_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off = renderer.readback_offscreen().expect("offscreen target");
+
+    renderer.ssao_enabled = true;
+    renderer.ssao_intensity = 0.0;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let zeroed = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(
+        off, zeroed,
+        "intensity 0 must be a pixel-identical pass-through"
+    );
+}
+
+/// The radius knob changes the occlusion extent: two radii render different
+/// frames.
+#[test]
+fn ssao_radius_changes_occlusion_extent() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.extend(floor_and_cube_draws(&mut renderer));
+
+    renderer.ssao_enabled = true;
+    renderer.ssao_radius = 2.0;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let small = renderer.readback_offscreen().expect("offscreen target");
+
+    renderer.ssao_radius = 48.0;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let large = renderer.readback_offscreen().expect("offscreen target");
+    assert!(
+        brightness(&large) > 0,
+        "the wide-radius frame is entirely black"
+    );
+    assert_ne!(small, large, "the radius must change the occlusion extent");
+}
+
+/// The depth pre-pass runs for SSAO alone: with `ssao_enabled, dof_disabled`
+/// the depth resolve is written — geometry texels below 1.0 and cleared sky
+/// texels at 1.0 — so the SSAO pass had real depth to sample.
+#[test]
+fn the_depth_prepass_runs_when_only_ssao_is_enabled() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.extend(floor_and_cube_draws(&mut renderer));
+
+    renderer.ssao_enabled = true;
+    renderer.dof_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let frame = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&frame) > 0, "the SSAO frame is entirely black");
+
+    let depth_texture = renderer.depth_resolve_texture.clone();
+    let depth = renderer.readback(&depth_texture, w, h);
+    assert_eq!(depth.len(), (w * h * 4) as usize);
+    let texels: Vec<f32> = depth
+        .chunks(4)
+        .map(|c| f32::from_bits(u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+        .collect();
+    assert!(
+        texels.iter().any(|z| *z < 1.0),
+        "geometry depth missing — the pre-pass did not run"
+    );
+    assert!(
+        texels.iter().any(|z| *z >= 1.0),
+        "cleared sky depth missing"
+    );
+}
+
+/// SSAO and DoF together: the chain composes DoF → SSAO (the SSAO pass reads
+/// the DoF output) and the post chain reads the SSAO output; the frame
+/// renders, stays lit, and differs from the DoF-only frame.
+#[test]
+fn ssao_and_dof_together_chain_and_render() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.extend(floor_and_cube_draws(&mut renderer));
+
+    renderer.dof_enabled = true;
+    renderer.ssao_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let dof_only = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&dof_only) > 0, "the DoF frame is entirely black");
+
+    renderer.ssao_enabled = true;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let both = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&both) > 0, "the chained frame is entirely black");
+    assert_ne!(
+        dof_only, both,
+        "SSAO must add occlusion on top of the DoF output"
+    );
 }
 
 /// The sky shader reads its colours from `SkySettings`: a different zenith

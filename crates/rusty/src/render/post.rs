@@ -1,11 +1,13 @@
 //! The GPU post stack: its settings, the TAA jitter, and the pass chain.
 //!
 //! The chain here is a *description*, not the code path: the renderer runs
-//! its own fixed sequence — the DoF resolve when
-//! [`PostSettings::dof_enabled`] is on (reading a single-sample depth
-//! pre-pass), bright extract, the configured number of blur pairs, the
-//! composite, and the FXAA resolve when [`PostSettings::fxaa_enabled`] is on
-//! — and does not consume [`PostChain`]. Targets follow the convention in
+//! its own fixed sequence — the DoF resolve when [`PostSettings::dof_enabled`]
+//! is on and the SSAO occlusion multiply when [`PostSettings::ssao_enabled`]
+//! is on (both reading a single-sample depth pre-pass, SSAO composing over
+//! the DoF output when both run), bright extract, the configured number of
+//! blur pairs, the composite, and the FXAA resolve when
+//! [`PostSettings::fxaa_enabled`] is on — and does not consume
+//! [`PostChain`]. Targets follow the convention in
 //! `render/renderer.rs`: the bright extract writes the half-resolution `A`
 //! target, every blur pair reads `A`, writes `B` horizontally and back to `A`
 //! vertically, and the composite writes the swapchain — or the

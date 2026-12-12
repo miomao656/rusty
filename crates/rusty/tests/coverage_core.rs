@@ -3674,6 +3674,7 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
         Feature::Exposure,
         Feature::Fxaa,
         Feature::Dof,
+        Feature::Ssao,
         Feature::HotReload,
         Feature::Physics,
         Feature::Audio,
@@ -3685,7 +3686,6 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
     }
     for f in [
         Feature::Taa,
-        Feature::Ssao,
         Feature::Ssr,
         Feature::GpuCulling,
         Feature::ClusteredLighting,

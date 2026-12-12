@@ -200,7 +200,11 @@ impl Gpu {
             sample_count: samples,
             dimension: wgpu::TextureDimension::D2,
             format: self.depth_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            // COPY_SRC: the depth resolve is read back by the pre-pass
+            // condition test; no existing consumer copies from a depth map.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
         })

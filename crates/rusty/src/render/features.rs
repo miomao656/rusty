@@ -144,32 +144,33 @@ impl Feature {
     ///
     /// `requires` answers "could the hardware run it"; this answers "does the
     /// code run it". The two diverge for everything the renderer has not
-    /// implemented — no compute pipeline exists in the workspace, the post
-    /// chain drives bright/blur/composite only, and the ray-tracing and
-    /// mesh-shader paths are absent. [`FeatureGate::active`] folds this in, so
-    /// the gate never claims a technology that cannot run. Flip these to
-    /// `true` as each technology ships.
+    /// implemented — no compute pipeline exists in the workspace, and the
+    /// ray-tracing and mesh-shader paths are absent. [`FeatureGate::active`]
+    /// folds this in, so the gate never claims a technology that cannot run.
+    /// Flip these to `true` as each technology ships.
     pub fn implemented(self) -> bool {
         match self {
             // What the renderer runs today: the bloom/post chain applies
             // exposure, the FXAA resolve antialiases edges, the DoF gather
-            // blurs out-of-focus depth, and these are real CPU-side
+            // blurs out-of-focus depth, the SSAO pass multiplies hemisphere-
+            // kernel occlusion into the scene, and these are real CPU-side
             // subsystems.
-            Feature::Bloom | Feature::Exposure | Feature::Fxaa | Feature::Dof => true,
+            Feature::Bloom | Feature::Exposure | Feature::Fxaa | Feature::Dof | Feature::Ssao => {
+                true
+            }
             Feature::HotReload | Feature::Physics | Feature::Audio => true,
             Feature::GltfImport | Feature::Overlay => true,
             // Hardware paths the renderer does not implement: no compute
-            // pipeline, no RT pipeline, no mesh/task shaders, and no
-            // TAA/SSAO/SSR/DoF shaders. The CPU references (cluster grid,
-            // meshlet clustering, CPU ray traces) exist and are tested, but
-            // they are diagnostics, not the rendering path.
+            // pipeline, no RT pipeline, no mesh/task shaders, and no TAA/SSR
+            // shaders. The CPU references (cluster grid, meshlet clustering,
+            // CPU ray traces) exist and are tested, but they are diagnostics,
+            // not the rendering path.
             Feature::RayTracing
             | Feature::RayQuery
             | Feature::MeshShaders
             | Feature::GpuCulling
             | Feature::ClusteredLighting
             | Feature::Taa
-            | Feature::Ssao
             | Feature::Ssr
             | Feature::GpuParticles
             | Feature::GpuSkinning => false,
@@ -311,6 +312,9 @@ mod tests {
         assert!(!gate.active(Feature::MeshShaders));
         // Bloom is implemented and needs nothing from the hardware: active.
         assert!(gate.active(Feature::Bloom));
+        // So are the rest of the shipped post features.
+        assert!(gate.active(Feature::Dof));
+        assert!(gate.active(Feature::Ssao));
 
         let poor = caps(false, false, false);
         let gate2 = FeatureGate::new(poor);
@@ -323,6 +327,7 @@ mod tests {
         // Unimplemented GPU features are inactive even where compute exists.
         assert!(!gate2.active(Feature::GpuParticles));
         assert!(!gate2.active(Feature::Taa));
+        assert!(!gate2.active(Feature::Ssr));
     }
 
     #[test]

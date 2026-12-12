@@ -94,9 +94,10 @@ watcher.
 | tonemapping: ACES (default), Reinhard, filmic | selectable |
 | FXAA edge antialiasing (console-quality family) | selectable — on in the demo |
 | depth of field (depth-aware gather blur, single-sample depth pre-pass) | selectable — on in the demo |
+| SSAO (hemisphere-kernel occlusion over the depth pre-pass) | selectable |
 | hot reload, physics, audio, glTF import, diagnostic overlay | always on |
 | ray-traced shadows/reflections, ray queries, mesh/task-shader draws | **not implemented** — CPU reference traces exist, are tested, and are diagnostics |
-| GPU culling, clustered lighting, TAA, SSAO, SSR, GPU particles, GPU skinning | **not implemented** — the cluster grid and meshlet clustering are CPU diagnostics; there is no compute pipeline in the workspace |
+| GPU culling, clustered lighting, TAA, SSR, GPU particles, GPU skinning | **not implemented** — the cluster grid and meshlet clustering are CPU diagnostics; there is no compute pipeline in the workspace |
 
 The capability gate (`render::features`) reports what the hardware supports and
 what the engine actually ships (`Feature::implemented`), so "active" always

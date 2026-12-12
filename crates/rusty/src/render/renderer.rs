@@ -1,10 +1,12 @@
 //! The renderer: shadow pass, sky, lit scene, post-processing.
 //!
-//! One frame is four GPU passes:
+//! One frame is a fixed sequence of GPU passes:
 //! 1. directional shadow map (depth only, 2048²),
-//! 2. the procedural sky into the scene target,
-//! 3. the lit scene into the same target,
-//! 4. bloom extract + blur + ACES composite into the swapchain.
+//! 2. the single-sample depth pre-pass (only when DoF or SSAO runs),
+//! 3. the procedural sky and the lit scene in one MSAA pass,
+//! 4. the DoF gather and the SSAO occlusion multiply when enabled,
+//! 5. bloom extract + blur + ACES composite (+ FXAA resolve) into the
+//!    swapchain.
 //!
 //! The HUD is drawn afterwards by [`crate::render::overlay`].
 
@@ -301,6 +303,33 @@ pub struct DoFParams {
 /// would soften the whole image.
 const MAX_COC: f32 = 6.0;
 
+/// SSAO uniform block, mirrored in WGSL (`ssao.wgsl`). The field order must
+/// match exactly; the block is 16 bytes, 16-aligned.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct SsaoParams {
+    /// Hemisphere-kernel sample radius, in pixels.
+    pub radius: f32,
+    /// Occlusion strength; 0 makes the pass pixel-identical to off.
+    pub intensity: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+/// The SSAO noise tile: 16 random unit rotation vectors as f32 pairs (a 4x4
+/// tile, sampled by the shader as `coord & 3`), from a fixed PCG32 seed so
+/// every run and every machine is identical.
+fn ssao_noise_data() -> Vec<f32> {
+    let mut rng = crate::rng::Rng::new(0x55A0_55A0);
+    let mut out = Vec::with_capacity(32);
+    for _ in 0..16 {
+        let angle = rng.f32() * std::f32::consts::TAU;
+        out.push(angle.cos());
+        out.push(angle.sin());
+    }
+    out
+}
+
 /// Shadow uniform block, mirrored in WGSL.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -373,6 +402,19 @@ pub struct Renderer {
     /// are rebuilt when the flag flips, so a runtime toggle is safe (once per
     /// flip, not per frame).
     post_dof_state: bool,
+    /// The SSAO output: full-resolution `scene * occlusion` the post chain
+    /// reads when SSAO runs.
+    pub ssao_texture: wgpu::Texture,
+    pub ssao_view: wgpu::TextureView,
+    pub ssao_pipeline: wgpu::RenderPipeline,
+    pub ssao_layout: wgpu::BindGroupLayout,
+    pub ssao_buffer: wgpu::Buffer,
+    pub ssao_bind_group: wgpu::BindGroup,
+    /// The 4x4 random-rotation tile the hemisphere kernel is oriented by.
+    ssao_noise_view: wgpu::TextureView,
+    /// Whether the post chain currently reads the SSAO output; like
+    /// `post_dof_state`, the bind groups are rebuilt once per flip.
+    post_ssao_state: bool,
     pub depth_view: wgpu::TextureView,
     pub font_view: wgpu::TextureView,
     pub font_sampler: wgpu::Sampler,
@@ -408,6 +450,16 @@ pub struct Renderer {
     /// Circle-of-confusion growth in pixels per world unit from the focus
     /// plane, clamped to [`MAX_COC`].
     pub dof_aperture: f32,
+    /// Whether the screen-space ambient occlusion pass runs. Mirrors
+    /// `PostSettings::ssao_enabled`; off by default, so the pre-SSAO frame
+    /// stays the baseline.
+    pub ssao_enabled: bool,
+    /// Hemisphere-kernel sample radius in pixels; mirrors
+    /// `PostSettings::ssao_radius`.
+    pub ssao_radius: f32,
+    /// How strongly the occlusion term darkens the scene; mirrors
+    /// `PostSettings::ssao_intensity`. 0 is a pixel-identical pass-through.
+    pub ssao_intensity: f32,
     pub vignette: f32,
     pub desaturate: f32,
     /// The sky settings the sky shader reads and the IBL cubemaps are built
@@ -794,6 +846,11 @@ impl Renderer {
         let dof_texture =
             gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
         let dof_view = dof_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // The SSAO output: full-resolution `scene * occlusion`, read by the
+        // post chain when SSAO runs.
+        let ssao_texture =
+            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
+        let ssao_view = ssao_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let msaa_texture = gpu.color_texture(
             size.width,
             size.height,
@@ -1435,6 +1492,161 @@ impl Renderer {
             ],
         });
 
+        // The SSAO pass has its own module and layout: it samples the depth
+        // resolve and the noise tile the post layout has no slot for. The
+        // camera block rides in the global group (group 1), as in the depth
+        // pre-pass.
+        let ssao_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ssao shaders"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "shaders/ssao.wgsl"
+            ))),
+        });
+        let ssao_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ssao layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // The noise tile is only ever `textureLoad`ed: R32Float is
+                // not filterable, and the slot does not need to be.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let ssao_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ssao pipeline layout"),
+            bind_group_layouts: &[Some(&ssao_layout), Some(&global_layout)],
+            immediate_size: 0,
+        });
+        let ssao_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ssao"),
+            layout: Some(&ssao_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &ssao_module,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &ssao_module,
+                entry_point: Some("fs_ssao"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: hdr,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: pipeline_cache.as_ref(),
+        });
+        let ssao_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ssao params"),
+            size: std::mem::size_of::<SsaoParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // The 4x4 random-rotation tile: R32Float pairs from the fixed-seed
+        // PCG32 stream, uploaded once.
+        let ssao_noise_data = ssao_noise_data();
+        let ssao_noise_texture = device.create_texture_with_data(
+            &gpu.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("ssao noise"),
+                size: wgpu::Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(&ssao_noise_data),
+        );
+        let ssao_noise_view =
+            ssao_noise_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let ssao_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssao"),
+            layout: &ssao_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ssao_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&scene_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&depth_resolve_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&ssao_noise_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&materials[0].sampler),
+                },
+            ],
+        });
+
         let mut renderer = Renderer {
             gpu,
             scene_pipeline,
@@ -1486,6 +1698,14 @@ impl Renderer {
             dof_buffer,
             dof_bind_group,
             post_dof_state: false,
+            ssao_texture,
+            ssao_view,
+            ssao_pipeline,
+            ssao_layout,
+            ssao_buffer,
+            ssao_bind_group,
+            ssao_noise_view,
+            post_ssao_state: false,
             depth_view,
             font_view,
             font_sampler,
@@ -1504,6 +1724,9 @@ impl Renderer {
             dof_enabled: false,
             dof_focus: 600.0,
             dof_aperture: 0.8,
+            ssao_enabled: false,
+            ssao_radius: 16.0,
+            ssao_intensity: 1.0,
             vignette: 0.35,
             desaturate: 0.0,
             sky_settings: SkySettings::default(),
@@ -1765,6 +1988,15 @@ impl Renderer {
         self.dof_view = self
             .dof_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        self.ssao_texture = self.gpu.color_texture(
+            self.size.width,
+            self.size.height,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+        );
+        self.ssao_view = self
+            .ssao_texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
         self.msaa_texture = self.gpu.color_texture(
             self.size.width,
             self.size.height,
@@ -1839,8 +2071,11 @@ impl Renderer {
         let device = self.gpu.device.clone();
         let buffer = self.post_buffer.clone();
         let sampler = self.materials[0].sampler.clone();
-        let scene = if self.dof_enabled {
-            // The post chain reads the DoF output when DoF runs.
+        let scene = if self.ssao_enabled {
+            // The post chain reads the SSAO output when SSAO runs.
+            self.ssao_view.clone()
+        } else if self.dof_enabled {
+            // … and the DoF output when only DoF runs.
             self.dof_view.clone()
         } else {
             self.scene_view.clone()
@@ -1904,6 +2139,42 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        // SSAO reads the DoF output when DoF runs (the chain composes
+        // DoF → SSAO → post), else the raw scene.
+        let ssao_input = if self.dof_enabled {
+            self.dof_view.clone()
+        } else {
+            self.scene_view.clone()
+        };
+        let ssao_layout = self.ssao_layout.clone();
+        let ssao_buffer = self.ssao_buffer.clone();
+        let ssao_noise = self.ssao_noise_view.clone();
+        self.ssao_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssao"),
+            layout: &ssao_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ssao_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&ssao_input),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&depth_resolve),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&ssao_noise),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
                     resource: wgpu::BindingResource::Sampler(&sampler),
                 },
             ],
@@ -2324,7 +2595,9 @@ impl Renderer {
         // already world-space, so only the camera/light globals are bound.
         // Draws the main pass would skip are skipped here too, so depth and
         // colour agree.
-        if self.dof_enabled {
+        // The condition covers every depth consumer — DoF and SSAO today,
+        // SSR later (leave room).
+        if self.dof_enabled || self.ssao_enabled {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth resolve"),
                 color_attachments: &[],
@@ -2415,6 +2688,14 @@ impl Renderer {
             }
         }
 
+        // The post chain's input flips with the SSAO/DoF toggles; rebuild the
+        // bind groups once per flip, before any pass this frame reads them.
+        if self.dof_enabled != self.post_dof_state || self.ssao_enabled != self.post_ssao_state {
+            self.rebuild_post_bind_group();
+            self.post_dof_state = self.dof_enabled;
+            self.post_ssao_state = self.ssao_enabled;
+        }
+
         // ---- pass 2b: depth of field ----------------------------------------
         // Gathers over the resolved scene colour, weighted by a circle of
         // confusion from the pre-pass depth. The post chain reads this output
@@ -2451,11 +2732,39 @@ impl Renderer {
             pass.set_bind_group(0, &self.dof_bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        // The post chain reads the DoF output when it runs; a runtime toggle
-        // rebuilds the bind groups (once per flip, not per frame).
-        if self.dof_enabled != self.post_dof_state {
-            self.rebuild_post_bind_group();
-            self.post_dof_state = self.dof_enabled;
+
+        // ---- pass 2c: SSAO ----------------------------------------------
+        // Hemisphere-kernel occlusion from the pre-pass depth, written as
+        // `scene * occlusion` into its own full-res target; the post chain
+        // reads it when SSAO runs (see `rebuild_post_bind_group`).
+        if self.ssao_enabled {
+            let ssao_params = SsaoParams {
+                radius: self.ssao_radius,
+                intensity: self.ssao_intensity,
+                near: view.camera.near,
+                far: view.camera.far,
+            };
+            queue.write_buffer(&self.ssao_buffer, 0, bytemuck::bytes_of(&ssao_params));
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ssao"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.ssao_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.ssao_pipeline);
+            pass.set_bind_group(0, &self.ssao_bind_group, &[]);
+            pass.set_bind_group(1, &self.global_bind_group, &[]);
+            pass.draw(0..3, 0..1);
         }
 
         // ---- pass 3: bloom + composite -------------------------------------
@@ -2791,6 +3100,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<SkyUniform>(), 64 + 16 * 10);
         assert_eq!(std::mem::size_of::<IblUniform>(), 16);
         assert_eq!(std::mem::size_of::<PostUniform>(), 32);
+        // radius + intensity + near + far.
+        assert_eq!(std::mem::size_of::<SsaoParams>(), 16);
         assert_eq!(std::mem::size_of::<ShadowUniform>(), 64);
         for size in [
             std::mem::size_of::<CameraUniform>(),
@@ -2800,6 +3111,7 @@ mod tests {
             std::mem::size_of::<SkyUniform>(),
             std::mem::size_of::<IblUniform>(),
             std::mem::size_of::<PostUniform>(),
+            std::mem::size_of::<SsaoParams>(),
             std::mem::size_of::<ShadowUniform>(),
         ] {
             assert_eq!(size % 16, 0, "size {size} is not 16-byte aligned");
@@ -2863,5 +3175,21 @@ mod tests {
         // position vec3 + radius f32 + color vec3 + intensity f32.
         assert_eq!(std::mem::size_of::<PointLightGpu>(), 32);
         assert_eq!(std::mem::size_of::<[[f32; 8]; 16]>(), 16 * 32);
+    }
+
+    /// The SSAO noise tile is deterministic (fixed PCG32 seed) and every
+    /// texel is a unit rotation vector.
+    #[test]
+    fn ssao_noise_tile_is_deterministic_unit_rotation() {
+        let a = ssao_noise_data();
+        assert_eq!(a, ssao_noise_data(), "the tile must be deterministic");
+        assert_eq!(a.len(), 32, "16 texels of two components");
+        for pair in a.chunks(2) {
+            let len = (pair[0] * pair[0] + pair[1] * pair[1]).sqrt();
+            assert!((len - 1.0).abs() < 1e-6, "unit vector, got {len}");
+            assert!(pair[0].abs() <= 1.0 && pair[1].abs() <= 1.0);
+        }
+        // Not every texel identical — the tile must actually vary.
+        assert!(a[0] != a[2] || a[1] != a[3]);
     }
 }

@@ -113,6 +113,16 @@ Keep a Changelog; the versioning follows SemVer.
   a depth-of-field gather blur driven by a single-sample depth pre-pass — both
   selectable, both on in the demo. `Feature::Fxaa` and `Feature::Dof` are
   implemented; the gate reports them active.
+- **SSAO.** Screen-space ambient occlusion (`shaders/ssao.wgsl`): a 16-tap
+  golden-angle hemisphere kernel over the single-sample depth pre-pass, with
+  normals from screen-space depth derivatives and per-pixel rotation from a
+  deterministic 4×4 PCG32 noise tile. Decision (a): the pass writes
+  `scene*occlusion` into its own full-resolution target and the post chain
+  flips its input to it, composing over the DoF output when both run; the
+  depth pre-pass now runs for `dof_enabled || ssao_enabled`.
+  `Renderer::ssao_enabled/ssao_radius/ssao_intensity` mirror the
+  `PostSettings` knobs, and intensity 0 is a pixel-identical pass-through.
+  `Feature::Ssao` is implemented; the gate reports it active.
 - **Serialized pipeline cache.** `Renderer::with_pipeline_cache` and
   `Renderer::pipeline_cache_data()` persist compiled pipelines across runs,
   feature-gated per adapter and degradable to `None` when the device lacks
@@ -128,6 +138,10 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Changed
 
+- **Stale feature lists fixed.** The README table and `docs/architecture.md`
+  listed SSAO (and, in architecture.md, DoF and FXAA — flagged stale in
+  `AGENTS.md`) as unimplemented; both now report the shipped set. Fixed in
+  the same turn as the SSAO lane that made them stale.
 - **Documentation consolidated.** The eight lane specs the rework was built
   from move to `docs/archive/lane-specs/` with a README that says what they
   were and what supersedes them; their design knowledge is rewritten against
@@ -200,7 +214,7 @@ Keep a Changelog; the versioning follows SemVer.
     "active" always means "runs" — the gate no longer claims ray tracing,
     TAA, SSAO, SSR, GPU particles, GPU skinning or clustered lighting, which
     the renderer does not implement. (FXAA and DoF shipped afterwards in this
-    same unreleased cycle and are claimed active.)
+    same unreleased cycle — and now SSAO — are claimed active.)
   - **Editor:** windowed clicks were reported at (0,0) (last cursor
     position now rides `PointerButton`); the viewport readback violated
     wgpu's 256-byte row alignment at arbitrary window widths and fed BGRA
