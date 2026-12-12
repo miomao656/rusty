@@ -68,6 +68,13 @@ step "tests" capture tests env RUST_TEST_THREADS=1 cargo test --workspace
 # editor needs `--all-targets`, because its integration tests are what cover the
 # library target and `--lib` alone would never run them.
 if [ "$FAST" -eq 0 ]; then
+    # A previous run — especially one that crashed — can leave stale
+    # instrumented state or profraws in the coverage target dir, and the
+    # next run merges them with the new build and reports phantom misses
+    # (two false failures in one session; the tool's own `clean` leaves
+    # the instrumented build behind). The directory is a derived build
+    # cache: cargo-llvm-cov rebuilds it from scratch.
+    step "coverage-clean" rm -rf target/llvm-cov-target
     step "coverage-rusty" capture coverage-rusty \
         env RUST_TEST_THREADS=1 cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only
     step "coverage-editor" capture coverage-editor \
