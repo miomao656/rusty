@@ -44,6 +44,16 @@ Keep a Changelog; the versioning follows SemVer.
   wave phase (`waterphase=`). Foliage icosahedrons move from the
   subdivisions-0 workaround shell to subdivisions 1, safe since the ico
   pushback fix (`e31c3b7`); tree positions — and `treehash` — are unchanged.
+- **`examples/walk` Android port.** The example builds as an Android cdylib
+  (`libmain.so`, winit's NativeActivity path, `android_main` entry) and runs
+  the same `App` — windowed loop, simulation and evidence unchanged, stdout
+  goes to logcat. Touch replaces mouse and keyboard through `touch.rs`, a
+  pure, unit-tested state machine: the left half is a virtual move stick
+  (120 px radius, clamped to unit length) folded into the gamepad axes the
+  player already reads, right-half drags accumulate look deltas, and a
+  right-half tap (< 16 px, < 0.3 s) jumps; multi-touch tracks finger ids
+  independently. The desktop behaviour is byte-identical — the touch wiring
+  is cfg-gated out of desktop builds.
 - **Seam layer.** `plugin::Plugin` and `PluginRegistry` for extension;
   `render::passes::RenderPass` with stage-ordered graph placement;
   `render::features::Feature` and `FeatureGate` for GPU capability negotiation;

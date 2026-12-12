@@ -6,8 +6,19 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+# The Android build links this crate as the `libmain` cdylib winit's
+# NativeActivity path expects (`android_main` entry); the rlib lets the
+# desktop binary link the same source. See src/lib.rs.
+[lib]
+name = "main"
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 rusty = { workspace = true }
-winit = { workspace = true }
+# `android-native-activity` is inert on desktop (winit's android-activity
+# dependency is target-gated to Android) and required there: without it
+# android-activity 0.6 refuses to compile ("Either game-activity or
+# native-activity must be enabled"). Only walk's graph enables it.
+winit = { workspace = true, features = ["android-native-activity"] }
 [lints]
 workspace = true

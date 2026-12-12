@@ -32,6 +32,17 @@ export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 
 - `cargo-llvm-cov` lives in `$HOME/.cargo/bin` (CI pins 0.9.4; local version
   unchecked).
+- **Two same-version toolchains are installed** (`stable-aarch64-apple-darwin`
+  and the repo-pinned `1.100.1-aarch64-apple-darwin`, both rustc 1.100.1).
+  `rustup target add` installs into the **active** (pinned) toolchain only;
+  prepending `$HOME/.rustup/toolchains/stable-.../bin` to PATH bypasses the pin
+  and its rustc **lacks extra targets** (this broke the first Android
+  cross-build). For Android builds use the rustup shim (`cargo` from
+  `/opt/homebrew/opt/rustup/bin`) without prepending any toolchain bin.
+  Android lane: `ANDROID_NDK_HOME=$ANDROID_NDK_HOME`,
+  `cargo-ndk` 4.1.2, target `aarch64-linux-android` installed; winit needs
+  the `android-native-activity` feature (walk enables it; plain `-p rusty`
+  builds fail on android-activity without it).
 - The editor renders the scene on **wgpu 31** and egui on **wgpu 30.0.2**
   (egui-wgpu 0.38), bridged through the CPU. That split is upstream's timing
   (emilk/egui#9018, open): **watch the issue, do not fork, do not "fix" it.**
