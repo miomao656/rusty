@@ -1,8 +1,34 @@
 # Ledger — engine agentic work
 
-Campaign: **FPS walkthrough** (goal-4426db66) — fully working engine, editor
-and demo: FPS-like movement through a scene with forest, stream, house, sky
-and animals. ≥95% coverage. **Full `./verify.sh` before any commit.**
+Campaign 2: **photorealistic landscape + modern techniques + perf scaling**
+(goal-9aa8c554) — splat-mapped procedural terrain, IBL sky, SSAO/SSR/TAA,
+GPU techniques where wgpu 31 allows (verify RT first; honest gate if
+upstream-blocked), vegetation + water in the demo, quality presets +
+resolution/dynamic-resolution scaling. ≥95% coverage. **Full `./verify.sh`
+before any commit.** Pixel discipline: engine-wide shader changes (IBL,
+splats) refresh session-local baselines — demo tests are size/evidence-based.
+
+Cards (serial, one writer; Lead reviews + re-runs every gate):
+
+| # | task | lane | status | acceptance | notes |
+|---|------|------|--------|------------|-------|
+| P1 | Engine `terrain.rs` — seeded heightfield (fbm+ridged via asset::texture noise reuse), height/normal/splat-weight APIs, MeshBuilder output; unit tests | impl-terrain | pending | `cargo test -p rusty terrain` green ≥8 tests; coverage ≥95%; clippy/fmt | no rendering yet (P2); collider deferred |
+| P2 | Splat-mapped terrain rendering — scene shader splat blend (4 TexId albedo+normal), normal mapping, terrain draw path | impl-splat | pending | pixel-effect test on/off; uniform-size tests; terrain renders in a test scene | shader change = engine-wide: baselines refresh |
+| P3 | IBL — wire sky.rs irradiance/prefiltered cubemaps into scene ambient+specular; SkyUniform drives GPU sky colors (un-hardcode) | impl-ibl | pending | IBL on/off pixel test; SkySettings→GPU test | fixes known overclaim (sky.wgsl hardcoded) |
+| P4 | SSAO — deferred lane #1, decision (a): post-chain reads full-res occlusion from depth_resolve_texture; wire ssao_* knobs; gate Ssao→implemented + gate tests move | impl-ssao | pending | occlusion visible in pixel test; gate lists move same turn | |
+| P5 | SSR — deferred lane #2: ray-march depth + history/blur; gate Ssr→implemented | impl-ssr | pending | | |
+| P6 | TAA — velocity-buffer decision: **velocity pass** (recorded decision; clamping ghosts the demo's motion) + jitter integration (shadow fit/overlay); gate Taa→implemented | impl-taa | pending | every baseline changes — stats/non-black only | |
+| P7 | Compute foundation + GPU particles + skinning + culling + clustered lighting (deferred lane #4) | impl-compute | pending | may split into P7a foundation + P7b quadfecta | zero compute today |
+| P8 | RT / mesh shaders — **verify wgpu 31 RT support first**; if upstream-blocked, honest gate + recorded upstream block (no faking) | impl-rt | pending | | |
+| P9 | Demo photorealistic landscape — terrain + vegetation scatter (instanced trees/rocks/grass + wind) + water body + atmosphere; new `landscape` preset + evidence | impl-landscape | pending | preset renders; evidence line; tests | assembles P1-P7 |
+| P10 | Performance scaling — quality presets (res scale, shadow size, bloom iters, TAA/SSR/SSAO toggles, vegetation density), dynamic resolution (frame-time adaptive), runtime UI toggles; evidence prints quality + frame ms | impl-scaling | pending | preset switch test; dyn-res converges test | |
+| P11 | Final docs/ledger/verify/commit | lead | pending | verify 19/19 (or new gate count) | |
+
+## Campaign 1 history (closed 2026-12-12)
+
+Campaign: **FPS walkthrough** (goal-4426db66, COMPLETE) — fully working engine, editor
+and demo: FPS-like movement through a scene with forest, stream, house, sky,
+mountains and animals. ≥95% coverage. **Full `./verify.sh` before any commit.**
 
 State at campaign start: branch `perf/frame-assembly` @ `6b6a38e` (9 ahead of
 `main`), tree clean, verify 18/18 (rusty 98.62%, editor 95.09%, 844 tests).

@@ -26,6 +26,9 @@
 //!   level geometry.
 //! - [`player`] a CPU-only first-person player controller: input → look,
 //!   move, jump and view bob through the rapier capsule character controller.
+//! - [`terrain`] a seeded procedural heightfield: height, normal, slope and
+//!   splat-weight queries over a PCG32-seeded fbm/ridged field, plus a
+//!   shared-vertex mesh output for the renderer.
 //! - [`audio`] a cpal mixer over a synthesised sound bank.
 //! - [`jobs`], [`time`], [`input`] the supporting systems.
 //!
@@ -49,6 +52,7 @@ pub mod render;
 pub mod rng;
 pub mod scene;
 pub mod settings;
+pub mod terrain;
 pub mod time;
 
 pub use crate::engine::Engine;

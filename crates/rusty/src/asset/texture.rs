@@ -30,7 +30,8 @@ fn fract(x: f32) -> f32 {
 
 /// Shared internal noise primitives. Every function here is periodic
 /// (tileable) and seeded per material, so all textures are deterministic.
-mod noise {
+/// Crate-visible: `crate::terrain` reuses `fbm`/`ridged` for its heightfield.
+pub(crate) mod noise {
     use super::{clamp01, mix};
 
     /// Deterministic integer hash of a lattice point, returning a value in 0..1.

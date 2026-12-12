@@ -7,6 +7,12 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Terrain.** `rusty::terrain`: a seeded procedural heightfield —
+  PCG32-seeded fbm/ridged noise (reusing the texture noise toolkit),
+  bilinear height queries, central-difference normals, slope and
+  `[grass, rock, dirt, snow]` splat weights, an optional flat spawn plaza
+  (`flatten`), and a shared-vertex `MeshBuilder` output with world-XY uv.
+  Rendering lands in a later card; the data and mesh side is unit-tested.
 - **Workspace layout.** `crates/rusty` (library), `crates/editor` (binary),
   `examples/{cube,particles,animation,raytracing,demo}` (binaries).
 - **`examples/walk`.** First-person walkthrough driven by
