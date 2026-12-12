@@ -369,6 +369,51 @@ fn the_fxaa_resolve_changes_edged_frames_when_enabled() {
     assert_ne!(off1, on, "FXAA changed the edged frame");
 }
 
+/// The DoF pass runs only when enabled: the same frame renders identically
+/// with the flag off across two calls, and the gather blur changes a frame
+/// whose subject sits far from the focus plane.
+#[test]
+fn the_dof_pass_blurs_out_of_focus_frames_when_enabled() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let (mesh, material) = cube_draw(&mut renderer);
+
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.push(Draw {
+        mesh,
+        material,
+        model: Mat4::IDENTITY,
+    });
+    view.lights.push(PointLightGpu {
+        position: Vec3::new(0.0, 0.0, 40.0),
+        radius: 200.0,
+        color: [1.0, 0.5, 0.2],
+        intensity: 4000.0,
+    });
+
+    // Off: renders, and renders the same frame twice identically.
+    renderer.dof_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off1 = renderer.readback_offscreen().expect("offscreen target");
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off2 = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(off1, off2, "the disabled DoF is fully deterministic");
+    assert!(brightness(&off1) > 0, "the frame is entirely black");
+
+    // On: the cube sits a few units from the camera while the focus plane is
+    // at the 600-unit default, so the gather blur changes the frame.
+    renderer.dof_enabled = true;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let on = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&on) > 0, "the DoF frame is entirely black");
+    assert_ne!(off1, on, "DoF changed the out-of-focus frame");
+}
+
 /// Draws that name a mesh or a material the renderer does not have are skipped
 /// instead of failing the frame.
 #[test]

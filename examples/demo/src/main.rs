@@ -49,12 +49,13 @@
 //!   coverage drives the water's roughness, so the two paths give different water.
 //! - [`rusty::render::post`] is the post stack: bright extract, separable bloom
 //!   on the embers and the sun, a selectable tonemap (ACES, Reinhard or
-//!   filmic), and the FXAA edge-antialiasing resolve. The renderer's composite
-//!   pass applies exposure, bloom, vignette and the tonemap the demo selects,
-//!   and the FXAA resolve runs when the settings enable it; TAA, SSAO, SSR and
-//!   DoF have no shader in this engine, so the demo does not claim them — the
-//!   [`rusty::render::post::PostChain`] it builds is a description, not a
-//!   list of passes the renderer runs.
+//!   filmic), the depth-of-field gather blur and the FXAA edge-antialiasing
+//!   resolve. The renderer's composite pass applies exposure, bloom, vignette
+//!   and the tonemap the demo selects; the DoF and FXAA resolves run when the
+//!   settings enable them (the demo focuses DoF on each preset's look-at
+//!   target); TAA, SSAO and SSR have no shader in this engine, so the demo
+//!   does not claim them — the [`rusty::render::post::PostChain`] it builds is
+//!   a description, not a list of passes the renderer runs.
 //! - [`rusty::render::overlay`] draws the diagnostic overlay: the cluster grid,
 //!   the cascade splits, the light radii and the camera frustum.
 //! - [`rusty::render::profiler`] times the simulate, upload, render and overlay
@@ -1000,12 +1001,25 @@ impl Demo {
                 ..PostSettings::default()
             };
         }
+        // Focus on the preset's look-at target: this scene's scale is
+        // hundreds to thousands of units, so a fixed focus would leave the
+        // Pool and Colonnade presets entirely out of focus. The aperture is
+        // tuned to the scale — ~400 units off focus reaches the shader's
+        // 6 px maximum radius.
+        if post.dof_enabled {
+            let (eye, target) = args.preset.pose();
+            post.dof_focus = eye.dist(target);
+            post.dof_aperture = 0.003;
+        }
         engine.renderer.exposure = post.exposure;
         engine.renderer.bloom_threshold = post.bloom_threshold;
         engine.renderer.bloom_intensity = post.bloom_intensity;
         engine.renderer.bloom_iterations = post.bloom_iterations;
         engine.renderer.tonemap_mode = post.tonemap.mode();
         engine.renderer.fxaa_enabled = post.fxaa_enabled;
+        engine.renderer.dof_enabled = post.dof_enabled;
+        engine.renderer.dof_focus = post.dof_focus;
+        engine.renderer.dof_aperture = post.dof_aperture;
         engine.renderer.vignette = post.vignette;
         engine.renderer.desaturate = post.desaturate;
 
@@ -2307,6 +2321,10 @@ fn print_evidence(demo: &Demo, frames: u32, sim_time: f32, avg_ms: f64, worst_ms
         sim_time,
         if demo.no_post {
             "off"
+        } else if demo.post.dof_enabled && demo.post.fxaa_enabled {
+            "dof+bright+blur+composite+fxaa"
+        } else if demo.post.dof_enabled {
+            "dof+bright+blur+composite"
         } else if demo.post.fxaa_enabled {
             "bright+blur+composite+fxaa"
         } else {

@@ -166,6 +166,27 @@ pub struct PostUniform {
     pub tonemap_mode: u32,
 }
 
+/// DoF uniform block, mirrored in WGSL (`dof.wgsl`). The field order must
+/// match exactly; the three trailing scalars pad the block to 32 bytes.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct DoFParams {
+    pub focus: f32,
+    pub aperture: f32,
+    pub near: f32,
+    pub far: f32,
+    /// Maximum circle-of-confusion radius, in output pixels.
+    pub max_coc: f32,
+    pub _pad0: f32,
+    pub _pad1: f32,
+    pub _pad2: f32,
+}
+
+/// The DoF shader's maximum circle-of-confusion radius, in output pixels.
+/// Kept small: the demo renders small frames in tests, where a large radius
+/// would soften the whole image.
+const MAX_COC: f32 = 6.0;
+
 /// Shadow uniform block, mirrored in WGSL.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -220,6 +241,24 @@ pub struct Renderer {
     pub fxaa_view: wgpu::TextureView,
     pub fxaa_pipeline: wgpu::RenderPipeline,
     pub fxaa_bind_group: wgpu::BindGroup,
+    /// Single-sample depth written by the pre-pass; DoF (and later SSAO/SSR)
+    /// sample it. MSAA depth can be neither resolved nor sampled, hence the
+    /// fragment-less pre-pass instead of a resolve.
+    pub depth_resolve_texture: wgpu::Texture,
+    pub depth_resolve_view: wgpu::TextureView,
+    pub depth_pipeline: wgpu::RenderPipeline,
+    /// The DoF output: full-resolution linear colour the post chain reads
+    /// when DoF runs.
+    pub dof_texture: wgpu::Texture,
+    pub dof_view: wgpu::TextureView,
+    pub dof_pipeline: wgpu::RenderPipeline,
+    pub dof_layout: wgpu::BindGroupLayout,
+    pub dof_buffer: wgpu::Buffer,
+    pub dof_bind_group: wgpu::BindGroup,
+    /// Whether the post chain currently reads the DoF output; the bind groups
+    /// are rebuilt when the flag flips, so a runtime toggle is safe (once per
+    /// flip, not per frame).
+    post_dof_state: bool,
     pub depth_view: wgpu::TextureView,
     pub font_view: wgpu::TextureView,
     pub font_sampler: wgpu::Sampler,
@@ -248,6 +287,13 @@ pub struct Renderer {
     pub tonemap_mode: u32,
     /// Whether the FXAA edge-antialiasing resolve runs after the composite.
     pub fxaa_enabled: bool,
+    /// Whether the depth-of-field pass runs.
+    pub dof_enabled: bool,
+    /// Focus distance in world units; what lands in focus stays sharp.
+    pub dof_focus: f32,
+    /// Circle-of-confusion growth in pixels per world unit from the focus
+    /// plane, clamped to [`MAX_COC`].
+    pub dof_aperture: f32,
     pub vignette: f32,
     pub desaturate: f32,
 }
@@ -481,6 +527,16 @@ impl Renderer {
         let fxaa_texture =
             gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
         let fxaa_view = fxaa_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // Single-sample depth for the DoF pre-pass: MSAA depth can be neither
+        // resolved nor sampled, so a fragment-less pass writes this directly.
+        let depth_resolve_texture = gpu.depth_texture(size.width, size.height, 1);
+        let depth_resolve_view =
+            depth_resolve_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // The DoF output: full-resolution linear colour, read by the post
+        // chain when DoF runs.
+        let dof_texture =
+            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
+        let dof_view = dof_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let msaa_texture = gpu.color_texture(
             size.width,
             size.height,
@@ -793,6 +849,42 @@ impl Renderer {
             multiview_mask: None,
             cache: pipeline_cache.as_ref(),
         });
+        // The depth-resolve pre-pass: the scene's vertex stage with no
+        // fragment stage and no colour targets, writing single-sample depth.
+        // The scene's vertices are already world-space, so the pre-pass needs
+        // only the camera/light globals — no material bindings.
+        let depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("depth resolve"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("depth resolve layout"),
+                    bind_group_layouts: &[Some(&global_layout)],
+                    immediate_size: 0,
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &scene_module,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(vertex_layout())],
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: gpu.depth_format,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: pipeline_cache.as_ref(),
+        });
 
         let shadow_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shadow shaders"),
@@ -958,6 +1050,118 @@ impl Renderer {
         // target, so unlike the bloom passes it renders in the swapchain format.
         let fxaa_pipeline = mk_post("fxaa", "fs_fxaa", gpu.surface_format);
 
+        // The DoF pass has its own module and layout: it samples a depth
+        // texture the post layout has no slot for.
+        let dof_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("dof shaders"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "shaders/dof.wgsl"
+            ))),
+        });
+        let dof_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("dof layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let dof_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("dof pipeline layout"),
+            bind_group_layouts: &[Some(&dof_layout)],
+            immediate_size: 0,
+        });
+        let dof_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("dof"),
+            layout: Some(&dof_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &dof_module,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &dof_module,
+                entry_point: Some("fs_dof"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: hdr,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: pipeline_cache.as_ref(),
+        });
+        let dof_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dof params"),
+            size: std::mem::size_of::<DoFParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let dof_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("dof"),
+            layout: &dof_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: dof_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&scene_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&depth_resolve_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&materials[0].sampler),
+                },
+            ],
+        });
+
         let mut renderer = Renderer {
             gpu,
             scene_pipeline,
@@ -999,6 +1203,16 @@ impl Renderer {
             fxaa_view,
             fxaa_pipeline,
             fxaa_bind_group,
+            depth_resolve_texture,
+            depth_resolve_view,
+            depth_pipeline,
+            dof_texture,
+            dof_view,
+            dof_pipeline,
+            dof_layout,
+            dof_buffer,
+            dof_bind_group,
+            post_dof_state: false,
             depth_view,
             font_view,
             font_sampler,
@@ -1014,6 +1228,9 @@ impl Renderer {
             bloom_iterations: 1,
             tonemap_mode: 0,
             fxaa_enabled: false,
+            dof_enabled: false,
+            dof_focus: 600.0,
+            dof_aperture: 0.8,
             vignette: 0.35,
             desaturate: 0.0,
         };
@@ -1150,6 +1367,19 @@ impl Renderer {
         self.fxaa_view = self
             .fxaa_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        self.depth_resolve_texture = self.gpu.depth_texture(self.size.width, self.size.height, 1);
+        self.depth_resolve_view = self
+            .depth_resolve_texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        self.dof_texture = self.gpu.color_texture(
+            self.size.width,
+            self.size.height,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+        );
+        self.dof_view = self
+            .dof_texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
         self.msaa_texture = self.gpu.color_texture(
             self.size.width,
             self.size.height,
@@ -1224,7 +1454,12 @@ impl Renderer {
         let device = self.gpu.device.clone();
         let buffer = self.post_buffer.clone();
         let sampler = self.materials[0].sampler.clone();
-        let scene = self.scene_view.clone();
+        let scene = if self.dof_enabled {
+            // The post chain reads the DoF output when DoF runs.
+            self.dof_view.clone()
+        } else {
+            self.scene_view.clone()
+        };
         let bloom_a = self.bloom_a_view.clone();
         let bloom_b = self.bloom_b_view.clone();
         let fxaa = self.fxaa_view.clone();
@@ -1260,6 +1495,34 @@ impl Renderer {
         self.post_bind_bloom_a = make("post bloom a", &bloom_a, &bloom_a);
         self.post_bind_bloom_b = make("post bloom b", &bloom_b, &bloom_b);
         self.fxaa_bind_group = make("post fxaa", &fxaa, &bloom_a);
+        // DoF reads the raw scene — not the post chain's input — and the
+        // pre-pass depth.
+        let raw_scene = self.scene_view.clone();
+        let depth_resolve = self.depth_resolve_view.clone();
+        let dof_layout = self.dof_layout.clone();
+        let dof_buffer = self.dof_buffer.clone();
+        self.dof_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("dof"),
+            layout: &dof_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: dof_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&raw_scene),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&depth_resolve),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
     }
 
     /// The serialized pipeline cache, for persisting between runs. `None`
@@ -1540,6 +1803,44 @@ impl Renderer {
             }
         }
 
+        // ---- pass 1b: depth resolve pre-pass ------------------------------
+        // A fragment-less run of the same geometry into single-sample depth:
+        // MSAA depth can be neither resolved nor sampled, and DoF (and later
+        // SSAO/SSR) need one sample per pixel. The scene's vertices are
+        // already world-space, so only the camera/light globals are bound.
+        // Draws the main pass would skip are skipped here too, so depth and
+        // colour agree.
+        if self.dof_enabled {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("depth resolve"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_resolve_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.depth_pipeline);
+            pass.set_bind_group(0, &self.global_bind_group, &[]);
+            for draw in view.draws.iter() {
+                let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
+                    continue;
+                };
+                if self.materials.get(draw.material as usize).is_none() {
+                    continue;
+                }
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            }
+        }
+
         // ---- pass 2: sky then scene into the MSAA target, one pass ----------
         {
             // The sky writes no depth and draws first, so sky and scene share
@@ -1598,6 +1899,49 @@ impl Renderer {
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
+        }
+
+        // ---- pass 2b: depth of field ----------------------------------------
+        // Gathers over the resolved scene colour, weighted by a circle of
+        // confusion from the pre-pass depth. The post chain reads this output
+        // when DoF runs (see `rebuild_post_bind_group`).
+        if self.dof_enabled {
+            let dof_params = DoFParams {
+                focus: self.dof_focus,
+                aperture: self.dof_aperture,
+                near: view.camera.near,
+                far: view.camera.far,
+                max_coc: MAX_COC,
+                _pad0: 0.0,
+                _pad1: 0.0,
+                _pad2: 0.0,
+            };
+            queue.write_buffer(&self.dof_buffer, 0, bytemuck::bytes_of(&dof_params));
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("dof"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.dof_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.dof_pipeline);
+            pass.set_bind_group(0, &self.dof_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        // The post chain reads the DoF output when it runs; a runtime toggle
+        // rebuilds the bind groups (once per flip, not per frame).
+        if self.dof_enabled != self.post_dof_state {
+            self.rebuild_post_bind_group();
+            self.post_dof_state = self.dof_enabled;
         }
 
         // ---- pass 3: bloom + composite -------------------------------------

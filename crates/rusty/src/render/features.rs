@@ -152,9 +152,10 @@ impl Feature {
     pub fn implemented(self) -> bool {
         match self {
             // What the renderer runs today: the bloom/post chain applies
-            // exposure and the FXAA resolve, and these are real CPU-side
+            // exposure, the FXAA resolve antialiases edges, the DoF gather
+            // blurs out-of-focus depth, and these are real CPU-side
             // subsystems.
-            Feature::Bloom | Feature::Exposure | Feature::Fxaa => true,
+            Feature::Bloom | Feature::Exposure | Feature::Fxaa | Feature::Dof => true,
             Feature::HotReload | Feature::Physics | Feature::Audio => true,
             Feature::GltfImport | Feature::Overlay => true,
             // Hardware paths the renderer does not implement: no compute
@@ -170,7 +171,6 @@ impl Feature {
             | Feature::Taa
             | Feature::Ssao
             | Feature::Ssr
-            | Feature::Dof
             | Feature::GpuParticles
             | Feature::GpuSkinning => false,
         }

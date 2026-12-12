@@ -62,8 +62,9 @@ One rendered frame (`Engine::frame`):
    `update` once per frame.
 3. **Render.** The built-in passes run: one fitted orthographic shadow map,
    the sky, the scene (flat forward lighting, up to 16 lights), and the post
-   chain (bright extract, separable bloom, tonemap, vignette, exposure, and
-   the FXAA resolve when enabled), then
+   chain (depth-of-field when enabled — driven by a single-sample depth
+   pre-pass — bright extract, separable bloom, tonemap, vignette, exposure,
+   and the FXAA resolve when enabled), then
    the HUD overlay. The engine's own world→scene-view assembly
    (`Renderer::scene_view`) is a documented placeholder returning an empty
    view — every real consumer (the examples, the editor) builds its own

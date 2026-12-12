@@ -3673,6 +3673,7 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
         Feature::Bloom,
         Feature::Exposure,
         Feature::Fxaa,
+        Feature::Dof,
         Feature::HotReload,
         Feature::Physics,
         Feature::Audio,
@@ -3683,7 +3684,6 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
         assert!(gate.active(f), "{f:?} is implemented and should be on");
     }
     for f in [
-        Feature::Dof,
         Feature::Taa,
         Feature::Ssao,
         Feature::Ssr,
