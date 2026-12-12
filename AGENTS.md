@@ -314,6 +314,8 @@ through agent harness subagents or directly, under the same review gate.
 
 1. Merge `perf/frame-assembly` to `main`? (15 commits, clean, 19/19.)
 2. Push `main` / the branch to `origin`? (Not done; needs approval.)
-3. Android lane on the Android test device (extension, user-chosen 2026-12-12): NDK
-   cross-build + APK harness + touch FPS controls — next up after the
-   desktop campaign (goal goal-4426db66) completed.
+3. Android lane on the Android test device (extension, user-chosen 2026-12-12):
+   **done on device** — `sh tools/make_android_apk.sh` builds the signed
+   APK from `examples/walk/android/AndroidManifest.xml`; installed and
+   running on the Android test device (landscape, full world, live sim). Touch: left-half
+   stick, right-half look, right-half tap jumps.
