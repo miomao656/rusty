@@ -1,0 +1,305 @@
+# AGENTS.md — rusty engine
+
+Guide for any agent (human or AI) working in this repo. Everything here was
+verified against the tree on **2026-12-12** at branch `perf/frame-assembly`
+(`edd3167`). Where this file and the code disagree, **trust the code**.
+
+## What this is
+
+A Rust 3D game engine workspace: `rusty` (the engine library, wgpu 31),
+`editor` (egui scene editor, dual wgpu 30/31 tree), and five example binaries
+(`cube`, `particles`, `animation`, `raytracing`, `demo`). Edition 2024,
+toolchain pinned to **1.100.1** (`rust-toolchain.toml`). No downloads, no
+committed binary assets — every texture, font glyph and sound clip is
+generated in code at startup (`docs/subsystems.md`).
+
+**Current state (verified):** branch `perf/frame-assembly`, 8 commits ahead of
+`main` (`989b295`), tree clean, `./verify.sh` → 18/18 PASS (rusty line
+coverage 98.62%, editor 95.09%, 844 tests, fmt + clippy `-D warnings` clean).
+Not merged, not pushed — both await the user's explicit approval.
+
+**Read before any lane:** `HANDOFF.md` (state snapshot + open decisions) and
+`docs/deferred-work.md` (the authoritative backlog). This file does not repeat
+them; it tells you how to work here.
+
+## Environment
+
+```sh
+# cargo is a rustup shim via Homebrew; the repo pin resolves automatically.
+# If your shell lacks cargo, prepend the pinned toolchain:
+export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
+```
+
+- `cargo-llvm-cov` lives in `$HOME/.cargo/bin` (CI pins 0.9.4; local version
+  unchecked).
+- The editor renders the scene on **wgpu 31** and egui on **wgpu 30.0.2**
+  (egui-wgpu 0.38), bridged through the CPU. That split is upstream's timing
+  (emilk/egui#9018, open): **watch the issue, do not fork, do not "fix" it.**
+
+## Commands
+
+| What | Command |
+| --- | --- |
+| Format | `cargo fmt --all` (stable rustfmt; nightly-only options in `rustfmt.toml` are ignored with warnings — expected) |
+| Lint | `cargo clippy --workspace --all-targets -- -D warnings` (must be 0 errors) |
+| Build | `cargo build --workspace --all-targets` |
+| Tests | `RUST_TEST_THREADS=1 cargo test --workspace` (serial is required: lavapipe faults on concurrent device use) |
+| Coverage engine | `cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only` |
+| Coverage editor | `cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only` (`--all-targets` mandatory — the integration tests cover the lib) |
+| **Everything** | `./verify.sh` — 18 gates; captured gates log to `art/*.log`, BMPs land in `art/*.bmp` |
+| Everything, quick | `./verify.sh --fast` — skips the **coverage block** (clean + both 95% gates); release build + headless binaries still run (`verify.sh`'s own usage comment claiming it also skips headless is stale) |
+| Smoke test | `./target/release/cube --offscreen --frames 200 --screenshot art/cube.bmp` |
+| Demo | `./target/release/demo --offscreen --frames 240 --preset wide\|pool\|colonnade\|overlay --screenshot art/demo-*.bmp` (also `--no-post`, `--save-scene`, `--load-scene`) |
+| Editor | `./target/release/editor --offscreen --frames N --screenshot PATH [--scene PATH] [--width N] [--height N]` (unknown flags silently ignored; defaults 1600×900, 1 frame) |
+
+Example binaries (`cube`/`particles`/`animation`/`raytracing`) share:
+`--offscreen --frames N` (default 200) `--width N` (960) `--height N` (600)
+`--screenshot PATH` `--seed N` (0); **unknown argument → exit 2**. Every
+binary prints an evidence line per simulated second and exits zero — that
+output is the evidence.
+
+CI (`.github/workflows/ci.yml`, 3 jobs: check / test / headless) runs the same
+gates under `xvfb-run` with lavapipe; it does **not** wipe
+`target/llvm-cov-target` first (verify.sh does).
+
+## Standing rules (hard — never trade away)
+
+1. **Honesty before implementation.** Docs and evidence describe the engine
+   that exists. `Feature::implemented()` is separate from `requires()`;
+   `active()` folds both. When a feature ships, the gate test's
+   implemented/unimplemented lists move **the same turn**.
+2. **Every changed behavior gets a test;** every bug fix gets a regression
+   test that fails before the fix and passes after it. Never weaken, skip or
+   delete a test or a guard to make something pass.
+3. **Docs ship in the same turn as the code:** `lib.rs` crate doc, README
+   table, `post.rs`/`architecture.md` as touched, demo module doc, CHANGELOG,
+   `docs/deferred-work.md`.
+4. **"Done" is a command's output in the same turn** — exit status, test
+   counts, logs. A summary is not evidence; neither is a subagent's claim
+   (re-run its validation yourself).
+5. **No secrets** in docs, commits or chat.
+6. **One writer per working tree.** Parallel work uses `git worktree`
+   (worktrees already exist under `<worktrees>/`).
+7. **Nothing pushes, merges or publishes without the user's explicit
+   approval.**
+8. **Commits:** detailed conventional-commit messages
+   (`feat(render): …` / `perf(render): …` / `docs: …`, imperative subject
+   under 72 chars) with a `Validation:` line.
+
+## Code conventions
+
+- **Layout:** `crates/rusty/src/` — `engine.rs` (Engine/Capabilities/frame
+  loop), `plugin.rs` (extension seam), `ecs/`, `scene/`, `asset/`,
+  `render/` (19 submodules + `shaders/`), `physics/`, `audio/`, `math/`,
+  `settings.rs`, `reflect.rs`, `jobs.rs`, `time.rs`, `input.rs`, `rng.rs`.
+- **Seams — know which are live:** `Plugin`, `AssetLoader`, `SceneFormat`
+  dispatch. `RenderPass`, `PhysicsBackend`, `AudioBackend` are **stored but
+  never consulted by the frame path** (`run_passes` has test-only callers;
+  `PassContext` carries no device/queue/encoder; the engine talks to concrete
+  `RapierWorld`/cpal mixer). Wiring them is the "seam story" lane — a
+  mechanical engine-wide refactor, recorded in `docs/deferred-work.md`. Do not
+  add features to a dead seam.
+- **`Renderer::scene_view` is a stub** (empty view, fixed sun/fog). Real
+  consumers build their own `SceneView` and call `Engine::render_view`.
+- **Feature system:** every optional technology is a `Feature` variant behind
+  `FeatureGate` (`render/features.rs`). Implemented today (9): Bloom,
+  Exposure, Fxaa, Dof, HotReload, Physics, Audio, GltfImport, Overlay.
+  Unimplemented (10): RayTracing, RayQuery, MeshShaders, GpuCulling,
+  ClusteredLighting, Taa, Ssao, Ssr, GpuParticles, GpuSkinning. The CPU
+  references (cluster grid, meshlets, CPU ray traces, CPU particles) are
+  **diagnostics, not the rendering path**. There is **zero compute** in the
+  workspace.
+- **Adding a technology** = new `Feature` variant + `requires()` + optional
+  `fallback()`; every caller already asks `FeatureGate::active`. See
+  `CONTRIBUTING.md` for the full seam recipes.
+- **Coordinates:** right-handed, Z-up, +X forward at yaw 0; quaternions
+  w-first; rapier is Y-up/Z-forward and the conversion at the physics
+  boundary is tested. **Units:** Quake ups (hull 32×32×56, run 320 ups/s).
+- **Errors:** `Result<_, String>` naming the problem. **Everything degrades,
+  nothing panics:** no audio device → silence, missing asset → placeholder,
+  unsupported feature → gate reports inactive.
+- **Uniform blocks:** every Rust struct is mirrored in WGSL; layouts are
+  asserted by test (`renderer.rs` uniform-size tests). Watch std140-style
+  realignment traps (a `vec3<u32>` after a `u32` once grew the camera block
+  272→288 bytes).
+- Lint policy lives in root `Cargo.toml` `[workspace.lints]` (clippy `all`
+  only; pedantic/nursery commented out — ~2500 pending findings, exempt list
+  recorded there). `clippy.toml` is comments only; its prose is aspirational.
+
+## Render pipeline — the real frame (verified)
+
+One encoder + one submit per frame (overlay draws through its own second
+submit). `Renderer::render` (`renderer.rs:1664+`), in order:
+
+1. **Uniforms** — camera `view_proj` built once; shadow matrix fitted to
+   caster AABBs (`fit_shadow_matrix`); ≤ `MAX_LIGHTS` = 16 point lights
+   (clamped, reported).
+2. **Shadow pass** — depth-only, one 2048² ortho map, front-face culling
+   (single-sided casters trade, documented), PCF sampler. *Not* cascades —
+   `shadow.rs`/camera cascade bookkeeping exists but the live path uses one
+   map.
+3. **Depth-resolve pre-pass** — only when `dof_enabled`: fragment-less run of
+   scene draws into single-sample `depth_resolve_texture` (`Depth32Float`,
+   `scene.wgsl` `vs_main`, no fragment). MSAA depth can be neither resolved
+   nor sampled — this texture is the only depth consumers use. Stated future
+   consumers: SSAO, SSR.
+4. **Sky + scene, one MSAA pass** — sky fullscreen triangle (no depth write),
+   then lit scene; color resolves to `scene_view`; MSAA depth **discarded**.
+5. **DoF** (when enabled) — depth-aware gather blur → `dof_view`; post-chain
+   input flips DoF↔scene on toggle.
+6. **Bloom + composite** — bright extract → separable blur ×N (h/v ping-pong)
+   → composite into target **or** an `Rgba16Float` intermediate when FXAA is
+   on → **FXAA resolve** (console-quality family, 5-tap adaptive — *not*
+   FXAA 3.11) into the swapchain target.
+
+Shaders: 6 files in `render/shaders/`, one `ShaderModule` per file
+(`scene`, `shadow`, `sky`, `post`, `dof`, `overlay`), `include_str!`'d, no
+WGSL imports. `post.wgsl` backs six pipelines (composite, composite-fxaa,
+bright, blur, blur-v, fxaa) through one shared layout.
+
+**`PostChain` (`post.rs`) and `RenderGraph` (`render_graph.rs`) are
+descriptions, not code paths** — the renderer runs its own fixed sequence;
+both are documented as such and are decision-record #4. `PostSettings`
+carries `taa_*`/`ssao_*` knobs that **nothing reads yet** (SSAO's wiring is
+the next lane's job).
+
+**Pipeline cache:** every pipeline is created through
+`Renderer::pipeline_cache` (feature-gated on `Features::PIPELINE_CACHE`,
+degrades to empty on a bad/foreign blob). Serialize with
+`Engine::pipeline_cache_data()`, restore with `Engine::with_pipeline_cache`.
+
+## Test and verification discipline
+
+- **GPU serialization:** tests guard `Engine::new` with
+  `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
+  runs are `RUST_TEST_THREADS=1`. Do not remove either.
+- **Test layout (844 workspace total, verified per-crate):** rusty — 309 unit
+  tests beside sources + 323 integration tests in 9 files
+  (`tests/coverage_*.rs`); editor — 12 unit + 171 integration (6 files);
+  examples + doctests — 29. Gate tests assert the implemented/unimplemented
+  feature lists (`tests/coverage_core.rs:3656+`, `features.rs:299+`) — they
+  move with every feature change.
+- **Coverage ground truth:** `art/coverage-rusty.log` /
+  `art/coverage-editor.log`, not the stdout tail. **Gotcha:** a stale
+  `target/llvm-cov-target` produces phantom misses (files measure ~2× their
+  line count); `verify.sh` wipes it itself; if you run `cargo llvm-cov`
+  directly, `rm -rf target/llvm-cov-target` first.
+- **Pixel discipline:** baselines in `/tmp/baseline/*.bmp`, outputs in
+  `/tmp/after/*.bmp`, compare with `cmp -s`; mean-byte sanity with a stats
+  script. **Baselines are session-local — regenerate, never commit.**
+  Non-feature binaries stay byte-identical; a feature binary changes only
+  where the feature is on; a blur must preserve the mean byte value. TAA will
+  change every baseline — statistics/non-black checks only from then on.
+- Full-suite helper: `sh /tmp/run-engine-tests.sh` → `/tmp/engine-test.log`
+  (session-local; recreate if `/tmp` was cleared:
+  `RUST_TEST_THREADS=1 cargo test --workspace`).
+
+## Known traps (learned the hard way)
+
+- **wgpu 31:** a pipeline's target format must match the pass attachment
+  (FXAA needed a second `Rgba16Float` composite variant); MSAA depth can be
+  neither resolved nor sampled (hence the pre-pass);
+  `RenderPassColorAttachment` has one `ops` for view+resolve and the resolve
+  target is always written (a separate resolve load-op is N/A — decision on
+  record, do not reopen).
+- **The Rust language server does not respond** in this environment — edits
+  report "unconfirmed — not analyzed". Correctness rests on
+  `cargo build`/`clippy`/tests. "BLIND WRITE"-style advisories are noise.
+- **Shell policy:** inline `$var` command expansion, heredocs and
+  `python3 -c` for logic are blocked by the sandbox allowlist — write
+  multi-step logic into a `/tmp/*.sh` file and run it.
+- **Subagent/model lanes:** don't trust a subagent's summary as evidence —
+  re-run its claimed validation yourself. Reviewer/model endpoints have been
+  flaky (Linux worker/Vulkan adapter); verify reachability before depending on one.
+- **`Engine::tick` vs `frame`:** `frame` is canonical; the double-advance
+  clock bug is fixed and commented (`engine.rs:205-212`) — do not reintroduce
+  a second clock advance.
+- MSAA is hardcoded to 4 samples (`backend.rs:160`), shadow map 2048²,
+  `MAX_COC = 6.0` — deliberate, keep-small-for-test-frames values.
+
+## Backlog — where work comes from
+
+`docs/deferred-work.md` is authoritative and kept current. Recommended order
+(reproduced there exactly):
+
+1. **SSAO** — unblocked by the DoF depth pre-pass; decision (a) recorded
+   (post-chain reads a new full-res `scene*occlusion` texture);
+   `PostSettings` already carries the knobs. ~250–300 lines + tests.
+2. **SSR** — reuses the depth groundwork; ray-march + history/blur. 350+.
+3. **TAA** — **blocked on a velocity-buffer decision** (pass vs
+   neighborhood clamping); jitter must integrate with shadow fit/overlay;
+   every pixel baseline changes.
+4. **Compute foundation → GPU particles → skinning → culling → clustered
+   lighting** — zero compute pipelines exist today; the foundation is shared
+   infrastructure, do it once deliberately.
+5. **RT / mesh shaders** — verify wgpu 31 RT support first; may be
+   upstream-blocked.
+6. **Seam refactor** (RenderPass/Physics/Audio dispatch) — anywhere;
+   mechanical, not creative.
+
+**Closed decisions — do not reopen** (all six recorded in
+`docs/deferred-work.md`): resolve-target load ops N/A; MSAA depth → Discard;
+DoF before bloom extract (+0.3…+0.5/255 mean-byte shift, accepted);
+`PostChain` stays a description; FXAA is the console-quality family; pipeline
+cache is feature-gated and degradable.
+
+## Known stale docs — do not trust these without checking
+
+The doc set overclaims in one direction. Verified stale as of 2026-12-12:
+
+- `docs/architecture.md:40-42` lists DoF/FXAA as unimplemented — **wrong**,
+  both are implemented; its "Testing" section says four test files @ 100% —
+  actually nine @ 95% gates (98.62/95.09 actual).
+- `docs/adr/README.md` ADR-0009 says 100% coverage — gates are 95%. ADR-0005
+  ("engine never names rapier") is contradicted by `Engine.physics:
+  RapierWorld` — that's the seam debt, not a doc bug to patch silently.
+- `docs/editor-spec.md`, `docs/demo-spec.md`, `docs/examples-spec.md` are
+  **unretired lane work orders**, not reference: they describe cascaded
+  shadows, GPU particles, GPU skinning, clustered lighting, TAA/SSAO/SSR and
+  IBL — none of which exist. The indexes present them as specs; treat the
+  code and `art/*.log` evidence lines as truth.
+- `README.md`: badge says 837 tests (actual 844); "GPU particle plume" in the
+  table contradicts its own unimplemented note; `scenes/` is empty,
+  `assets/` holds only the logo.
+- `deferred-work.md:22` says "6 commits ahead" (git says 8);
+  `CHANGELOG.md` "seven commits" campaign (actually ten) and "13 → 4" shader
+  modules (now 6).
+- Code comments pointing at `docs/font-spec.md` / `docs/texture-spec.md` —
+  those now live in `docs/archive/lane-specs/`.
+- `HANDOFF.md` and `tasks.md` are **untracked** — they exist only in the
+  working tree.
+
+When you fix any of these, fix them in the same turn as the code change that
+makes them stale (rule 3), and note the fix in the CHANGELOG.
+
+## Agent workflow (orchestration)
+
+Work moves through lanes; **the Lead owns the outcome and is the reviewer**.
+The subagent/subagent lane was removed 2026-12-12 — implementation runs
+through agent harness subagents or directly, under the same review gate.
+
+- **Explorer** (read-only subagent): recon only, complete inventory with
+  `file:line` refs, unknowns flagged. May run in parallel.
+- **Implementer** (one writer): executes one task card exactly — WHAT /
+  WHO / WHERE, including an acceptance command that **fails before and
+  passes after**. Never syntax-only checks.
+- **Reviewer** (the Lead): reads the full diff against the card's scope —
+  correctness, scope creep, no test edits to force a pass, no gate weakening
+  — and **re-runs the acceptance command itself**.
+- **Fixer**: applies exactly the reviewer's findings; no feature additions
+  while fixing. Every fix re-enters review. Loop ends only on a Lead
+  approval. Escalate to the human after two consecutive failed fixes on the
+  same finding, or when the fix needs a design decision.
+- Implementer and fixer are strictly serial — one writer per tree, one diff
+  under review at a time.
+- **Ledger:** `tasks.md` in the repo root, one row per task
+  (`pending → in-progress → review → fix → done`); only the Lead marks done;
+  a fresh session resumes from the ledger, never from memory.
+- **No false completions:** done ⇔ green command output seen by the Lead,
+  review recorded, ledger updated, docs shipped. "Should work" is not done.
+
+## Open decisions for the user
+
+1. Merge `perf/frame-assembly` to `main`? (8 commits, clean, 18/18.)
+2. Push `main` / the branch to `origin`? (Not done; needs approval.)
+3. Which lane next — SSAO is the recommended start.
