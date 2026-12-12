@@ -13,7 +13,12 @@
 //! [`dist_to_segment`], [`treehash`]) live here as unit-tested functions:
 //! they decide where trees may stand and fingerprint the resulting forest
 //! for the evidence line.
+//!
+//! The [`animal::Herd`] of wandering quadrupeds is built at the end of the
+//! same rng stream (forest → mountains → animals), so tree and mountain
+//! placement is byte-identical to a build without animals.
 
+use crate::animal::Herd;
 use rusty::asset::texture::TexId;
 use rusty::render::mesh::{GpuMesh, MeshBuilder, Vertex};
 use rusty::render::{Camera, Draw, Material, PointLightGpu, SceneView};
@@ -38,7 +43,7 @@ const STREAM_CLEAR_Y: (f32, f32) = (330.0, 530.0);
 /// The house footprint plus a 20 ups margin, as `(min_x, min_y, max_x, max_y)`.
 const HOUSE_CLEAR: (f32, f32, f32, f32) = (820.0, 530.0, 980.0, 670.0);
 /// Trees scatter over `[-SCATTER, SCATTER]²`, inside the ground quad.
-const SCATTER: f32 = 1900.0;
+pub const SCATTER: f32 = 1900.0;
 /// Mountain peaks ringing the scene at radius 1700..1900 ups.
 const PEAKS: u32 = 12;
 /// The two lantern posts along the path, as `(x, y)`.
@@ -142,6 +147,8 @@ pub struct Scene {
     pub treehash: u64,
     /// Point lights in the scene (the house light and the lanterns).
     pub light_count: usize,
+    /// The wandering quadrupeds, updated and drawn every frame.
+    pub animals: Herd,
 }
 
 impl Scene {
@@ -163,6 +170,10 @@ impl Scene {
         let (water_mesh, water_mat, banks_mesh, banks_mat) = build_stream(engine);
         let (walls_mesh, walls_mat, roof_mesh, roof_mat, house_light) = build_house(engine);
         let (mountain_mesh, mountain_mat, peaks) = build_mountains(engine, &mut rng);
+        // Animals last on the same rng stream: the forest and mountains are
+        // byte-identical to a build without them, and the herd continues the
+        // stream for its wander decisions.
+        let animals = Herd::build(engine, &mut rng, &forest.positions);
 
         let mut draws = vec![ground];
         if let Some(trunks) = forest.trunks {
@@ -244,6 +255,7 @@ impl Scene {
             mountains: peaks,
             treehash: treehash(&forest.positions),
             light_count,
+            animals,
         }
     }
 
@@ -251,12 +263,14 @@ impl Scene {
     /// with the cube example's sun and fog, the house light and the
     /// lanterns.
     pub fn scene_view(&self, camera: Camera, time: f32) -> SceneView {
+        let mut draws = self.draws.clone();
+        draws.extend(self.animals.draws().iter().copied());
         SceneView {
             camera,
             sun_dir: Vec3::new(0.5, 0.5, 0.7).normalized(),
             fog_color: [0.42, 0.46, 0.52],
             fog_density: 0.00011,
-            draws: self.draws.clone(),
+            draws,
             shadow_draws: self.shadow_draws.clone(),
             lights: self.lights.clone(),
             time,

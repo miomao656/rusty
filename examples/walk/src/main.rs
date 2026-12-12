@@ -18,9 +18,12 @@
 //! and grounding, and a final line with the total horizontal distance moved,
 //! the jump count, the grounded-frame fraction and the scene's contents
 //! (tree count, stream, house, mountain count, a forest fingerprint and the
-//! light count). The binary exits non-zero when the run did not produce a
-//! convincing walk (`moved > 400` ups, `jumps >= 1`, grounded fraction
-//! `> 0.5`) or a convincing world (`trees >= 30`, `mountains >= 8`), so the
+//! light count, the animal count, the frames any animal walked and an animal
+//! fingerprint). Four procedural quadrupeds wander the ground near the path's
+//! end on a seeded state machine ([`animal`]), skinned and animated every
+//! frame. The binary exits non-zero when the run did not produce a convincing
+//! walk (`moved > 400` ups, `jumps >= 1`, grounded fraction `> 0.5`) or a
+//! convincing world (`trees >= 30`, `mountains >= 8`, `animals >= 3`), so the
 //! evidence line is the proof, not a log.
 //!
 //! The windowed path drives `Engine`'s pieces directly (events through
@@ -37,6 +40,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{WindowAttributes, WindowId};
 
+mod animal;
 mod scene;
 
 use scene::Scene;
@@ -114,7 +118,7 @@ fn script_input(frame: u32) -> InputState {
 fn run_offscreen(args: &Args) {
     let mut engine = Engine::new(None, None, args.width, args.height, STEP, 2);
     engine.renderer.ensure_offscreen();
-    let scene = Scene::new(&mut engine, args.seed);
+    let mut scene = Scene::new(&mut engine, args.seed);
     let mut player =
         PlayerController::new(&mut engine.physics, Vec3::ZERO, PlayerConfig::default());
 
@@ -137,6 +141,8 @@ fn run_offscreen(args: &Args) {
         }
         engine.simulate(STEP);
         player.update(&input, &mut engine.physics, STEP);
+        // The herd wanders, animates, skins and uploads itself.
+        scene.animals.update(&mut engine, STEP);
         sim_time += STEP;
         let pos = player.position();
         moved += ((pos.x - prev.x).powi(2) + (pos.y - prev.y).powi(2)).sqrt();
@@ -175,14 +181,21 @@ fn run_offscreen(args: &Args) {
     } else {
         0.0
     };
-    let ok =
-        moved > 400.0 && jumps >= 1 && fraction > 0.5 && scene.trees >= 30 && scene.mountains >= 8;
+    let ok = moved > 400.0
+        && jumps >= 1
+        && fraction > 0.5
+        && scene.trees >= 30
+        && scene.mountains >= 8
+        && scene.animals.count >= 3;
     println!(
-        "{NAME}: moved={moved:.1} ups jumps={jumps} grounded={grounded_frames}/{frames} trees={} stream=on house=on mountains={} treehash={} lights={} seed={} evidence={}",
+        "{NAME}: moved={moved:.1} ups jumps={jumps} grounded={grounded_frames}/{frames} trees={} stream=on house=on mountains={} treehash={} lights={} animals={} walking={} animalhash={} seed={} evidence={}",
         scene.trees,
         scene.mountains,
         scene.treehash,
         scene.light_count,
+        scene.animals.count,
+        scene.animals.walking_frames,
+        scene.animals.hash(args.seed),
         args.seed,
         if ok { "ok" } else { "insufficient" }
     );
@@ -359,6 +372,10 @@ impl ApplicationHandler for App {
         };
         engine.simulate(STEP);
         player.update(&steer, &mut engine.physics, STEP);
+        // The herd steps with the simulation; `RedrawRequested` only draws.
+        if let Some(scene) = self.scene.as_mut() {
+            scene.animals.update(engine, STEP);
+        }
         self.sim_time += STEP;
         if self.sim_time >= self.next_evidence {
             let pos = player.position();

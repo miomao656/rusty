@@ -250,3 +250,89 @@ fn different_seeds_give_different_forests() {
     let hb = field(b, "treehash").unwrap_or_else(|| panic!("no treehash= in {b}"));
     assert_ne!(ha, hb, "seeds 7 and 8 produced the same treehash {ha}");
 }
+
+/// 9. The evidence line reports the herd: at least 3 animals, at least 30
+///    frames with an animal walking, an animalhash — and every pre-existing
+///    field still parses and passes its threshold.
+#[test]
+fn evidence_reports_animals_and_walking() {
+    let stdout = run_checked(&["--offscreen", "--frames", "300"]);
+    let line = final_line(&stdout);
+    let animals: i64 = field(line, "animals")
+        .unwrap_or_else(|| panic!("no animals= in {line}"))
+        .parse()
+        .unwrap();
+    assert!(animals >= 3, "animals={animals}, expected >= 3");
+    let walking: i64 = field(line, "walking")
+        .unwrap_or_else(|| panic!("no walking= in {line}"))
+        .parse()
+        .unwrap();
+    assert!(walking >= 30, "walking={walking}, expected >= 30");
+    assert!(
+        field(line, "animalhash").is_some(),
+        "no animalhash= in {line}"
+    );
+    // The pre-existing fields still parse and pass.
+    let moved: f32 = field(line, "moved")
+        .unwrap_or_else(|| panic!("no moved= in {line}"))
+        .parse()
+        .unwrap();
+    assert!(moved > 400.0, "moved={moved} ups, expected > 400");
+    let jumps: i64 = field(line, "jumps")
+        .unwrap_or_else(|| panic!("no jumps= in {line}"))
+        .parse()
+        .unwrap();
+    assert!(jumps >= 1, "jumps={jumps}, expected >= 1");
+    let grounded = field(line, "grounded").unwrap_or_else(|| panic!("no grounded= in {line}"));
+    let mut parts = grounded.splitn(2, '/');
+    let grounded_frames: i64 = parts.next().unwrap().parse().unwrap();
+    let total: i64 = parts
+        .next()
+        .expect("grounded=P/N has no N")
+        .parse()
+        .unwrap();
+    assert!(
+        (grounded_frames as f64) / (total as f64) > 0.5,
+        "grounded {grounded_frames}/{total} is not over half the run"
+    );
+    let trees: i64 = field(line, "trees")
+        .unwrap_or_else(|| panic!("no trees= in {line}"))
+        .parse()
+        .unwrap();
+    assert!(trees >= 30, "trees={trees}, expected >= 30");
+    let mountains: i64 = field(line, "mountains")
+        .unwrap_or_else(|| panic!("no mountains= in {line}"))
+        .parse()
+        .unwrap();
+    assert!(mountains >= 8, "mountains={mountains}, expected >= 8");
+    assert!(
+        line.contains("evidence=ok"),
+        "line lacks evidence=ok: {line}"
+    );
+}
+
+/// 10. Two runs with the same seed print byte-identical stdout: the animals'
+///     wander and animation are deterministic too.
+#[test]
+fn same_seed_animals_are_deterministic() {
+    let a = run_checked(&["--offscreen", "--frames", "300", "--seed", "7"]);
+    let b = run_checked(&["--offscreen", "--frames", "300", "--seed", "7"]);
+    assert_eq!(
+        a.as_bytes(),
+        b.as_bytes(),
+        "same seed produced different stdout"
+    );
+}
+
+/// 11. Different seeds wander differently: the animalhash (seed + rounded
+///     final positions) differs.
+#[test]
+fn different_seeds_wander_differently() {
+    let sa = run_checked(&["--offscreen", "--frames", "300", "--seed", "7"]);
+    let sb = run_checked(&["--offscreen", "--frames", "300", "--seed", "8"]);
+    let a = final_line(&sa);
+    let b = final_line(&sb);
+    let ha = field(a, "animalhash").unwrap_or_else(|| panic!("no animalhash= in {a}"));
+    let hb = field(b, "animalhash").unwrap_or_else(|| panic!("no animalhash= in {b}"));
+    assert_ne!(ha, hb, "seeds 7 and 8 produced the same animalhash {ha}");
+}

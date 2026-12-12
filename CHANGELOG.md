@@ -23,6 +23,19 @@ Keep a Changelog; the versioning follows SemVer.
   (`trees= stream= house= mountains= treehash= lights=`) and the gate
   requires forest and peaks, with `treehash` proving seed-sensitive,
   deterministic scatter.
+- **`examples/walk` animals.** Four procedural quadrupeds (`animal.rs`) —
+  a ten-bone skeleton (root, spine, chest, neck, head, tail, four
+  single-segment legs), a box mesh skinned with single-bone weights, and a
+  hand-authored idle (3 s) and diagonal walk (1 s) clip pair cross-faded by
+  the engine's `Animator` — wander a seeded state machine near the scripted
+  path's end (idle 1–4 s → wander target within 180 ups, rejected in the
+  stream band, house footprint, tree trunks and out of the scene → walk at
+  70 ups/s → arrive or 6 s timeout). Built at the end of the scene's single
+  rng stream, so tree and mountain placement is unchanged; every frame the
+  herd poses, skins and uploads dynamic vertex buffers like the `animation`
+  example (animals are not shadow casters — documented trade). The evidence
+  line adds `animals= walking= animalhash=` and the gate requires
+  `animals >= 3`.
 - **Seam layer.** `plugin::Plugin` and `PluginRegistry` for extension;
   `render::passes::RenderPass` with stage-ordered graph placement;
   `render::features::Feature` and `FeatureGate` for GPU capability negotiation;
