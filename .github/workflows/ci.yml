@@ -219,6 +219,8 @@ jobs:
           done
       - name: editor
         run: ./target/release/editor --offscreen --frames 200 --screenshot art/ci-editor.bmp
+      - name: walk
+        run: ./target/release/walk --offscreen --frames 300 --screenshot art/ci-walk.bmp
       - name: upload screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

@@ -7,15 +7,15 @@ verified against the tree on **2026-12-12** at branch `perf/frame-assembly`
 ## What this is
 
 A Rust 3D game engine workspace: `rusty` (the engine library, wgpu 31),
-`editor` (egui scene editor, dual wgpu 30/31 tree), and five example binaries
-(`cube`, `particles`, `animation`, `raytracing`, `demo`). Edition 2024,
+`editor` (egui scene editor, dual wgpu 30/31 tree), and six example binaries
+(`cube`, `particles`, `animation`, `raytracing`, `demo`, `walk`). Edition 2024,
 toolchain pinned to **1.100.1** (`rust-toolchain.toml`). No downloads, no
 committed binary assets — every texture, font glyph and sound clip is
 generated in code at startup (`docs/subsystems.md`).
 
-**Current state (verified):** branch `perf/frame-assembly`, 8 commits ahead of
-`main` (`989b295`), tree clean, `./verify.sh` → 18/18 PASS (rusty line
-coverage 98.62%, editor 95.09%, 844 tests, fmt + clippy `-D warnings` clean).
+**Current state (verified):** branch `perf/frame-assembly`, 10 commits ahead
+of `main` (`989b295`), tree clean, `./verify.sh` → **19/19 PASS** (rusty line
+coverage ~98.7%, editor 95.09%, 861 tests, fmt + clippy `-D warnings` clean).
 Not merged, not pushed — both await the user's explicit approval.
 
 **Read before any lane:** `HANDOFF.md` (state snapshot + open decisions) and
@@ -46,11 +46,12 @@ export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 | Tests | `RUST_TEST_THREADS=1 cargo test --workspace` (serial is required: lavapipe faults on concurrent device use) |
 | Coverage engine | `cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only` |
 | Coverage editor | `cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only` (`--all-targets` mandatory — the integration tests cover the lib) |
-| **Everything** | `./verify.sh` — 18 gates; captured gates log to `art/*.log`, BMPs land in `art/*.bmp` |
+| **Everything** | `./verify.sh` — 19 gates; captured gates log to `art/*.log`, BMPs land in `art/*.bmp` |
 | Everything, quick | `./verify.sh --fast` — skips the **coverage block** (clean + both 95% gates); release build + headless binaries still run (`verify.sh`'s own usage comment claiming it also skips headless is stale) |
 | Smoke test | `./target/release/cube --offscreen --frames 200 --screenshot art/cube.bmp` |
 | Demo | `./target/release/demo --offscreen --frames 240 --preset wide\|pool\|colonnade\|overlay --screenshot art/demo-*.bmp` (also `--no-post`, `--save-scene`, `--load-scene`) |
 | Editor | `./target/release/editor --offscreen --frames N --screenshot PATH [--scene PATH] [--width N] [--height N]` (unknown flags silently ignored; defaults 1600×900, 1 frame) |
+| Walk (FPS) | `./target/release/walk --offscreen --frames 300 --screenshot art/walk.bmp` — deterministic scripted walk with movement/jump/grounded evidence; windowed: click grabs cursor, mouse-look, WASD, Space jump, ESC releases |
 
 Example binaries (`cube`/`particles`/`animation`/`raytracing`) share:
 `--offscreen --frames N` (default 200) `--width N` (960) `--height N` (600)
@@ -173,12 +174,12 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (844 workspace total, verified per-crate):** rusty — 309 unit
-  tests beside sources + 323 integration tests in 9 files
-  (`tests/coverage_*.rs`); editor — 12 unit + 171 integration (6 files);
-  examples + doctests — 29. Gate tests assert the implemented/unimplemented
-  feature lists (`tests/coverage_core.rs:3656+`, `features.rs:299+`) — they
-  move with every feature change.
+- **Test layout (861 workspace total, verified per-crate):** rusty — 647
+  (309 unit + 323 integration in 9 `coverage_*.rs` files + 13 player tests +
+  2 doctests); editor — 12 unit + 171 integration (6 files); examples — 31
+  (walk's 4 binary-driven tests included). Gate tests assert the
+  implemented/unimplemented feature lists (`tests/coverage_core.rs:3656+`,
+  `features.rs:299+`) — they move with every feature change.
 - **Coverage ground truth:** `art/coverage-rusty.log` /
   `art/coverage-editor.log`, not the stdout tail. **Gotcha:** a stale
   `target/llvm-cov-target` produces phantom misses (files measure ~2× their
@@ -258,7 +259,7 @@ The doc set overclaims in one direction. Verified stale as of 2026-12-12:
   shadows, GPU particles, GPU skinning, clustered lighting, TAA/SSAO/SSR and
   IBL — none of which exist. The indexes present them as specs; treat the
   code and `art/*.log` evidence lines as truth.
-- `README.md`: badge says 837 tests (actual 844); "GPU particle plume" in the
+- `README.md`: badge says 837 tests (actual 861); "GPU particle plume" in the
   table contradicts its own unimplemented note; `scenes/` is empty,
   `assets/` holds only the logo.
 - `deferred-work.md:22` says "6 commits ahead" (git says 8);
@@ -300,6 +301,7 @@ through agent harness subagents or directly, under the same review gate.
 
 ## Open decisions for the user
 
-1. Merge `perf/frame-assembly` to `main`? (8 commits, clean, 18/18.)
+1. Merge `perf/frame-assembly` to `main`? (10 commits, clean, 19/19.)
 2. Push `main` / the branch to `origin`? (Not done; needs approval.)
-3. Which lane next — SSAO is the recommended start.
+3. FPS-walkthrough campaign (goal goal-4426db66) in progress: cards 3–6
+   (scene/animals/water/final) then the Android lane on the Android test device.

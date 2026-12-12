@@ -8,6 +8,7 @@ members = [
     "examples/particles",
     "examples/animation",
     "examples/raytracing",
+    "examples/walk",
 ]
 
 [workspace.package]

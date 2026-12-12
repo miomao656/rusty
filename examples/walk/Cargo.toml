@@ -1,0 +1,13 @@
+[package]
+name = "walk"
+description = "First-person walkthrough: a PlayerController across a generated floor, windowed or offscreen."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rusty = { workspace = true }
+winit = { workspace = true }
+[lints]
+workspace = true

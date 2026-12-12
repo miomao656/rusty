@@ -9,6 +9,12 @@ Keep a Changelog; the versioning follows SemVer.
 
 - **Workspace layout.** `crates/rusty` (library), `crates/editor` (binary),
   `examples/{cube,particles,animation,raytracing,demo}` (binaries).
+- **`examples/walk`.** First-person walkthrough driven by
+  `rusty::player::PlayerController`: windowed mode with mouse-look, WASD,
+  Space jump and cursor grab (click to lock, ESC to release); offscreen mode
+  runs a deterministic 300-frame script (idle, walk, strafe, jump, idle) and
+  prints movement/grounding evidence with a BMP screenshot, failing loudly
+  when the run is not a convincing walk.
 - **Seam layer.** `plugin::Plugin` and `PluginRegistry` for extension;
   `render::passes::RenderPass` with stage-ordered graph placement;
   `render::features::Feature` and `FeatureGate` for GPU capability negotiation;

@@ -106,6 +106,9 @@ step "demo-nopost" capture demo-nopost \
 step "editor" capture editor \
     ./target/release/editor --offscreen --frames 200 --screenshot "$ART/editor.bmp"
 
+step "walk" capture walk \
+    ./target/release/walk --offscreen --frames 300 --screenshot "$ART/walk.bmp"
+
 # --- 7. screenshot sanity ----------------------------------------------------
 printf '\n=== screenshots ===\n'
 for f in "$ART"/*.bmp; do
