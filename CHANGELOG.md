@@ -52,6 +52,11 @@ Keep a Changelog; the versioning follows SemVer.
 - **Deferred-work record.** `docs/deferred-work.md` — the remaining GPU lanes
   with prerequisites and blockers, the seam-story refactor, the upstream-blocked
   items, the decisions on record, and the recommended order.
+- **First-person player controller.** `rusty::player` (`PlayerConfig` +
+  `PlayerController`, re-exported at the crate root): a CPU-only controller —
+  input → look/move/jump/view-bob → `Camera` — with collision through the
+  rapier capsule character controller and Quake-unit tuning (320 ups/s run,
+  32×32×56 hull, autostep).
 
 ### Changed
 

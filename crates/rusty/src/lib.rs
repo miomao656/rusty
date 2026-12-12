@@ -24,6 +24,8 @@
 //!   [`crate::render::features`] gate reports them inactive.
 //! - [`physics`] rapier rigid bodies plus the convex brush world for static
 //!   level geometry.
+//! - [`player`] a CPU-only first-person player controller: input → look,
+//!   move, jump and view bob through the rapier capsule character controller.
 //! - [`audio`] a cpal mixer over a synthesised sound bank.
 //! - [`jobs`], [`time`], [`input`] the supporting systems.
 //!
@@ -40,6 +42,7 @@ pub mod input;
 pub mod jobs;
 pub mod math;
 pub mod physics;
+pub mod player;
 pub mod plugin;
 pub mod reflect;
 pub mod render;
@@ -49,6 +52,7 @@ pub mod settings;
 pub mod time;
 
 pub use crate::engine::Engine;
+pub use crate::player::PlayerController;
 pub use math::{Mat4, Vec2, Vec3, Vec4};
 
 #[cfg(test)]

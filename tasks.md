@@ -1,13 +1,69 @@
 # Ledger — engine agentic work
 
+Campaign: **FPS walkthrough** (goal-4426db66) — fully working engine, editor
+and demo: FPS-like movement through a scene with forest, stream, house, sky
+and animals. ≥95% coverage. **Full `./verify.sh` before any commit.**
+
+State at campaign start: branch `perf/frame-assembly` @ `6b6a38e` (9 ahead of
+`main`), tree clean, verify 18/18 (rusty 98.62%, editor 95.09%, 844 tests).
+
+## Recon facts (explore-fps, 2026-12-12, verified)
+
+- FP camera exists: `Camera{eye,yaw,pitch,fov_y,aspect,bob}` backend.rs:6-63.
+- Character physics exists, unwired: `RapierWorld::add_capsule` rapier.rs:196,
+  `move_character` rapier.rs:366 (gravity INSIDE the call; returns achieved
+  velocity), `grounded` rapier.rs:438. Brush-world alt (`clip_move`
+  brush.rs:399) also unwired. `Engine.brush_world` is a dead field.
+- `InputState::move_axis` input.rs:146 (WASD+arrows+gamepad, normalized) —
+  zero production consumers. Mouse delta from CursorMoved diffs
+  input.rs:226-234. **Flag:** windowed examples never call
+  `InputState::end_frame` — edges/accumulators may persist; the walk example
+  must clear per frame (verify exact semantics in impl).
+- Cursor grab: `set_cursor_grab(CursorGrabMode::Locked)` demo main.rs:2678
+  (Confined not implemented on macOS).
+- Sky: drawn EVERY frame automatically (renderer.rs:1881-1883) — objective's
+  "sky" is satisfied; GPU sky not configurable (sky.wgsl hardcodes colors).
+- Animation: `Skeleton`/`AnimClip`/`Animator`/`skin` anim.rs:28/114/330/474;
+  examples/animation = the template (7-bone, idle/wave, cross-fade 0.25 s,
+  per-frame pose→skin→dynamic upload). **No animal/quadruped code exists.**
+- Materials: 10 procedural `TexId`s (texture.rs:147-168); no water/foliage
+  texture. Water today = static quad + coverage-driven roughness (demo
+  main.rs:1366-1380); no animated water shader.
+- Window loop: demo `App` (main.rs:2520-3078) is the richest template;
+  drawing happens in `RedrawRequested` (about_to_wait draw black-screens on
+  macOS, demo main.rs:2921-2928).
+- Test seams: binary-driven tests pattern (examples/demo/tests/demo.rs);
+  engine-API tests extend `crates/rusty/tests/coverage_*.rs`; rapier is CPU
+  → controller tests need NO GPU/gpu_lock.
+
+## Cards (serial, one writer at a time; Lead reviews + re-runs validation)
+
+| # | task | lane | status | acceptance | notes |
+|---|------|------|--------|------------|-------|
+| 1 | Engine `player.rs` — PlayerController (input→look/move/jump/bob→Camera, rapier capsule) | impl-player (subagent) | **done — Lead APPROVED** | Lead re-ran all 5 gates: fmt ✓, clippy -D warnings ✓ 0 errors, `cargo test -p rusty player` 10+3=13 ✓, full rusty suite **647 passed 0 failed** ✓, coverage **98.66%** (player.rs 99.70%, 1/328 defensive unwrap_or) ✓ | 6 deviations all verified sound: move_intent internal blend (measured: achieved-velocity feedback stick-slips, 472<480 ups), at-rest height clamp (rapier sink defect), set_kinematic in new(), cached position(), airborne→grounded landing detection, 578-line file (card test-count won over split guidance). Commit pending full verify.sh. |
+| 1b | **Rapier `move_character` vertical-contact defect** — sustained pure-vertical gravity motion sinks the capsule through its floor while `grounded()` stays true (rapier 0.36.1 contact-shell/prediction artifact); existing tests miss it (wall test never asserts z; grounded test spawns airborne). Controller works around it (at-rest clamp); physics-layer fix belongs in rapier.rs | — | pending (needs own card + failing regression test at physics layer) | — | Found by impl-player, out of its card scope (rapier.rs on NEVER list). Candidate fix: counteract gravity press in move_character when at rest, or fix grounded prediction band. |
+| 1c | `RapierWorld::ray_cast` has no self-exclusion filter — firing from a body center queries inside the caller's own collider; fine for current uses, trap for future ground-probe code | — | pending (note for future) | — | Found by impl-player, out of scope. |
+| 2 | Example `examples/walk` — FPS walkthrough skeleton: windowed+offscreen, cursor grab, controller wiring, ground, crosshair, evidence line, verify.sh+CI integration | impl-walk | pending | `cargo run -p walk --release -- --offscreen --frames 300 --screenshot art/walk.bmp` exit 0, evidence shows movement+grounded; walk tests green | template: demo App; script offscreen input deterministically |
+| 3 | Scene: terrain + forest (procedural trees, PCG32 scatter) + stream channel + house (brushes/wedges, colliders) + **mountains** (goal rev 2, 2026-12-12) + lights/fog | impl-scene | pending | offscreen BMP non-black; evidence line; forest/stream/house/mountain counts in evidence | reuse TexId materials; deterministic seed; mountains = distant silhouette ridges (wedge/box brush ridge lines or large low-poly meshes on the horizon) |
+| 4 | Animals: quadruped skeleton+clips+CPU skinning+wander AI, 3-5 in scene | impl-animals | pending | evidence `animals=N walking=M`; poses change over time; tests | template: examples/animation pose_skin_upload loop |
+| 5 | Stream water animation (CPU dynamic vertex waves) + polish (footstep sfx via Sfx::Footstep if cheap) | impl-water | pending | water moves between frames; mean-byte/pixel checks; tests | no shader work unless trivial |
+| 6 | Final: full verify.sh (incl. new walk steps) ≥ all gates, coverage ≥95%, docs (README/CHANGELOG/AGENTS.md/deferred-work), commit | lead | pending | `./verify.sh` all PASS in-turn | full validation before every commit |
+| 7 | **Android lane** (decision 2026-12-12: after desktop cards; user picked "add after desktop") — `rustup target add aarch64-linux-android`, NDK cross-build (NDK 27–30 present at $ANDROID_HOME), APK harness (android-activity + winit Android backend), touch FPS controls (virtual stick + look drag), on-device evidence (Vulkan, Adreno 640) | impl-android | pending | APK installs + runs on Android test device `[device-id]` (LineageOS, authorized); screenshot/evidence pulled via adb | device verified attached 2026-12-12; no android rust target installed yet; scope: engine+walk demo on device |
+
+## Rules for this campaign
+
+- Every commit: `./verify.sh` full run passes in the same turn (goal rule).
+- Coverage gates stay ≥95% lines (rusty lib incl. new player.rs).
+- New Feature variants: none expected; if added, gate-test lists move same turn.
+- One writer per tree; implementer and verify never overlap.
+- Escalate to user after two consecutive failed fixes on one finding.
+
+## Prior work (pre-campaign)
+
 | # | task | lane | status | validation cmd + result | blockers/notes |
 |---|------|------|--------|------------------------|----------------|
 | 0 | Session init: skills loaded, ledger created, subagent removed | lead | done | `git status` clean; rustc 1.100.1; subagent skill deleted 2026-12-12 | branch `perf/frame-assembly`, 8 ahead of `main`, verify 18/18 |
 | 1 | Deep project review (3 explorers) + write AGENTS.md | explore-rusty / explore-build / explore-docs → lead | done | Lead spot-verified: features.rs implemented lists (9/10), art/tests.log 844 passed 0 failed, coverage 98.62%/95.09%, verify.sh FAST only gates coverage, 6 shader modules | AGENTS.md written at repo root; docs-staleness list in it |
 | 2 | Detailed self-review of AGENTS.md + tasks.md | lead | done | Re-verified every line ref: lib.rs:54-67, renderer.rs:126/319/1664/188, engine.rs:205-212/234, backend.rs:160, architecture.md:40-42, ADR-0009, README badge 837, deferred-work.md:22, font.rs:3, texture.rs:6, 18 verify steps, 3 worktrees, per-crate test sum=844 | 3 inaccuracies found+fixed: test-count breakdown (rusty-only vs workspace), --fast wording (coverage block incl. clean), verify.sh log wording (captured gates only) |
-
-## Open decisions (user)
-
-1. Merge `perf/frame-assembly` → `main`? (8 commits, clean, 18/18)
-2. Push to `origin`? (needs explicit approval)
-3. Next lane: SSAO recommended.
+| 3 | Commit AGENTS.md + tasks.md | lead | done | `6b6a38e` docs: add AGENTS.md agent guide and work ledger (2 files, +318) | HANDOFF.md left untracked deliberately |
+| 4 | Rules: `dev-practices` skill created + reviewed (2 fixes: canonical solution ladder, accessibility bullet); goal rev 2 added **mountains** to card 3; notice sent to impl-player | lead | done | cross-checked vs pinned hard rules (all 8 reflected), agent-orchestration, software-development — no contradictions; skill file edited in place | global AGENTS.md §Software development now points to dev-practices; stale subagent section in global AGENTS.md flagged to user, awaiting decision |
