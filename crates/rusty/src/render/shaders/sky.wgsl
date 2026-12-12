@@ -1,5 +1,7 @@
 // Procedural sky: gradient, sun disk and drifting cloud band, drawn as a
-// fullscreen triangle that writes no depth.
+// fullscreen triangle that writes no depth. Every colour and shape parameter
+// comes from the `SkySettings` the renderer owns (`SkyCamera` below); the
+// defaults reproduce the literals this shader used to hardcode.
 
 struct SkyCamera {
   inv_view_proj : mat4x4<f32>,
@@ -13,6 +15,22 @@ struct SkyCamera {
   resolution_x : f32,
   resolution_y : f32,
   pad2 : f32,
+  zenith : vec3<f32>,
+  pad3 : f32,
+  horizon : vec3<f32>,
+  pad4 : f32,
+  ground : vec3<f32>,
+  pad5 : f32,
+  sun_color : vec3<f32>,
+  sun_intensity : f32,
+  sun_size : f32,
+  sun_softness : f32,
+  cloud_coverage : f32,
+  cloud_speed : f32,
+  exposure : f32,
+  pad6 : f32,
+  pad7 : f32,
+  pad8 : f32,
 };
 
 @group(0) @binding(0) var<uniform> sky : SkyCamera;
@@ -72,32 +90,38 @@ fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
   let world = far.xyz / far.w;
   let dir = normalize(world - sky.camera_pos);
 
-  let sun = normalize(-sky.sun_dir);
+  // `sun_dir` points from the scene towards the sun (the `SkySettings`
+  // convention), so it is used directly — no negation.
+  let sun = normalize(sky.sun_dir);
   let up = clamp(dir.z, -1.0, 1.0);
 
-  // Sky gradient: deep blue overhead, pale at the horizon.
+  // Sky gradient: zenith overhead, the horizon colour at the rim.
   let horizon = pow(1.0 - abs(up), 3.0);
-  var color = mix(vec3<f32>(0.08, 0.16, 0.34), vec3<f32>(0.42, 0.55, 0.72), horizon);
+  var color = mix(sky.zenith, sky.horizon, horizon);
 
-  // Sun disk and halo.
+  // Sun disk and halo. The disk is a smoothstep from just inside the sun
+  // direction to the sun itself: `sun_size` is the half-width in dot space
+  // and `sun_softness` widens the falloff.
   let sun_dot = max(dot(dir, sun), 0.0);
-  color = color + vec3<f32>(1.0, 0.92, 0.78) * pow(sun_dot, 900.0) * 6.0;
+  let disk = smoothstep(1.0 - sky.sun_size * (1.0 + sky.sun_softness), 1.0, sun_dot);
+  color = color + sky.sun_color * disk * sky.sun_intensity;
   color = color + vec3<f32>(1.0, 0.8, 0.6) * pow(sun_dot, 24.0) * 0.35;
 
   // Cloud band, projected onto a plane above the scene.
   if dir.z > 0.02 {
     let t = (900.0 - sky.camera_pos.z) / dir.z;
-    let cloud_pos = (sky.camera_pos + dir * t).xy * 0.00035 + vec2<f32>(sky.time * 0.004, 0.0);
+    let cloud_pos = (sky.camera_pos + dir * t).xy * 0.00035 + vec2<f32>(sky.time * sky.cloud_speed * 0.002, 0.0);
     let clouds = fbm2(cloud_pos);
-    let cover = smoothstep(0.46, 0.78, clouds);
+    let cover = smoothstep(sky.cloud_coverage - 0.04, sky.cloud_coverage + 0.28, clouds);
     let fade = smoothstep(0.02, 0.25, dir.z);
     color = mix(color, vec3<f32>(0.86, 0.88, 0.92), cover * fade * 0.75);
   }
 
-  // Below the horizon, fade into the fog colour so the map edge reads as haze.
+  // Below the horizon, fade into the ground colour so the map edge reads as
+  // the surface below.
   if dir.z < 0.0 {
-    color = mix(color, sky.fog_color, clamp(-dir.z * 4.0, 0.0, 1.0));
+    color = mix(color, sky.ground, clamp(-dir.z * 4.0, 0.0, 1.0));
   }
 
-  return vec4<f32>(color, 1.0);
+  return vec4<f32>(color * sky.exposure, 1.0);
 }

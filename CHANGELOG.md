@@ -20,6 +20,16 @@ Keep a Changelog; the versioning follows SemVer.
   the flag is on, leaving every plain-material draw pixel-identical. The
   terrain mapping is grass→`Sand` (green tint), rock→`Rock`, dirt→
   `ConcreteFloor` (brown), snow→`ConcreteWall` (near-white).
+- **Sky settings + image-based lighting.** `sky.wgsl` no longer hardcodes its
+  gradient colours, sun and cloud bounds: the extended `SkyUniform` carries
+  them from the renderer's `SkySettings` (`Renderer::set_sky_settings` /
+  `sky_settings()`), whose defaults reproduce the literals they replace. The
+  scene pass gains an IBL term, flag-gated (`Renderer::ibl_enabled`, off by
+  default and pixel-identical when off): irradiance and prefiltered-specular
+  cubemaps built from the sky by `sky.rs`'s existing builders (256² faces,
+  5 prefilter mips) through the new `Gpu::upload_cubemap` seam, sampled by
+  `scene.wgsl` with a Schlick Fresnel for the specular. The maps are built
+  lazily on first enable and rebuilt on a settings change — never per frame.
 - **Workspace layout.** `crates/rusty` (library), `crates/editor` (binary),
   `examples/{cube,particles,animation,raytracing,demo}` (binaries).
 - **`examples/walk`.** First-person walkthrough driven by

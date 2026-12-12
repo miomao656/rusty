@@ -12,6 +12,7 @@ use crate::asset::texture::{TexId, TextureData};
 use crate::math::{Mat4, Vec3};
 use crate::render::backend::{Camera, Gpu};
 use crate::render::mesh::{GpuMesh, Vertex, vertex_layout};
+use crate::render::sky::{SkySettings, build_irradiance, build_prefiltered};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
@@ -225,6 +226,44 @@ pub struct SkyUniform {
     pub sun_dir: [f32; 4],
     pub fog: [f32; 4],
     pub time_res: [f32; 4],
+    /// Zenith / horizon / ground gradient colours, from `SkySettings`.
+    pub zenith: [f32; 4],
+    pub horizon: [f32; 4],
+    pub ground: [f32; 4],
+    /// Sun disk colour in xyz; `sun_intensity` in w.
+    pub sun_color: [f32; 4],
+    /// `sun_size`, `sun_softness`, `cloud_coverage`, `cloud_speed`.
+    pub scalars: [f32; 4],
+    /// `exposure` plus pads.
+    pub scalars2: [f32; 4],
+}
+
+/// IBL uniform block, mirrored in WGSL (`IrradianceParams`). `enabled` is
+/// 1.0 while image-based lighting runs; the flag-off branch of `scene.wgsl`
+/// is pixel-identical to the pre-IBL shading.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct IblUniform {
+    pub intensity: f32,
+    pub enabled: f32,
+    /// Highest mip level of the prefiltered cubemap; the shader maps
+    /// roughness onto it linearly.
+    pub max_lod: f32,
+    pub _pad: f32,
+}
+
+/// The irradiance cubemap face size and the prefiltered mip count. The
+/// prefiltered levels are `IBL_SIZE >> i`, so the shader's `max_lod` is
+/// `IBL_MIPS - 1`.
+const IBL_SIZE: u32 = 256;
+const IBL_MIPS: u32 = 5;
+
+/// The GPU side of the image-based lighting: the two cubemap views and the
+/// sampler they share. Rebuilt whenever the sky settings change.
+struct IblGpu {
+    irradiance_view: wgpu::TextureView,
+    prefiltered_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
 }
 
 /// Post uniform block, mirrored in WGSL. The field order must match
@@ -371,6 +410,24 @@ pub struct Renderer {
     pub dof_aperture: f32,
     pub vignette: f32,
     pub desaturate: f32,
+    /// The sky settings the sky shader reads and the IBL cubemaps are built
+    /// from. Change through [`Renderer::set_sky_settings`], which invalidates
+    /// the cubemaps so the next frame rebuilds them.
+    sky_settings: SkySettings,
+    /// Whether the scene pass samples the irradiance and prefiltered
+    /// cubemaps. Off (the default) renders pixel-identically to the pre-IBL
+    /// shading; the cubemaps are built lazily on first enable.
+    pub ibl_enabled: bool,
+    /// Multiplier on the IBL ambient and specular terms.
+    pub ibl_intensity: f32,
+    /// The built cubemaps; `None` until IBL is first enabled, and back to
+    /// `None` after a sky-settings change invalidates them.
+    ibl: Option<IblGpu>,
+    pub ibl_buffer: wgpu::Buffer,
+    /// The 1x1 cube texture and filtering sampler bound in the global group
+    /// while the cubemaps are unbuilt; never sampled with the flag off.
+    dummy_cube_view: wgpu::TextureView,
+    cube_sampler: wgpu::Sampler,
 }
 
 impl Renderer {
@@ -508,6 +565,47 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let ibl_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ibl"),
+            size: std::mem::size_of::<IblUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // The global group's IBL slots need a binding before the cubemaps
+        // exist (they are built lazily, on first enable): a 1x1 dummy cube
+        // and a filtering sampler. The flag in the parameter block gates
+        // every sample, so nothing reads them while IBL is off.
+        let dummy_cube = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ibl dummy"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 6,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let dummy_cube_view = dummy_cube.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("ibl dummy"),
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        });
+        let cube_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("cube sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let _ = dummy_cube;
 
         // ---- bind group layouts -----------------------------------------
         let global_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -547,6 +645,47 @@ impl Renderer {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+                // IBL slots: the parameter block, the irradiance and
+                // prefiltered cubemaps and their sampler. Bound to a 1x1
+                // dummy cube until the maps are built; the flag in the
+                // parameter block gates every sample, so plain scenes are
+                // untouched.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -691,6 +830,22 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: ibl_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&dummy_cube_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&dummy_cube_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(&cube_sampler),
                 },
             ],
         });
@@ -1351,6 +1506,13 @@ impl Renderer {
             dof_aperture: 0.8,
             vignette: 0.35,
             desaturate: 0.0,
+            sky_settings: SkySettings::default(),
+            ibl_enabled: false,
+            ibl_intensity: 1.0,
+            ibl: None,
+            ibl_buffer,
+            dummy_cube_view,
+            cube_sampler,
         };
 
         // Material bind groups need the layouts, so they are built last.
@@ -1758,6 +1920,105 @@ impl Renderer {
             .and_then(wgpu::PipelineCache::get_data)
     }
 
+    /// The current sky settings.
+    #[must_use]
+    pub fn sky_settings(&self) -> SkySettings {
+        self.sky_settings
+    }
+
+    /// Replace the sky settings. The sky shader reads them through the sky
+    /// uniform on the next frame; when the IBL cubemaps are built they are
+    /// invalidated here and rebuilt on the next frame that runs with IBL on.
+    pub fn set_sky_settings(&mut self, settings: SkySettings) {
+        self.sky_settings = settings;
+        self.ibl = None;
+    }
+
+    /// Build the irradiance and prefiltered cubemaps from the current sky
+    /// settings, if they are not built. Pure CPU work over `sky.rs`'s
+    /// builders plus one cubemap upload per map; the result is kept until
+    /// the sky settings change. Cloud drift is sampled at `time = 0` — the
+    /// maps are rebuilt on settings change, not per frame.
+    fn ensure_ibl(&mut self) {
+        if self.ibl.is_some() {
+            return;
+        }
+        let settings = self.sky_settings;
+        let irradiance = build_irradiance(&settings, IBL_SIZE, 0.0);
+        let prefiltered = build_prefiltered(&settings, IBL_SIZE, IBL_MIPS, 0.0);
+        let irr_levels: [&[[u8; 4]]; 1] = [irradiance.as_slice()];
+        let pre_levels: Vec<&[[u8; 4]]> = prefiltered.iter().map(|l| l.as_slice()).collect();
+        let (_, _, irradiance_view) = self.gpu.upload_cubemap(IBL_SIZE, &irr_levels, "irradiance");
+        let (_, sampler, prefiltered_view) =
+            self.gpu
+                .upload_cubemap(IBL_SIZE, &pre_levels, "prefiltered");
+        self.ibl = Some(IblGpu {
+            irradiance_view,
+            prefiltered_view,
+            sampler,
+        });
+        self.rebuild_global_bind_group();
+    }
+
+    /// Rebuild the global bind group against the current IBL maps (or the
+    /// dummy cube while they are unbuilt). The layout never changes, so
+    /// neither pipeline does.
+    fn rebuild_global_bind_group(&mut self) {
+        let (irradiance, prefiltered, sampler) = match &self.ibl {
+            Some(ibl) => (
+                ibl.irradiance_view.clone(),
+                ibl.prefiltered_view.clone(),
+                ibl.sampler.clone(),
+            ),
+            None => (
+                self.dummy_cube_view.clone(),
+                self.dummy_cube_view.clone(),
+                self.cube_sampler.clone(),
+            ),
+        };
+        self.global_bind_group = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("global"),
+                layout: &self.global_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.camera_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.light_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.shadow_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: self.ibl_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&irradiance),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&prefiltered),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            });
+    }
+
     /// Clone the GPU handles so the engine can hold them beside the renderer.
     /// The surface is not cloned — wgpu surfaces are not `Clone`, and the
     /// engine's copy only needs the device, queue and adapter.
@@ -1888,6 +2149,20 @@ impl Renderer {
         let device = self.gpu.device.clone();
         let queue = self.gpu.queue.clone();
 
+        // The IBL cubemaps are built lazily on the first frame that runs with
+        // the flag on, and rebuilt after a sky-settings change; never per
+        // frame.
+        if self.ibl_enabled {
+            self.ensure_ibl();
+        }
+        let ibl_uniform = IblUniform {
+            intensity: self.ibl_intensity,
+            enabled: if self.ibl_enabled { 1.0 } else { 0.0 },
+            max_lod: (IBL_MIPS - 1) as f32,
+            _pad: 0.0,
+        };
+        queue.write_buffer(&self.ibl_buffer, 0, bytemuck::bytes_of(&ibl_uniform));
+
         // ---- uniforms ----------------------------------------------------
         let cam = view.camera;
         // One projection build per frame; the old code computed view_proj
@@ -1959,10 +2234,15 @@ impl Renderer {
             }),
         );
 
+        // The sky's colours and sun come from the renderer's `SkySettings`,
+        // not the per-frame `SceneView`: the sun direction is the settings'
+        // (pointing towards the sun), used without the negation the
+        // scene's direct-lighting sun needs.
+        let sky = &self.sky_settings;
         let sky_uniform = SkyUniform {
             inv_view_proj: inv_vp.m,
             camera_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
-            sun_dir: [view.sun_dir.x, view.sun_dir.y, view.sun_dir.z, 0.0],
+            sun_dir: [sky.sun_dir.x, sky.sun_dir.y, sky.sun_dir.z, 0.0],
             fog: [
                 view.fog_color[0],
                 view.fog_color[1],
@@ -1975,6 +2255,17 @@ impl Renderer {
                 self.size.height as f32,
                 0.0,
             ],
+            zenith: [sky.zenith[0], sky.zenith[1], sky.zenith[2], 0.0],
+            horizon: [sky.horizon[0], sky.horizon[1], sky.horizon[2], 0.0],
+            ground: [sky.ground[0], sky.ground[1], sky.ground[2], 0.0],
+            sun_color: [1.0, 0.92, 0.78, sky.sun_intensity],
+            scalars: [
+                sky.sun_size,
+                sky.sun_softness,
+                sky.cloud_coverage,
+                sky.cloud_speed,
+            ],
+            scalars2: [sky.exposure, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.sky_buffer, 0, bytemuck::bytes_of(&sky_uniform));
 
@@ -2495,7 +2786,10 @@ mod tests {
         assert_eq!(std::mem::size_of::<MaterialUniform>(), 48);
         // Four tint vec4s + uv_scale + 3 pads.
         assert_eq!(std::mem::size_of::<SplatUniform>(), 80);
-        assert_eq!(std::mem::size_of::<SkyUniform>(), 64 + 16 * 4);
+        // mat4 + camera, sun, fog, time_res, zenith, horizon, ground,
+        // sun_color(+intensity), size/softness/coverage/speed, exposure.
+        assert_eq!(std::mem::size_of::<SkyUniform>(), 64 + 16 * 10);
+        assert_eq!(std::mem::size_of::<IblUniform>(), 16);
         assert_eq!(std::mem::size_of::<PostUniform>(), 32);
         assert_eq!(std::mem::size_of::<ShadowUniform>(), 64);
         for size in [
@@ -2504,6 +2798,7 @@ mod tests {
             std::mem::size_of::<MaterialUniform>(),
             std::mem::size_of::<SplatUniform>(),
             std::mem::size_of::<SkyUniform>(),
+            std::mem::size_of::<IblUniform>(),
             std::mem::size_of::<PostUniform>(),
             std::mem::size_of::<ShadowUniform>(),
         ] {

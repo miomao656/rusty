@@ -12,7 +12,10 @@
 //! - [`asset`] the asset server: typed handles, procedural sources and hot
 //!   reloading through a filesystem watcher.
 //! - [`render`] the wgpu 31 renderer: one orthographic shadow map with PCF,
-//!   flat forward lighting (up to 16 lights), an atmospheric sky, and a post
+//!   flat forward lighting (up to 16 lights), an atmospheric sky whose colours
+//!   and sun come from `SkySettings` — the same settings build the irradiance
+//!   and prefiltered cubemaps behind an optional, flag-gated image-based
+//!   lighting term — and a post
 //!   chain of bright extract, separable bloom, ACES/Reinhard/filmic tonemap,
 //!   vignette, exposure, a depth-of-field gather blur driven by a
 //!   single-sample depth pre-pass, and an FXAA edge-antialiasing resolve. CPU

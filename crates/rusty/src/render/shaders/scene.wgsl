@@ -57,10 +57,25 @@ struct SplatParams {
   pad2 : f32,
 };
 
+// Image-based lighting: the irradiance and prefiltered cubemaps built from
+// the sky, plus the flag and intensity. Read only while `enabled` is on;
+// the flag-off branch is the hemisphere sky-tint term, pixel-identical to
+// the pre-IBL shading.
+struct IrradianceParams {
+  intensity : f32,
+  enabled : f32,
+  max_lod : f32,
+  pad0 : f32,
+};
+
 @group(0) @binding(0) var<uniform> camera : Camera;
 @group(0) @binding(1) var<uniform> light_block : LightBlock;
 @group(0) @binding(2) var shadow_map : texture_depth_2d;
 @group(0) @binding(3) var shadow_sampler : sampler_comparison;
+@group(0) @binding(4) var<uniform> irradiance : IrradianceParams;
+@group(0) @binding(5) var irradiance_cube : texture_cube<f32>;
+@group(0) @binding(6) var prefiltered_cube : texture_cube<f32>;
+@group(0) @binding(7) var cube_sampler : sampler;
 @group(1) @binding(0) var albedo_tex : texture_2d<f32>;
 @group(1) @binding(1) var normal_tex : texture_2d<f32>;
 @group(1) @binding(2) var linear_sampler : sampler;
@@ -181,13 +196,26 @@ fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
   let sun = normalize(-camera.sun_dir);
   let ndl = max(dot(n, sun), 0.0);
 
-  // Ambient: a sky-tinted hemisphere term. Up-facing surfaces pick up the sky
-  // colour, down-facing surfaces the ground bounce, and vertical faces the
-  // horizon. This stands in for the irradiance cubemap the sky module builds,
-  // which the scene pass does not sample yet.
-  let up_facing = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
-  let sky_tint = mix(vec3<f32>(0.16, 0.15, 0.14), vec3<f32>(0.34, 0.40, 0.52), up_facing);
-  var radiance = albedo.rgb * sky_tint;
+  // Ambient: with IBL on, the irradiance cubemap (cosine-weighted sky per
+  // direction) tints the albedo, and the prefiltered cubemap supplies the
+  // specular reflection through a Schlick Fresnel. With it off, the old
+  // sky-tinted hemisphere term — up-facing surfaces pick up the sky colour,
+  // down-facing the ground bounce, vertical faces the horizon.
+  var radiance : vec3<f32>;
+  if (irradiance.enabled > 0.5) {
+    let irr = textureSample(irradiance_cube, cube_sampler, n).rgb;
+    radiance = albedo.rgb * irr * irradiance.intensity;
+    let refl = reflect(-view_dir, n);
+    let pre = textureSampleLevel(prefiltered_cube, cube_sampler, refl, material.roughness * irradiance.max_lod).rgb;
+    let f0 = mix(vec3<f32>(0.04), albedo.rgb, material.metallic);
+    let fresnel = f0 + (max(vec3<f32>(1.0 - material.roughness), f0) - f0)
+               * pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
+    radiance = radiance + pre * fresnel * irradiance.intensity;
+  } else {
+    let up_facing = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
+    let sky_tint = mix(vec3<f32>(0.16, 0.15, 0.14), vec3<f32>(0.34, 0.40, 0.52), up_facing);
+    radiance = albedo.rgb * sky_tint;
+  }
   radiance = radiance + albedo.rgb * ndl * vec3<f32>(1.05, 1.0, 0.92);
 
   // Specular from the sun.

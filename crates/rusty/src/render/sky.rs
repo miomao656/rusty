@@ -421,6 +421,24 @@ mod tests {
         );
     }
 
+    /// The builders are pure CPU functions over the settings: the same input
+    /// produces byte-identical maps, which is what makes the renderer's
+    /// "rebuild on settings change" deterministic.
+    #[test]
+    fn cubemap_builds_are_deterministic() {
+        let s = SkySettings::default();
+        assert_eq!(build_irradiance(&s, 8, 0.0), build_irradiance(&s, 8, 0.0));
+        assert_eq!(
+            build_prefiltered(&s, 8, 3, 0.5),
+            build_prefiltered(&s, 8, 3, 0.5)
+        );
+        // A different setting changes the bytes (the maps really track the
+        // sky, not a constant).
+        let mut red = s;
+        red.zenith = [0.9, 0.1, 0.1];
+        assert_ne!(build_irradiance(&s, 8, 0.0), build_irradiance(&red, 8, 0.0));
+    }
+
     #[test]
     fn up_facing_irradiance_beats_down_facing() {
         let s = SkySettings::default();

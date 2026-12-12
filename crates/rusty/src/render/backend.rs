@@ -288,6 +288,89 @@ impl Gpu {
         let surface = self.surface.as_ref().expect("no surface for current_frame");
         surface.get_current_texture()
     }
+
+    /// Upload a cubemap: `levels[0]` is the base level's six RGBA8 faces in
+    /// +X, -X, +Y, -Y, +Z, -Z order, `levels[1..]` the mip levels (each
+    /// halved, floored at one texel). Every level is written through
+    /// `write_texture`, which takes the face set in one call. Returns the
+    /// texture, a linear clamp-to-edge sampler with linear mip filtering,
+    /// and a cube view.
+    pub fn upload_cubemap(
+        &self,
+        size: u32,
+        levels: &[&[[u8; 4]]],
+        name: &str,
+    ) -> (wgpu::Texture, wgpu::Sampler, wgpu::TextureView) {
+        let size = size.max(1);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(name),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 6,
+            },
+            mip_level_count: levels.len().max(1) as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        // wgpu requires `bytes_per_row` to be a multiple of 256 for queue
+        // writes, so every row is padded.
+        for (mip, faces) in levels.iter().enumerate() {
+            let level_size = (size >> mip).max(1);
+            let bytes_per_row = (level_size * 4).div_ceil(256) * 256;
+            let mut data = vec![0u8; (bytes_per_row * level_size * 6) as usize];
+            for face in 0..6 {
+                let face_off = face * level_size as usize * level_size as usize;
+                let dst_face = face * bytes_per_row as usize * level_size as usize;
+                for row in 0..level_size as usize {
+                    let src = &faces[face_off + row * level_size as usize
+                        ..face_off + (row + 1) * level_size as usize];
+                    let dst = &mut data[dst_face + row * bytes_per_row as usize
+                        ..dst_face + (row + 1) * bytes_per_row as usize];
+                    dst[..level_size as usize * 4].copy_from_slice(bytemuck::cast_slice(src));
+                }
+            }
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: mip as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(level_size),
+                },
+                wgpu::Extent3d {
+                    width: level_size,
+                    height: level_size,
+                    depth_or_array_layers: 6,
+                },
+            );
+        }
+        let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some(name),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some(name),
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        });
+        (texture, sampler, view)
+    }
 }
 
 /// A generated mip chain: level 0 plus every halving level down to 1x1.

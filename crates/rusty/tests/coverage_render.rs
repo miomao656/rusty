@@ -415,6 +415,142 @@ fn the_dof_pass_blurs_out_of_focus_frames_when_enabled() {
     assert_ne!(off1, on, "DoF changed the out-of-focus frame");
 }
 
+/// The sky shader reads its colours from `SkySettings`: a different zenith
+/// renders a different sky, and the default sky is not black.
+#[test]
+fn sky_settings_drive_the_gpu_sky() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    // No draws: the frame is the sky alone.
+    let view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let default_sky = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&default_sky) > 0, "the sky is entirely black");
+
+    let mut changed = renderer.sky_settings();
+    changed.zenith = [0.9, 0.1, 0.1];
+    renderer.set_sky_settings(changed);
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let red_sky = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&red_sky) > 0, "the red sky is entirely black");
+    assert_ne!(default_sky, red_sky, "the zenith change altered nothing");
+}
+
+/// IBL on vs off: the same frame with a lit cube differs, and the IBL frame
+/// is a rendered (non-black) frame.
+#[test]
+fn ibl_on_differs_from_off_and_is_non_black() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let (mesh, material) = cube_draw(&mut renderer);
+
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.push(Draw {
+        mesh,
+        material,
+        model: Mat4::IDENTITY,
+    });
+    view.lights.push(PointLightGpu {
+        position: Vec3::new(0.0, 0.0, 40.0),
+        radius: 200.0,
+        color: [1.0, 0.5, 0.2],
+        intensity: 4000.0,
+    });
+
+    renderer.ibl_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&off) > 0, "the frame is entirely black");
+
+    renderer.ibl_enabled = true;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let on = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&on) > 0, "the IBL frame is entirely black");
+    assert_ne!(off, on, "IBL changed nothing");
+}
+
+/// With IBL off the frame is pixel-identical across calls and across an
+/// enable/disable cycle — the flag-off branch perturbs nothing, the same
+/// control the splat flag has.
+#[test]
+fn ibl_off_is_pixel_identical_to_control() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let (mesh, material) = cube_draw(&mut renderer);
+
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.push(Draw {
+        mesh,
+        material,
+        model: Mat4::IDENTITY,
+    });
+
+    renderer.ibl_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let control = renderer.readback_offscreen().expect("offscreen target");
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let again = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(control, again, "the disabled path is not deterministic");
+
+    // On changes the frame; flipping back off restores the control exactly.
+    renderer.ibl_enabled = true;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let on = renderer.readback_offscreen().expect("offscreen target");
+    assert_ne!(control, on, "IBL changed nothing");
+
+    renderer.ibl_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let restored = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(control, restored, "the flag-off draw is not the control");
+}
+
+/// Changing the sky settings rebuilds the IBL: the next frame with IBL on
+/// renders with the new maps and differs from the previous one.
+#[test]
+fn set_sky_settings_rebuilds_ibl() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let (mesh, material) = cube_draw(&mut renderer);
+
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.push(Draw {
+        mesh,
+        material,
+        model: Mat4::IDENTITY,
+    });
+
+    renderer.ibl_enabled = true;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let before = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&before) > 0, "the IBL frame is entirely black");
+
+    let mut changed = renderer.sky_settings();
+    changed.zenith = [0.9, 0.1, 0.1];
+    renderer.set_sky_settings(changed);
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let after = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&after) > 0, "the rebuilt IBL frame is black");
+    assert_ne!(before, after, "the settings change rebuilt nothing");
+}
+
 /// Draws that name a mesh or a material the renderer does not have are skipped
 /// instead of failing the frame.
 #[test]
