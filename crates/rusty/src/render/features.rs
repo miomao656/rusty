@@ -152,15 +152,16 @@ impl Feature {
     pub fn implemented(self) -> bool {
         match self {
             // What the renderer runs today: the bloom/post chain applies
-            // exposure, and these are real CPU-side subsystems.
-            Feature::Bloom | Feature::Exposure => true,
+            // exposure and the FXAA resolve, and these are real CPU-side
+            // subsystems.
+            Feature::Bloom | Feature::Exposure | Feature::Fxaa => true,
             Feature::HotReload | Feature::Physics | Feature::Audio => true,
             Feature::GltfImport | Feature::Overlay => true,
             // Hardware paths the renderer does not implement: no compute
-            // pipeline, no RT pipeline, no mesh/task shaders, and no TAA/SSAO/
-            // SSR/FXAA/DoF shaders. The CPU references (cluster grid, meshlet
-            // clustering, CPU ray traces) exist and are tested, but they are
-            // diagnostics, not the rendering path.
+            // pipeline, no RT pipeline, no mesh/task shaders, and no
+            // TAA/SSAO/SSR/DoF shaders. The CPU references (cluster grid,
+            // meshlet clustering, CPU ray traces) exist and are tested, but
+            // they are diagnostics, not the rendering path.
             Feature::RayTracing
             | Feature::RayQuery
             | Feature::MeshShaders
@@ -170,7 +171,6 @@ impl Feature {
             | Feature::Ssao
             | Feature::Ssr
             | Feature::Dof
-            | Feature::Fxaa
             | Feature::GpuParticles
             | Feature::GpuSkinning => false,
         }

@@ -89,6 +89,72 @@ fn fs_composite(input : VertexOutput) -> @location(0) vec4<f32> {
   return vec4<f32>(color, 1.0);
 }
 
+fn luma(c : vec3<f32>) -> f32 {
+  return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// FXAA, console-quality family — the compact form of the FXAA 3.x lineage:
+// a five-tap luma neighbourhood, a threshold scaled by local brightness, and
+// an edge-directed blend along the weaker gradient axis. Weights adapt to how
+// far a neighbour's luma sits from the centre, so a sample across the edge
+// contributes less than one beside it. This is not the full 3.11 quality
+// path — that needs the 13-tap direction search and subpixel blending — but
+// it anti-aliases detected edges and leaves flat areas untouched, which is
+// the contract.
+//
+// The input is the composited (tonemapped) image: the FXAA bind group puts
+// the intermediate full-resolution target on binding 1, which `scene_tex`
+// already declares.
+@fragment
+fn fs_fxaa(input : VertexOutput) -> @location(0) vec4<f32> {
+  let texel = 1.0 / vec2<f32>(textureDimensions(scene_tex));
+  let uv = input.uv;
+
+  let rgbM = textureSample(scene_tex, linear_sampler, uv).rgb;
+  let rgbN = textureSample(scene_tex, linear_sampler, uv + vec2<f32>(0.0, -1.0) * texel).rgb;
+  let rgbS = textureSample(scene_tex, linear_sampler, uv + vec2<f32>(0.0, 1.0) * texel).rgb;
+  let rgbW = textureSample(scene_tex, linear_sampler, uv + vec2<f32>(-1.0, 0.0) * texel).rgb;
+  let rgbE = textureSample(scene_tex, linear_sampler, uv + vec2<f32>(1.0, 0.0) * texel).rgb;
+
+  let lumaM = luma(rgbM);
+  let lumaN = luma(rgbN);
+  let lumaS = luma(rgbS);
+  let lumaW = luma(rgbW);
+  let lumaE = luma(rgbE);
+
+  let lumaMin = min(lumaM, min(min(lumaN, lumaS), min(lumaW, lumaE)));
+  let lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
+  let lumaRange = lumaMax - lumaMin;
+
+  // Not an edge below a threshold scaled by local brightness: flat areas,
+  // dark areas and smooth gradients pass through untouched.
+  if (lumaRange < max(0.0312, lumaMax * 0.125)) {
+    return vec4<f32>(rgbM, 1.0);
+  }
+
+  // The stronger gradient runs perpendicular to the edge; blend along the
+  // edge, i.e. along the weaker axis.
+  let gradX = abs(lumaE - lumaW);
+  let gradY = abs(lumaN - lumaS);
+
+  var sum = rgbM * 0.5;
+  var weight = 0.5;
+  if (gradX >= gradY) {
+    // Vertical edge: blend along y.
+    let wn = max(0.0, 1.0 - abs(lumaN - lumaM) / lumaRange);
+    let ws = max(0.0, 1.0 - abs(lumaS - lumaM) / lumaRange);
+    sum = sum + rgbN * wn + rgbS * ws;
+    weight = weight + wn + ws;
+  } else {
+    // Horizontal edge: blend along x.
+    let we = max(0.0, 1.0 - abs(lumaE - lumaM) / lumaRange);
+    let ww = max(0.0, 1.0 - abs(lumaW - lumaM) / lumaRange);
+    sum = sum + rgbE * we + rgbW * ww;
+    weight = weight + we + ww;
+  }
+  return vec4<f32>(sum / weight, 1.0);
+}
+
 @fragment
 fn fs_bright(input : VertexOutput) -> @location(0) vec4<f32> {
   let c = textureSample(scene_tex, linear_sampler, input.uv).rgb;

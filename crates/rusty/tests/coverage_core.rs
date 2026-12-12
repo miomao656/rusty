@@ -3672,6 +3672,7 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
     for f in [
         Feature::Bloom,
         Feature::Exposure,
+        Feature::Fxaa,
         Feature::HotReload,
         Feature::Physics,
         Feature::Audio,
@@ -3683,7 +3684,6 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
     }
     for f in [
         Feature::Dof,
-        Feature::Fxaa,
         Feature::Taa,
         Feature::Ssao,
         Feature::Ssr,

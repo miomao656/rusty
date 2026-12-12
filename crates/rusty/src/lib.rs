@@ -13,13 +13,14 @@
 //!   reloading through a filesystem watcher.
 //! - [`render`] the wgpu 31 renderer: one orthographic shadow map with PCF,
 //!   flat forward lighting (up to 16 lights), an atmospheric sky, and a post
-//!   chain of bright extract, separable bloom, ACES tonemap, vignette and
-//!   exposure. CPU reference implementations of the cluster grid, meshlet
-//!   clustering and ray-traced shadows/reflections exist and are tested, but
-//!   they are diagnostics, not the render path. The GPU-driven variants —
-//!   compute culling, clustered lighting, TAA, SSAO, SSR, FXAA, DoF, GPU
-//!   particles, GPU skinning, mesh/task-shader draws — are not implemented;
-//!   the [`crate::render::features`] gate reports them inactive.
+//!   chain of bright extract, separable bloom, ACES/Reinhard/filmic tonemap,
+//!   vignette, exposure and an FXAA edge-antialiasing resolve. CPU reference
+//!   implementations of the cluster grid, meshlet clustering and
+//!   ray-traced shadows/reflections exist and are tested, but they are
+//!   diagnostics, not the render path. The remaining GPU-driven variants —
+//!   compute culling, clustered lighting, TAA, SSAO, SSR, DoF, GPU particles,
+//!   GPU skinning, mesh/task-shader draws — are not implemented; the
+//!   [`crate::render::features`] gate reports them inactive.
 //! - [`physics`] rapier rigid bodies plus the convex brush world for static
 //!   level geometry.
 //! - [`audio`] a cpal mixer over a synthesised sound bank.

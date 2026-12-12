@@ -92,9 +92,10 @@ watcher.
 | atmospheric sky (procedural; nothing samples IBL yet) | always on |
 | bloom (bright extract → separable blur), exposure, vignette | always on |
 | tonemapping: ACES (default), Reinhard, filmic | selectable |
+| FXAA edge antialiasing (console-quality family) | selectable — on in the demo |
 | hot reload, physics, audio, glTF import, diagnostic overlay | always on |
 | ray-traced shadows/reflections, ray queries, mesh/task-shader draws | **not implemented** — CPU reference traces exist, are tested, and are diagnostics |
-| GPU culling, clustered lighting, TAA, SSAO, SSR, DoF, FXAA, GPU particles, GPU skinning | **not implemented** — the cluster grid and meshlet clustering are CPU diagnostics; there is no compute pipeline in the workspace |
+| GPU culling, clustered lighting, TAA, SSAO, SSR, DoF, GPU particles, GPU skinning | **not implemented** — the cluster grid and meshlet clustering are CPU diagnostics; there is no compute pipeline in the workspace |
 
 The capability gate (`render::features`) reports what the hardware supports and
 what the engine actually ships (`Feature::implemented`), so "active" always

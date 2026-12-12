@@ -48,10 +48,11 @@
 //!   casts otherwise, exactly as `examples/raytracing` does. The measured
 //!   coverage drives the water's roughness, so the two paths give different water.
 //! - [`rusty::render::post`] is the post stack: bright extract, separable bloom
-//!   on the embers and the sun, and a selectable tonemap (ACES, Reinhard or
-//!   filmic). The renderer's composite pass applies exposure, bloom, vignette
-//!   and the tonemap the demo selects; TAA, SSAO, SSR, FXAA and DoF have no
-//!   shader in this engine, so the demo does not claim them — the
+//!   on the embers and the sun, a selectable tonemap (ACES, Reinhard or
+//!   filmic), and the FXAA edge-antialiasing resolve. The renderer's composite
+//!   pass applies exposure, bloom, vignette and the tonemap the demo selects,
+//!   and the FXAA resolve runs when the settings enable it; TAA, SSAO, SSR and
+//!   DoF have no shader in this engine, so the demo does not claim them — the
 //!   [`rusty::render::post::PostChain`] it builds is a description, not a
 //!   list of passes the renderer runs.
 //! - [`rusty::render::overlay`] draws the diagnostic overlay: the cluster grid,
@@ -1004,6 +1005,7 @@ impl Demo {
         engine.renderer.bloom_intensity = post.bloom_intensity;
         engine.renderer.bloom_iterations = post.bloom_iterations;
         engine.renderer.tonemap_mode = post.tonemap.mode();
+        engine.renderer.fxaa_enabled = post.fxaa_enabled;
         engine.renderer.vignette = post.vignette;
         engine.renderer.desaturate = post.desaturate;
 
@@ -2305,6 +2307,8 @@ fn print_evidence(demo: &Demo, frames: u32, sim_time: f32, avg_ms: f64, worst_ms
         sim_time,
         if demo.no_post {
             "off"
+        } else if demo.post.fxaa_enabled {
+            "bright+blur+composite+fxaa"
         } else {
             "bright+blur+composite"
         },

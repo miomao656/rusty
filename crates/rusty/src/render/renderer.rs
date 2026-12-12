@@ -180,6 +180,10 @@ pub struct Renderer {
     pub shadow_pipeline: wgpu::RenderPipeline,
     pub sky_pipeline: wgpu::RenderPipeline,
     pub composite_pipeline: wgpu::RenderPipeline,
+    /// The composite variant that writes the Rgba16Float intermediate when
+    /// the FXAA resolve runs; a pipeline's target format must match the
+    /// pass's attachment, and the two differ exactly when FXAA is on.
+    pub composite_fxaa_pipeline: wgpu::RenderPipeline,
     pub bright_pipeline: wgpu::RenderPipeline,
     pub blur_pipeline: wgpu::RenderPipeline,
     pub blur_v_pipeline: wgpu::RenderPipeline,
@@ -210,6 +214,12 @@ pub struct Renderer {
     pub bloom_a_view: wgpu::TextureView,
     pub bloom_b: wgpu::Texture,
     pub bloom_b_view: wgpu::TextureView,
+    /// The full-resolution intermediate the composite writes when FXAA runs;
+    /// the resolve reads it and writes the final target.
+    pub fxaa_texture: wgpu::Texture,
+    pub fxaa_view: wgpu::TextureView,
+    pub fxaa_pipeline: wgpu::RenderPipeline,
+    pub fxaa_bind_group: wgpu::BindGroup,
     pub depth_view: wgpu::TextureView,
     pub font_view: wgpu::TextureView,
     pub font_sampler: wgpu::Sampler,
@@ -236,6 +246,8 @@ pub struct Renderer {
     pub bloom_iterations: u32,
     /// Which tonemap the composite applies (`Tonemap::mode`).
     pub tonemap_mode: u32,
+    /// Whether the FXAA edge-antialiasing resolve runs after the composite.
+    pub fxaa_enabled: bool,
     pub vignette: f32,
     pub desaturate: f32,
 }
@@ -464,6 +476,11 @@ impl Renderer {
         let scene_texture =
             gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
         let scene_view = scene_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // The full-resolution intermediate the composite writes when FXAA
+        // runs; the resolve reads it and writes the final target.
+        let fxaa_texture =
+            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
+        let fxaa_view = fxaa_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let msaa_texture = gpu.color_texture(
             size.width,
             size.height,
@@ -605,6 +622,30 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&scene_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&bloom_a_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&materials[0].sampler),
+                },
+            ],
+        });
+        // The FXAA resolve reads the intermediate and leaves binding 2 (the
+        // post layout requires it) pointed at a bloom target it never samples.
+        let fxaa_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("post fxaa"),
+            layout: &post_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: post_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&fxaa_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -905,9 +946,17 @@ impl Renderer {
             })
         };
         let composite_pipeline = mk_post("composite", "fs_composite", gpu.surface_format);
+        let composite_fxaa_pipeline = mk_post(
+            "composite fxaa",
+            "fs_composite",
+            wgpu::TextureFormat::Rgba16Float,
+        );
         let bright_pipeline = mk_post("bright", "fs_bright", hdr);
         let blur_pipeline = mk_post("blur", "fs_blur", hdr);
         let blur_v_pipeline = mk_post("blur_v", "fs_blur_v", hdr);
+        // FXAA runs on the composited (tonemapped) image and writes the final
+        // target, so unlike the bloom passes it renders in the swapchain format.
+        let fxaa_pipeline = mk_post("fxaa", "fs_fxaa", gpu.surface_format);
 
         let mut renderer = Renderer {
             gpu,
@@ -915,6 +964,7 @@ impl Renderer {
             shadow_pipeline,
             sky_pipeline,
             composite_pipeline,
+            composite_fxaa_pipeline,
             bright_pipeline,
             blur_pipeline,
             blur_v_pipeline,
@@ -945,6 +995,10 @@ impl Renderer {
             bloom_a_view,
             bloom_b,
             bloom_b_view,
+            fxaa_texture,
+            fxaa_view,
+            fxaa_pipeline,
+            fxaa_bind_group,
             depth_view,
             font_view,
             font_sampler,
@@ -959,6 +1013,7 @@ impl Renderer {
             bloom_intensity: 0.35,
             bloom_iterations: 1,
             tonemap_mode: 0,
+            fxaa_enabled: false,
             vignette: 0.35,
             desaturate: 0.0,
         };
@@ -1086,6 +1141,15 @@ impl Renderer {
         self.scene_view = self
             .scene_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        self.fxaa_texture = self.gpu.color_texture(
+            self.size.width,
+            self.size.height,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+        );
+        self.fxaa_view = self
+            .fxaa_texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
         self.msaa_texture = self.gpu.color_texture(
             self.size.width,
             self.size.height,
@@ -1163,6 +1227,7 @@ impl Renderer {
         let scene = self.scene_view.clone();
         let bloom_a = self.bloom_a_view.clone();
         let bloom_b = self.bloom_b_view.clone();
+        let fxaa = self.fxaa_view.clone();
 
         let make = |label: &'static str, a: &wgpu::TextureView, b: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1194,6 +1259,7 @@ impl Renderer {
         self.post_bind_composite = make("post composite", &scene, &bloom_a);
         self.post_bind_bloom_a = make("post bloom a", &bloom_a, &bloom_a);
         self.post_bind_bloom_b = make("post bloom b", &bloom_b, &bloom_b);
+        self.fxaa_bind_group = make("post fxaa", &fxaa, &bloom_a);
     }
 
     /// The serialized pipeline cache, for persisting between runs. `None`
@@ -1620,10 +1686,14 @@ impl Renderer {
                     pass.draw(0..3, 0..1);
                 }
             }
-            // Composite into the requested target.
+            // Composite into the requested target — or into the intermediate
+            // when the FXAA resolve runs after it.
             {
-                let view_ref =
-                    target.unwrap_or_else(|| panic!("no render target for the composite pass"));
+                let view_ref = if self.fxaa_enabled {
+                    &self.fxaa_view
+                } else {
+                    target.unwrap_or_else(|| panic!("no render target for the composite pass"))
+                };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("composite"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1640,8 +1710,37 @@ impl Renderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&self.composite_pipeline);
+                pass.set_pipeline(if self.fxaa_enabled {
+                    &self.composite_fxaa_pipeline
+                } else {
+                    &self.composite_pipeline
+                });
                 pass.set_bind_group(0, &self.post_bind_composite, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            // FXAA resolve: edge-antialias the composited image into the
+            // final target. Flat areas pass through the shader's threshold
+            // untouched, so this only costs where edges exist.
+            if self.fxaa_enabled {
+                let final_view = target.expect("FXAA needs a render target to write");
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("fxaa"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: final_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.fxaa_pipeline);
+                pass.set_bind_group(0, &self.fxaa_bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
             queue.submit([encoder.finish()]);

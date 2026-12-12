@@ -1,12 +1,15 @@
 //! The GPU post stack: its settings, the TAA jitter, and the pass chain.
 //!
-//! The chain is data rather than code. [`PostChain::new`] turns a
-//! [`PostSettings`] into the ordered list of passes the renderer drives, so
-//! adding or reordering a pass does not mean editing the renderer. Targets
-//! follow the convention already used by `render/renderer.rs`: the bright
-//! extract writes the half-resolution `A` target, every blur pair reads `A`,
-//! writes `B` horizontally and back to `A` vertically, and the composite is the
-//! only pass that writes the swapchain.
+//! The chain here is a *description*, not the code path: the renderer runs
+//! its own fixed sequence — bright extract, the configured number of blur
+//! pairs, the composite, and the FXAA resolve when
+//! [`PostSettings::fxaa_enabled`] is on — and does not consume
+//! [`PostChain`]. Targets follow the convention in `render/renderer.rs`: the
+//! bright extract writes the half-resolution `A` target, every blur pair
+//! reads `A`, writes `B` horizontally and back to `A` vertically, and the
+//! composite writes the swapchain — or the full-resolution intermediate when
+//! FXAA runs, in which case the resolve is the pass that writes the
+//! swapchain.
 
 use crate::math::Vec2;
 
@@ -55,7 +58,7 @@ pub struct PostSettings {
     pub ssao_radius: f32,
     /// How strongly the occlusion term darkens the scene.
     pub ssao_intensity: f32,
-    /// Whether the downsampled FXAA resolve runs.
+    /// Whether the FXAA edge-antialiasing resolve runs after the composite.
     pub fxaa_enabled: bool,
     /// Whether depth of field runs.
     pub dof_enabled: bool,
