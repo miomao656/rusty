@@ -1474,89 +1474,67 @@ impl Renderer {
             }
         }
 
-        // ---- pass 2+3: sky then scene into the MSAA target -----------------
+        // ---- pass 2: sky then scene into the MSAA target, one pass ----------
         {
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("sky pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.msaa_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color {
-                                r: 0.0,
-                                g: 0.0,
-                                b: 0.0,
-                                a: 1.0,
-                            }),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Store,
+            // The sky writes no depth and draws first, so sky and scene share
+            // one pass: the MSAA attachment is cleared once instead of being
+            // stored and reloaded between two passes. The depth attachment is
+            // discarded at the end — nothing reads it (no SSAO/SSR/TAA in the
+            // renderer yet); revisit the store when one of those lands.
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.msaa_view,
+                    depth_slice: None,
+                    // Resolving here is what turns the multisampled scene into
+                    // the HDR target the post chain reads.
+                    resolve_target: Some(&self.scene_view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 1.0,
                         }),
-                        stencil_ops: None,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
                     }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.sky_pipeline);
-                pass.set_bind_group(0, &self.sky_bind_group, &[]);
-                pass.draw(0..3, 0..1);
-            }
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("scene pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.msaa_view,
-                        depth_slice: None,
-                        // Resolving here is what turns the multisampled scene into
-                        // the HDR target the post chain reads.
-                        resolve_target: Some(&self.scene_view),
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.scene_pipeline);
-                pass.set_bind_group(0, &self.global_bind_group, &[]);
-                for draw in view.draws.iter() {
-                    let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
-                        continue;
-                    };
-                    let Some(material) = self.materials.get(draw.material as usize) else {
-                        continue;
-                    };
-                    pass.set_bind_group(
-                        1,
-                        material.bind_group.as_ref().expect("material bind group"),
-                        &[],
-                    );
-                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-                }
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.sky_pipeline);
+            pass.set_bind_group(0, &self.sky_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.scene_pipeline);
+            pass.set_bind_group(0, &self.global_bind_group, &[]);
+            for draw in view.draws.iter() {
+                let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
+                    continue;
+                };
+                let Some(material) = self.materials.get(draw.material as usize) else {
+                    continue;
+                };
+                pass.set_bind_group(
+                    1,
+                    material.bind_group.as_ref().expect("material bind group"),
+                    &[],
+                );
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
         }
 
-        // ---- pass 4: bloom + composite -------------------------------------
+        // ---- pass 3: bloom + composite -------------------------------------
         {
             let post_uniform = PostUniform {
                 resolution: [self.size.width as f32, self.size.height as f32],

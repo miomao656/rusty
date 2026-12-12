@@ -406,6 +406,15 @@ impl Overlay {
             ],
         });
 
+        // One shader module for both stages — the same file, as everywhere
+        // else — and the renderer's pipeline cache, so the HUD's compilation
+        // lands in the serialized blob too.
+        let overlay_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("overlay shaders"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "shaders/overlay.wgsl"
+            ))),
+        });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("overlay"),
             layout: Some(
@@ -416,23 +425,13 @@ impl Overlay {
                 }),
             ),
             vertex: wgpu::VertexState {
-                module: &device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("overlay shader"),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                        "shaders/overlay.wgsl"
-                    ))),
-                }),
+                module: &overlay_module,
                 entry_point: Some("vs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(vertex_layout())],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("overlay fragment"),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                        "shaders/overlay.wgsl"
-                    ))),
-                }),
+                module: &overlay_module,
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -449,7 +448,7 @@ impl Overlay {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: renderer.pipeline_cache.as_ref(),
         });
 
         Overlay {
