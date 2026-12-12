@@ -41,6 +41,17 @@ Keep a Changelog; the versioning follows SemVer.
 - **Documentation.** `docs/README.md` as the index, `docs/architecture.md`,
   `docs/adr/README.md` with ten decision records, `docs/subsystems.md` for the
   generated content, and the editor, demo and examples specs.
+- **Post-chain resolves.** FXAA edge antialiasing (console-quality family) and
+  a depth-of-field gather blur driven by a single-sample depth pre-pass — both
+  selectable, both on in the demo. `Feature::Fxaa` and `Feature::Dof` are
+  implemented; the gate reports them active.
+- **Serialized pipeline cache.** `Renderer::with_pipeline_cache` and
+  `Renderer::pipeline_cache_data()` persist compiled pipelines across runs,
+  feature-gated per adapter and degradable to `None` when the device lacks
+  `Features::PIPELINE_CACHE`.
+- **Deferred-work record.** `docs/deferred-work.md` — the remaining GPU lanes
+  with prerequisites and blockers, the seam-story refactor, the upstream-blocked
+  items, the decisions on record, and the recommended order.
 
 ### Changed
 
@@ -61,6 +72,12 @@ Keep a Changelog; the versioning follows SemVer.
   nursery and cargo groups and their exemption list recorded as comments.
 - **`verify.sh` runs two coverage gates at 95**, matching CI, and builds the
   release binaries the headless steps run.
+- **Frame assembly.** One encoder and submit per frame instead of three; one
+  shader module per file instead of one per pipeline (13 → 4); a shared post
+  pipeline layout; sky and scene merged into a single MSAA pass (the MSAA
+  attachment is cleared once instead of stored and reloaded); the overlay
+  pipeline routed through the shared cache; MSAA depth stored discarded (the
+  depth consumers use the single-sample pre-pass instead).
 
 ### Fixed
 
@@ -100,8 +117,9 @@ Keep a Changelog; the versioning follows SemVer.
     alignment base; `Feature::Dog` is `Feature::Dof`.
   - **Feature gate:** `Feature::implemented()` folds into `active()`, so
     "active" always means "runs" — the gate no longer claims ray tracing,
-    TAA, SSAO, SSR, DoF, FXAA, GPU particles, GPU skinning or clustered
-    lighting, none of which the renderer implements.
+    TAA, SSAO, SSR, GPU particles, GPU skinning or clustered lighting, which
+    the renderer does not implement. (FXAA and DoF shipped afterwards in this
+    same unreleased cycle and are claimed active.)
   - **Editor:** windowed clicks were reported at (0,0) (last cursor
     position now rides `PointerButton`); the viewport readback violated
     wgpu's 256-byte row alignment at arbitrary window widths and fed BGRA

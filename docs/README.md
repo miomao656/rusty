@@ -28,6 +28,12 @@ it. This page is the map of everything else.
 | [`review-2026-12-11-deep.md`](review-2026-12-11-deep.md) | The current state: every finding from the first review re-verified at HEAD, new findings, the ecosystem survey, and the prioritised fix list. |
 | [`review-2026-12-11.md`](review-2026-12-11.md) | The first review, kept as history — superseded by the deep review for status. |
 
+## Deferred work
+
+| Document | What it answers |
+| --- | --- |
+| [`deferred-work.md`](deferred-work.md) | Everything the deep review raised that is not finished: the remaining GPU lanes with their prerequisites and blockers, the seam-story refactor, the upstream-blocked items, the decisions on record, and the recommended order. |
+
 ## Verifying
 
 `./verify.sh` is the single command that proves the workspace works: fmt,

@@ -1,0 +1,195 @@
+# Deferred and incomplete work
+
+Status of everything the 2026-12-11 deep review (`review-2026-12-11-deep.md`)
+raised that is **not finished**, written down so no lane is lost and no future
+session re-derives it. As of 2026-12-12, branch `perf/frame-assembly`.
+
+The rule this repo holds itself to: nothing ships half-broken against the
+quality bar — every lane below needs a real test, a pixel-or-statistics
+argument, `./verify.sh` 18/18, and honest `Feature` reporting in the same
+turn. A lane that cannot meet that is documented here, not faked.
+
+---
+
+## Shipped in this campaign (context)
+
+Merged to `main` (`989b295`), the review fixes: batches 1–7 (settings doctest,
+clock double-advance, scheduler threads, light-count clamp, meshlet/cluster
+fixes, honest `Commands` docs, tonemap wiring, dead sky/IBL removal, licences,
+toolchain pin, coverage gates to 95%+, editor undo/readback/File-menu fixes,
+`SceneGraph::parent` cycle guard).
+
+On `perf/frame-assembly` (6 commits ahead of main, not merged, not pushed):
+
+| Commit | What |
+| --- | --- |
+| `8cbb165` | watcher test waits for the two file keys (flake root cause) |
+| `4771f9f` | one encoder/submit per frame; one shader module per file (13 → 4); shared post pipeline layout |
+| `fbdf816` | serialized pipeline cache (`with_pipeline_cache`, `pipeline_cache_data()`), feature-gated per adapter |
+| `b0cd403` | `verify.sh` wipes `target/llvm-cov-target` (stale instrumented state caused false coverage failures) |
+| `df6bd0e` | frame assembly: overlay pipeline → shared module + cache; sky+scene merged into one pass; depth store → discard |
+| `396cd3a` | **FXAA** — console-quality family resolve; `Feature::Fxaa` implemented |
+| `c386161` | **DoF** — single-sample depth pre-pass + depth-aware gather blur; `Feature::Dof` implemented |
+
+---
+
+## Remaining GPU lanes
+
+Each is a full feature lane, not a leftover tweak. Ordered by what unblocks
+the most.
+
+### 1. SSAO — ready to start
+
+**The depth architecture now exists** (`c386161`): `depth_resolve_texture` is
+single-sample, written by the fragment-less pre-pass, and sampleable.
+
+Needs: a noise/turbulence texture (4×4 or 8×8 random rotation vectors), a
+hemisphere kernel, an AO pass (own module + layout, like DoF — it samples
+depth and reconstructs view-space position/normal from depth derivatives),
+and integration. `PostSettings` already carries `ssao_enabled`, `ssao_radius`,
+`ssao_intensity` — unread, like the DoF knobs were.
+
+**One decision to make first:** where the occlusion multiply happens. The post
+layout has no free binding for a third texture input, so the options are (a) a
+pass that reads scene+depth and writes `scene*occlusion` to a new full-res
+texture the post chain then reads (bloom would react to the darkened image —
+defensible, and mirrors how DoF slots in), or (b) widen the post layout for a
+composite-time multiply. (a) is the smaller change. Rough size: 250–300 lines
++ tests.
+
+### 2. SSR — needs SSAO's groundwork first
+
+Ray-march against the depth buffer, with a history/blur pass for stability
+and screen-space edge handling. Reuses the same depth texture. Harder than
+SSAO (ray marching, reflection fading, occlusion rejection). Rough size:
+350+ lines. `Feature::Ssr` exists; `PostSettings` has no SSR knobs yet — they
+would be added.
+
+### 3. TAA — blocked on a motion decision
+
+**Blocker:** this engine has no velocity buffer. Unclamped TAA ghosts the
+demo's moving particles and banner badly — the showcase would get *worse*.
+Two ways forward, both decisions, not code:
+
+- add a **velocity pass** (every material outputs view-space velocity; the
+  resolve reprojects with it) — the correct fix, touches all shaders;
+- or aggressive **neighborhood clamping** — cheaper, still ghosts fast motion.
+
+Also: per-frame jitter must be integrated with the shadow-map fit, the
+cluster grid and the overlay projection (all consume `view_proj`), and **every
+pixel baseline changes**, so byte-diff validation stops applying — statistics
+and non-black checks only. Rough size: 350 lines + the decision.
+
+### 4. Compute foundation → the GPU quadfecta
+
+**The workspace has zero compute pipelines.** The first one establishes the
+pattern (storage buffers, workgroup sizing, dispatch, readback) and unblocks:
+
+- **GPU particles** — simulate ember/dust positions in a compute shader
+  instead of the CPU update; the demo's particle counts are the target.
+- **GPU skinning** — skin transforms in compute; needs a skeleton/joint
+  representation that does not exist yet (meshes are baked world-space).
+- **GPU culling** — compute cull against the frustum + occlusion, feed an
+  indirect draw buffer. The CPU `meshlet::cull_clusters` is the reference.
+- **Clustered lighting** — the cluster grid exists (`light_grid=4096` in the
+  demo evidence) but is a CPU diagnostic; the lighting path would read cluster
+  light lists instead of the current 16-light uniform block. This one also
+  needs a scene-shader lighting rewrite.
+
+Each is a few hundred lines after the foundation. The foundation itself is
+shared infrastructure — do it once, deliberately.
+
+### 5. RT / mesh-shader paths — largest lane, verify support first
+
+The CPU references exist and are tested (the `raytracing` example, CPU TLAS
+build, `reflections=cpu_tlas` in the demo evidence). The GPU path needs a
+wgpu ray-tracing pipeline — **check wgpu 31's RT support status before
+committing to this lane**; it has historically been limited/experimental, and
+if it is upstream-blocked it joins the list below rather than becoming a
+local lane. Mesh-shader draws (`Feature::MeshShaders`) ride along or follow.
+
+---
+
+## The seam story (proper wiring)
+
+`render::passes::RenderPass`, `physics::backend::PhysicsBackend` and
+`audio::backend::AudioBackend` are stored but the frame path does not consult
+them (`docs/architecture.md` marks each seam's status; the CHANGELOG records
+it). The review's recommendation #6 was "wire it or remove it."
+
+**Why this is a lane, not a tweak:** the traits are wide — `PhysicsBackend`
+~20 methods, `AudioBackend` ~12 — and the engine talks to the *concrete*
+worlds at many sites (the demo queries body/collider counts, raycasts; the
+editor displays them). Dispatching only `step` through an optional backend
+would let the backend's bodies and the concrete world's diverge — a lying
+seam, worse than none. Honest wiring means the engine's fields *become* the
+trait objects (`physics: Box<dyn PhysicsBackend>`, constructed as
+`RapierWorld` by default; `set_physics_backend` replaces it), which is an
+engine-wide mechanical refactor across `Engine`, the demo and the editor.
+`RenderPass` needs a `PassContext` that can actually draw (device/queue/
+encoder) — the review noted "a seam that can't draw is worse than no seam."
+
+Slots in anywhere — it is mechanical, not creative.
+
+---
+
+## Upstream-blocked (nothing to finish locally)
+
+- **egui wgpu-31 migration** — emilk/egui#9018, still open/unreviewed as of
+  2026-12-05. Until it lands, the editor carries the dual-wgpu-tree situation;
+  watch the issue, do not fork.
+- **`gltf` 1.4.1 is dormant.** Escape hatches (`myth-gltf`, `easy-gltf`) are
+  isolated in `scene/gltf.rs`; switching is a contained change when one proves
+  itself, not now.
+
+---
+
+## Decisions on record (closed — do not reopen)
+
+- **Resolve-target load ops: N/A.** wgpu 31's `RenderPassColorAttachment` has
+  a single `ops` for view+resolve, and the API documents the resolve target as
+  "always written regardless of how `Self::ops` is configured." There is no
+  separate resolve load op to change (verified in `wgpu-31.0.1`).
+- **MSAA depth store → `Discard`.** Nothing read it; the pre-pass
+  (`depth_resolve_texture`) is the depth consumers use instead.
+- **DoF runs before bloom extract** — the principled optical order. Consequence,
+  measured: blurred highlights spread and feed slightly more bloom, +0.3…+0.5
+  /255 mean byte shift on the demo presets. Accepted, documented, baselines
+  refreshed.
+- **`PostChain` stays a description.** The renderer runs its own fixed
+  sequence (DoF → bright → blur×N → composite → FXAA); `PostChain` is not
+  consumed. `post.rs` module docs say so plainly.
+- **FXAA is the console-quality family** (5-tap, adaptive weights), not the
+  full FXAA 3.11 quality path (13-tap direction search + subpixel blending).
+  Documented as such in `post.wgsl`.
+- **Pipeline cache is feature-gated and degradable.** Creating a cache without
+  `Features::PIPELINE_CACHE` is a validation error (proven loudly on every GPU
+  test), so the backend requests it per-adapter and `Renderer.pipeline_cache`
+  is `Option`. The overlay pipeline is routed through the cache; its separate
+  lifecycle is recorded as a follow-up, not a defect.
+
+---
+
+## Recommended order
+
+1. **SSAO** — depth pre-pass exists; no decision blocks it. Cheapest next win.
+2. **SSR** — reuses SSAO's depth groundwork.
+3. **TAA** — after the velocity-buffer decision.
+4. **Compute foundation → particles → skinning → culling → clustered lighting.**
+5. **RT / mesh shaders** — verify wgpu 31 RT support first.
+6. **Seam refactor** — anywhere; mechanical.
+
+## How a lane is picked up here
+
+- Test-first where the behavior is logic; every changed behavior gets a test,
+  every bug fix a regression test that fails before and passes after.
+- Pixel discipline: byte-diff against `/tmp/baseline` where the change should
+  be invisible; statistics (mean byte value) + non-black + demo tests where it
+  should not be. Baselines are session-local — regenerate them, never commit
+  them.
+- `./verify.sh` 18/18 (rusty ≥ 95% coverage, editor ≥ 95%), fmt, clippy
+  `-D warnings`.
+- `Feature::implemented()` reports the truth the same turn; the gate test's
+  implemented/unimplemented lists move with it.
+- Docs ship in the same turn: `lib.rs`, README table, `post.rs`/`architecture.md`
+  as touched, demo module doc, CHANGELOG, and this file's status updated.
