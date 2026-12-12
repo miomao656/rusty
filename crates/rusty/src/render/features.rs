@@ -153,15 +153,19 @@ impl Feature {
             // What the renderer runs today: the bloom/post chain applies
             // exposure, the FXAA resolve antialiases edges, the DoF gather
             // blurs out-of-focus depth, the SSAO pass multiplies hemisphere-
-            // kernel occlusion into the scene, and these are real CPU-side
-            // subsystems.
-            Feature::Bloom | Feature::Exposure | Feature::Fxaa | Feature::Dof | Feature::Ssao => {
-                true
-            }
+            // kernel occlusion into the scene, the SSR pass ray-marches the
+            // depth resolve for screen-space reflections, and these are real
+            // CPU-side subsystems.
+            Feature::Bloom
+            | Feature::Exposure
+            | Feature::Fxaa
+            | Feature::Dof
+            | Feature::Ssao
+            | Feature::Ssr => true,
             Feature::HotReload | Feature::Physics | Feature::Audio => true,
             Feature::GltfImport | Feature::Overlay => true,
             // Hardware paths the renderer does not implement: no compute
-            // pipeline, no RT pipeline, no mesh/task shaders, and no TAA/SSR
+            // pipeline, no RT pipeline, no mesh/task shaders, and no TAA
             // shaders. The CPU references (cluster grid, meshlet clustering,
             // CPU ray traces) exist and are tested, but they are diagnostics,
             // not the rendering path.
@@ -171,7 +175,6 @@ impl Feature {
             | Feature::GpuCulling
             | Feature::ClusteredLighting
             | Feature::Taa
-            | Feature::Ssr
             | Feature::GpuParticles
             | Feature::GpuSkinning => false,
         }
@@ -315,6 +318,7 @@ mod tests {
         // So are the rest of the shipped post features.
         assert!(gate.active(Feature::Dof));
         assert!(gate.active(Feature::Ssao));
+        assert!(gate.active(Feature::Ssr));
 
         let poor = caps(false, false, false);
         let gate2 = FeatureGate::new(poor);
@@ -327,19 +331,24 @@ mod tests {
         // Unimplemented GPU features are inactive even where compute exists.
         assert!(!gate2.active(Feature::GpuParticles));
         assert!(!gate2.active(Feature::Taa));
-        assert!(!gate2.active(Feature::Ssr));
+        // SSR ships: it needs nothing from the hardware, so even the poor
+        // gate reports it active.
+        assert!(gate2.active(Feature::Ssr));
     }
 
     #[test]
-    fn the_ssr_fallback_stays_dormant_until_ssr_is_implemented() {
-        // RayTracing names Ssr as its fallback. Neither is implemented, so
-        // `fallback_for` reports nothing today — the mechanism exists and
-        // wakes up when SSR ships.
+    fn the_ssr_fallback_wakes_up_with_ssr_shipped() {
+        // RayTracing names Ssr as its fallback. SSR is implemented, so the
+        // chain is no longer dormant: `fallback_for` resolves RayTracing to
+        // Ssr on any hardware (SSR needs nothing from it), while RayTracing
+        // itself stays unimplemented and never active.
         let gate = FeatureGate::new(caps(false, false, false));
         assert!(!gate.active(Feature::RayTracing));
-        assert_eq!(gate.fallback_for(Feature::RayTracing), None);
+        assert!(gate.active(Feature::Ssr));
+        assert_eq!(gate.fallback_for(Feature::RayTracing), Some(Feature::Ssr));
         let full = FeatureGate::new(caps(true, true, true));
-        assert_eq!(full.fallback_for(Feature::RayTracing), None);
+        assert!(!full.active(Feature::RayTracing));
+        assert_eq!(full.fallback_for(Feature::RayTracing), Some(Feature::Ssr));
         // The wiring itself: with a hypothetical active fallback the chain
         // resolves, which is what `fallback` declares.
         assert_eq!(Feature::RayTracing.fallback(), Some(Feature::Ssr));

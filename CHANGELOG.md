@@ -123,6 +123,21 @@ Keep a Changelog; the versioning follows SemVer.
   `Renderer::ssao_enabled/ssao_radius/ssao_intensity` mirror the
   `PostSettings` knobs, and intensity 0 is a pixel-identical pass-through.
   `Feature::Ssao` is implemented; the gate reports it active.
+- **SSR.** Screen-space reflections (`shaders/ssr.wgsl`): a view-space ray
+  march against the single-sample depth pre-pass — world position and normal
+  reconstructed from depth + inverse view-proj and screen-space partials,
+  `ssr_steps` linear steps over a fixed 256-unit reach, eight bisections
+  refining a crossing, a centre+four-tap cross blur of the sampled reflection
+  (no temporal history — TAA lands in a later lane), screen-edge rejection and
+  a 16-pixel border fade. The pass writes `scene + reflection` into its own
+  full-resolution target and the post chain flips its input to it, composing
+  over the SSAO/DoF output when they run; the depth pre-pass now runs for
+  `dof_enabled || ssao_enabled || ssr_enabled`. `Renderer::ssr_enabled/
+  ssr_steps/ssr_intensity` mirror the `PostSettings` knobs (off by default),
+  and intensity 0 is a pixel-identical pass-through. Per-material roughness is
+  not available at post-chain time (no G-buffer), so the Fresnel-ish weight
+  carries the specular term and roughness folds into `ssr_intensity`.
+  `Feature::Ssr` is implemented; the RayTracing→Ssr fallback chain is live.
 - **Serialized pipeline cache.** `Renderer::with_pipeline_cache` and
   `Renderer::pipeline_cache_data()` persist compiled pipelines across runs,
   feature-gated per adapter and degradable to `None` when the device lacks
@@ -142,6 +157,10 @@ Keep a Changelog; the versioning follows SemVer.
   listed SSAO (and, in architecture.md, DoF and FXAA — flagged stale in
   `AGENTS.md`) as unimplemented; both now report the shipped set. Fixed in
   the same turn as the SSAO lane that made them stale.
+- **Stale feature lists fixed, again.** The same two files listed SSR as
+  unimplemented and the RayTracing→Ssr fallback as dormant; both now report
+  the shipped set. Fixed in the same turn as the SSR lane that made them
+  stale.
 - **Documentation consolidated.** The eight lane specs the rework was built
   from move to `docs/archive/lane-specs/` with a README that says what they
   were and what supersedes them; their design knowledge is rewritten against
@@ -214,7 +233,9 @@ Keep a Changelog; the versioning follows SemVer.
     "active" always means "runs" — the gate no longer claims ray tracing,
     TAA, SSAO, SSR, GPU particles, GPU skinning or clustered lighting, which
     the renderer does not implement. (FXAA and DoF shipped afterwards in this
-    same unreleased cycle — and now SSAO — are claimed active.)
+    same unreleased cycle — and now SSAO and SSR — are claimed active; with
+    SSR shipping, the RayTracing→Ssr fallback chain resolved at "dormant"
+    time is live.)
   - **Editor:** windowed clicks were reported at (0,0) (last cursor
     position now rides `PointerButton`); the viewport readback violated
     wgpu's 256-byte row alignment at arbitrary window widths and fed BGRA

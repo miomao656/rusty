@@ -3,9 +3,10 @@
 //! The chain here is a *description*, not the code path: the renderer runs
 //! its own fixed sequence — the DoF resolve when [`PostSettings::dof_enabled`]
 //! is on and the SSAO occlusion multiply when [`PostSettings::ssao_enabled`]
-//! is on (both reading a single-sample depth pre-pass, SSAO composing over
-//! the DoF output when both run), bright extract, the configured number of
-//! blur pairs, the composite, and the FXAA resolve when
+//! is on and the SSR ray march when [`PostSettings::ssr_enabled`] is on (all
+//! reading a single-sample depth pre-pass, SSAO composing over the DoF output
+//! and SSR over the SSAO output when they run), bright extract, the configured
+//! number of blur pairs, the composite, and the FXAA resolve when
 //! [`PostSettings::fxaa_enabled`] is on — and does not consume
 //! [`PostChain`]. Targets follow the convention in
 //! `render/renderer.rs`: the bright extract writes the half-resolution `A`
@@ -61,6 +62,13 @@ pub struct PostSettings {
     pub ssao_radius: f32,
     /// How strongly the occlusion term darkens the scene.
     pub ssao_intensity: f32,
+    /// Whether the screen-space reflections pass runs. Off by default: the
+    /// pass changes every frame it runs on, so it is opt-in until tuned.
+    pub ssr_enabled: bool,
+    /// Ray-march steps; fewer steps shorten the reachable reflection.
+    pub ssr_steps: u32,
+    /// How strongly reflections brighten the scene.
+    pub ssr_intensity: f32,
     /// Whether the FXAA edge-antialiasing resolve runs after the composite.
     pub fxaa_enabled: bool,
     /// Whether depth of field runs.
@@ -89,6 +97,9 @@ impl Default for PostSettings {
             ssao_enabled: true,
             ssao_radius: 16.0,
             ssao_intensity: 1.0,
+            ssr_enabled: false,
+            ssr_steps: 32,
+            ssr_intensity: 1.0,
             fxaa_enabled: true,
             dof_enabled: false,
             dof_focus: 600.0,
@@ -181,9 +192,10 @@ impl PostChain {
     /// Build the chain for `settings`.
     ///
     /// The order is fixed: SSAO first (it needs the raw depth and normal),
-    /// then the bloom extract and its blur pairs, then the temporal resolve,
-    /// then depth of field, then FXAA, then the composite. A pass whose
-    /// settings flag is off is simply absent.
+    /// then SSR when on (it reflects the SSAO output, the renderer's own
+    /// order), then the bloom extract and its blur pairs, then the temporal
+    /// resolve, then depth of field, then FXAA, then the composite. A pass
+    /// whose settings flag is off is simply absent.
     pub fn new(settings: &PostSettings) -> PostChain {
         let mut passes = Vec::new();
 
@@ -191,6 +203,13 @@ impl PostChain {
             passes.push(PostPass {
                 kind: PostPassKind::Ssao,
                 target: target_for(PostPassKind::Ssao),
+                half_res: false,
+            });
+        }
+        if settings.ssr_enabled {
+            passes.push(PostPass {
+                kind: PostPassKind::Ssr,
+                target: target_for(PostPassKind::Ssr),
                 half_res: false,
             });
         }
@@ -295,6 +314,8 @@ mod tests {
         assert!(s.bloom_intensity >= 0.0);
         assert!(s.bloom_iterations > 0);
         assert!(s.ssao_radius > 0.0);
+        assert!(s.ssr_steps > 0);
+        assert!(s.ssr_intensity >= 0.0);
         assert!(s.dof_focus > 0.0);
         assert!(s.vignette >= 0.0 && s.vignette <= 1.0);
         assert_eq!(s.tonemap, Tonemap::ACES);
@@ -369,6 +390,28 @@ mod tests {
             .position(|k| *k == PostPassKind::DowndoseFxaa)
             .unwrap();
         assert!(taa < dof && dof < fxaa && fxaa < composite);
+    }
+
+    #[test]
+    fn ssr_sits_after_ssao_when_enabled() {
+        // The renderer runs SSR after SSAO (mirrors reflect the occluded
+        // image), and the chain description follows it.
+        let mut settings = full_settings();
+        settings.ssr_enabled = false;
+        let chain = PostChain::new(&settings);
+        assert!(
+            !chain.passes().iter().any(|p| p.kind == PostPassKind::Ssr),
+            "a disabled SSR pass must be absent"
+        );
+        settings.ssr_enabled = true;
+        let chain = PostChain::new(&settings);
+        let kinds: Vec<PostPassKind> = chain.passes().iter().map(|p| p.kind).collect();
+        let ssao = kinds.iter().position(|k| *k == PostPassKind::Ssao).unwrap();
+        let ssr = kinds.iter().position(|k| *k == PostPassKind::Ssr).unwrap();
+        assert!(ssr > ssao, "SSR composes over the SSAO output");
+        let ssr_pass = &chain.passes()[ssr];
+        assert_eq!(ssr_pass.target, PostTarget::FullRes);
+        assert!(!ssr_pass.half_res);
     }
 
     #[test]

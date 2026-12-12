@@ -3675,6 +3675,7 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
         Feature::Fxaa,
         Feature::Dof,
         Feature::Ssao,
+        Feature::Ssr,
         Feature::HotReload,
         Feature::Physics,
         Feature::Audio,
@@ -3686,7 +3687,6 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
     }
     for f in [
         Feature::Taa,
-        Feature::Ssr,
         Feature::GpuCulling,
         Feature::ClusteredLighting,
         Feature::GpuParticles,
@@ -3806,8 +3806,9 @@ fn the_feature_gate_reports_lists_and_fallbacks() {
     assert_eq!(active, expected);
 
     // fallback_for is None while the feature is active, and names the
-    // substitute when it is not.
-    assert_eq!(gate.fallback_for(Feature::RayTracing), None);
+    // substitute when it is not. RayTracing is never active (unimplemented),
+    // so it always resolves to its fallback — SSR, which ships.
+    assert_eq!(gate.fallback_for(Feature::RayTracing), Some(Feature::Ssr));
     assert_eq!(Feature::RayTracing.fallback(), Some(Feature::Ssr));
     assert_eq!(Feature::GpuSkinning.fallback(), None);
     assert_eq!(Feature::Bloom.fallback(), None);
@@ -3817,16 +3818,16 @@ fn the_feature_gate_reports_lists_and_fallbacks() {
         }
     }
 
-    // The fallback chain is wired but dormant: SSR is not implemented, so
-    // there is nothing to fall back to until it ships.
+    // The fallback chain is live: SSR ships, so a gate without ray tracing
+    // resolves RayTracing to the screen-space fallback.
     let mut gate = FeatureGate::new(rich.clone());
     gate.set(Feature::RayTracing, false);
     assert!(!gate.active(Feature::RayTracing));
     assert!(
-        !gate.active(Feature::Ssr),
-        "SSR is not implemented, so it is never the active fallback"
+        gate.active(Feature::Ssr),
+        "SSR is implemented, so it is the active fallback"
     );
-    assert_eq!(gate.fallback_for(Feature::RayTracing), None);
+    assert_eq!(gate.fallback_for(Feature::RayTracing), Some(Feature::Ssr));
     // A feature with no fallback ever reports None.
     assert_eq!(gate.fallback_for(Feature::Bloom), None);
 

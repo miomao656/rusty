@@ -39,11 +39,11 @@ hardware cannot run reports `wants_but_unsupported`.
 
 `implemented()` is `false` for everything the renderer has not built: ray
 tracing, ray queries, mesh/task shaders, compute culling, clustered lighting,
-TAA, SSR, GPU particles and GPU skinning. The CPU references
+TAA, GPU particles and GPU skinning. The CPU references
 (cluster grid, meshlet clustering, CPU ray traces) exist and are tested, but
-they are diagnostics, not the render path. `fallback_for` is wired but dormant
-while both ends of a fallback chain are unimplemented — ray tracing names SSR,
-and neither runs today.
+they are diagnostics, not the render path. `fallback_for` is live: ray tracing
+names SSR, and SSR ships, so a gate without ray tracing resolves to the
+screen-space fallback.
 
 Adding a technology is the edits in `features.rs` (a variant, its `requires`,
 its `implemented` flag as it ships, and a `fallback` line if it has a
@@ -62,9 +62,10 @@ One rendered frame (`Engine::frame`):
    `update` once per frame.
 3. **Render.** The built-in passes run: one fitted orthographic shadow map,
    the sky, the scene (flat forward lighting, up to 16 lights), and the post
-   chain (depth-of-field when enabled — driven by a single-sample depth
-   pre-pass — bright extract, separable bloom, tonemap, vignette, exposure,
-   and the FXAA resolve when enabled), then
+   chain (depth-of-field, screen-space ambient occlusion and screen-space
+   reflections when enabled — all driven by a single-sample depth pre-pass —
+   bright extract, separable bloom, tonemap, vignette, exposure, and the FXAA
+   resolve when enabled), then
    the HUD overlay. The engine's own world→scene-view assembly
    (`Renderer::scene_view`) is a documented placeholder returning an empty
    view — every real consumer (the examples, the editor) builds its own

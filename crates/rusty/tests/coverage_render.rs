@@ -617,6 +617,308 @@ fn ssao_and_dof_together_chain_and_render() {
     );
 }
 
+/// A mirror-material floor slab with a bright cube resting on it: the SSR
+/// test scene. The camera (eye above, pitched down) sees the cube's
+/// reflection land on the floor around the contact — the reflected ray from
+/// the floor near the cube hits the cube's camera-facing side. The few-step
+/// march overshoots that reflection into sky (the geometry is placed so the
+/// overshoot point projects off the cube), so `ssr_steps` is observable.
+/// Returns the draws.
+fn mirror_floor_draws(renderer: &mut Renderer) -> Vec<Draw> {
+    let device = renderer.gpu.device.clone();
+    let mut cube_builder = rusty::render::mesh::MeshBuilder::new();
+    cube_builder.cube(Vec3::ZERO, Vec3::new(16.0, 16.0, 16.0));
+    let cube = renderer.add_mesh(rusty::render::mesh::GpuMesh::new(&device, &cube_builder));
+    let mut floor_builder = rusty::render::mesh::MeshBuilder::new();
+    floor_builder.cube(Vec3::new(0.0, 0.0, -12.0), Vec3::new(400.0, 400.0, 8.0));
+    let floor = renderer.add_mesh(rusty::render::mesh::GpuMesh::new(&device, &floor_builder));
+    // Mirror: metal 1, roughness 0 (the card's mirror material).
+    let mirror = renderer.add_material(
+        Material::new(TexId::Rock)
+            .tinted([0.25, 0.25, 0.25, 1.0])
+            .rough(0.0)
+            .metal(1.0),
+    );
+    // The reflected subject: bright enough that a Fresnel-weighted reflection
+    // shifts bytes clearly against the dark mirror.
+    let bright = renderer.add_material(
+        Material::new(TexId::Rock)
+            .tinted([1.0, 0.85, 0.5, 1.0])
+            .rough(0.5)
+            .glow(8.0),
+    );
+    vec![
+        Draw {
+            mesh: cube,
+            material: bright,
+            model: Mat4::IDENTITY,
+        },
+        Draw {
+            mesh: floor,
+            material: mirror,
+            model: Mat4::IDENTITY,
+        },
+    ]
+}
+
+/// A camera above the mirror-floor scene, pitched down so the floor's
+/// reflection of the cube is on screen.
+fn mirror_camera(width: f32, height: f32) -> Camera {
+    Camera::new(
+        Vec3::new(60.0, 0.0, 30.0),
+        std::f32::consts::PI,
+        -0.45,
+        width / height,
+    )
+}
+
+/// SSR changes a frame whose mirror material faces geometry: the same
+/// mirror-floor-and-cube frame renders identically with the flag off across
+/// two calls, and the enabled pass changes it (the cube's reflection lands on
+/// the floor) while keeping the frame lit.
+#[test]
+fn ssr_changes_a_mirror_facing_geometry_frame() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &mirror_camera(w as f32, h as f32));
+    view.draws.extend(mirror_floor_draws(&mut renderer));
+    view.lights.push(PointLightGpu {
+        position: Vec3::new(0.0, 0.0, 40.0),
+        radius: 200.0,
+        color: [1.0, 0.5, 0.2],
+        intensity: 4000.0,
+    });
+
+    // Off: renders, and renders the same frame twice identically.
+    renderer.ssr_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off1 = renderer.readback_offscreen().expect("offscreen target");
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off2 = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(off1, off2, "the disabled SSR is fully deterministic");
+    assert!(brightness(&off1) > 0, "the frame is entirely black");
+
+    // On: the cube's reflection lands on the mirror floor, so the frame
+    // changes — and the frame still renders.
+    renderer.ssr_enabled = true;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let on = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&on) > 0, "the SSR frame is entirely black");
+    assert_ne!(off1, on, "SSR changed the mirror frame");
+}
+
+/// The flag is honest in both directions: with SSR off after having been on,
+/// the frame is pixel-identical to the original control — the post chain's
+/// input flip restores the scene path exactly.
+#[test]
+fn ssr_off_is_pixel_identical_to_the_control_frame() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &mirror_camera(w as f32, h as f32));
+    view.draws.extend(mirror_floor_draws(&mut renderer));
+
+    renderer.ssr_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let control = renderer.readback_offscreen().expect("offscreen target");
+
+    // On, then off again: the flip rebuild must restore the control exactly.
+    renderer.ssr_enabled = true;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let _on = renderer.readback_offscreen().expect("offscreen target");
+
+    renderer.ssr_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off_again = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(
+        control, off_again,
+        "SSR off after on must be pixel-identical to the control"
+    );
+}
+
+/// The intensity knob is honest: SSR on with `ssr_intensity = 0` is
+/// pixel-identical to SSR off — the pass-through must not perturb a byte.
+#[test]
+fn ssr_intensity_zero_is_pixel_identical_to_ssroff() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &mirror_camera(w as f32, h as f32));
+    view.draws.extend(mirror_floor_draws(&mut renderer));
+
+    renderer.ssr_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off = renderer.readback_offscreen().expect("offscreen target");
+
+    renderer.ssr_enabled = true;
+    renderer.ssr_intensity = 0.0;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let zeroed = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(
+        off, zeroed,
+        "intensity 0 must be a pixel-identical pass-through"
+    );
+}
+
+/// Rays that miss everything contribute nothing: a frame of sky above a
+/// mirror slab (the camera looks down at it, the reflected rays go up into
+/// empty sky) renders pixel-identically with SSR on and off. Equal, not
+/// merely close: a miss adds exactly zero to the scene colour, and the pass
+/// writes scene + 0·weight, which is the input byte for byte.
+#[test]
+fn ssr_rays_that_miss_contribute_nothing() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let device = renderer.gpu.device.clone();
+    let mut slab_builder = rusty::render::mesh::MeshBuilder::new();
+    slab_builder.cube(Vec3::new(0.0, 0.0, -4.0), Vec3::new(400.0, 400.0, 8.0));
+    let slab = renderer.add_mesh(rusty::render::mesh::GpuMesh::new(&device, &slab_builder));
+    let mirror = renderer.add_material(
+        Material::new(TexId::Rock)
+            .tinted([0.3, 0.3, 0.3, 1.0])
+            .rough(0.0)
+            .metal(1.0),
+    );
+
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    // Camera above the slab looking down: every reflected ray leaves upward
+    // into sky — nothing to reflect.
+    let camera = Camera::new(Vec3::new(0.0, 0.0, 60.0), 0.0, -1.4, w as f32 / h as f32);
+    let mut view = renderer.scene_view(&mut world, &scene, &camera);
+    view.draws.push(Draw {
+        mesh: slab,
+        material: mirror,
+        model: Mat4::IDENTITY,
+    });
+
+    renderer.ssr_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&off) > 0, "the sky-and-mirror frame is black");
+
+    renderer.ssr_enabled = true;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let on = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(
+        off, on,
+        "a frame whose reflection rays all miss must be untouched by SSR"
+    );
+}
+
+/// The depth pre-pass runs for SSR alone: with `ssr_enabled, dof/ssao off`
+/// the depth resolve is written — geometry texels below 1.0 and cleared sky
+/// texels at 1.0 — so the SSR pass had real depth to march against.
+#[test]
+fn the_depth_prepass_runs_when_only_ssr_is_enabled() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &mirror_camera(w as f32, h as f32));
+    view.draws.extend(mirror_floor_draws(&mut renderer));
+
+    renderer.ssr_enabled = true;
+    renderer.dof_enabled = false;
+    renderer.ssao_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let frame = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&frame) > 0, "the SSR frame is entirely black");
+
+    let depth_texture = renderer.depth_resolve_texture.clone();
+    let depth = renderer.readback(&depth_texture, w, h);
+    assert_eq!(depth.len(), (w * h * 4) as usize);
+    let texels: Vec<f32> = depth
+        .chunks(4)
+        .map(|c| f32::from_bits(u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+        .collect();
+    assert!(
+        texels.iter().any(|z| *z < 1.0),
+        "geometry depth missing — the pre-pass did not run"
+    );
+    assert!(
+        texels.iter().any(|z| *z >= 1.0),
+        "cleared sky depth missing"
+    );
+}
+
+/// The steps knob changes the reflection extent: with the few-step march the
+/// reflection overshoots into sky (the scene is placed for it), with the full
+/// march it lands — two step counts render different frames.
+#[test]
+fn ssr_steps_changes_reflection_extent() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &mirror_camera(w as f32, h as f32));
+    view.draws.extend(mirror_floor_draws(&mut renderer));
+
+    renderer.ssr_enabled = true;
+    renderer.ssr_steps = 4;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let few = renderer.readback_offscreen().expect("offscreen target");
+
+    renderer.ssr_steps = 32;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let many = renderer.readback_offscreen().expect("offscreen target");
+    assert!(
+        brightness(&many) > 0,
+        "the full-march frame is entirely black"
+    );
+    assert_ne!(few, many, "the step count must change the reflection");
+}
+
+/// SSR and SSAO together: the chain composes DoF → SSAO → SSR (the SSR pass
+/// reads the SSAO output; the post chain reads the SSR output) and the frame
+/// renders, stays lit, and differs from the SSAO-only frame.
+#[test]
+fn ssr_and_ssao_together_chain_and_render() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &mirror_camera(w as f32, h as f32));
+    view.draws.extend(mirror_floor_draws(&mut renderer));
+
+    renderer.ssao_enabled = true;
+    renderer.ssr_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let ssao_only = renderer.readback_offscreen().expect("offscreen target");
+    assert!(
+        brightness(&ssao_only) > 0,
+        "the SSAO frame is entirely black"
+    );
+
+    renderer.ssr_enabled = true;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let both = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&both) > 0, "the chained frame is entirely black");
+    assert_ne!(
+        ssao_only, both,
+        "SSR must add reflections on top of the SSAO output"
+    );
+}
+
 /// The sky shader reads its colours from `SkySettings`: a different zenith
 /// renders a different sky, and the default sky is not black.
 #[test]
@@ -1988,8 +2290,11 @@ fn feature_fallbacks_and_capabilities() {
     assert!(gate.caps().ray_tracing_pipelines);
     assert!(!gate.caps().mesh_shaders);
     assert_eq!(gate.caps().adapter_name, "test");
-    // An active feature has no fallback to take.
-    assert_eq!(gate.fallback_for(Feature::RayTracing), None);
+    // RayTracing is unimplemented, so it is never active; its fallback SSR
+    // ships, so `fallback_for` resolves the chain to the screen-space
+    // substitute (it resolved to None only while SSR itself was unimplemented).
+    assert!(!gate.active(Feature::RayTracing));
+    assert_eq!(gate.fallback_for(Feature::RayTracing), Some(Feature::Ssr));
 }
 
 /// The null pass's accessors, and the two graph shapes `order_passes` needs:

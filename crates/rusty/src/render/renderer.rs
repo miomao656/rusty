@@ -2,9 +2,10 @@
 //!
 //! One frame is a fixed sequence of GPU passes:
 //! 1. directional shadow map (depth only, 2048²),
-//! 2. the single-sample depth pre-pass (only when DoF or SSAO runs),
+//! 2. the single-sample depth pre-pass (only when DoF, SSAO or SSR runs),
 //! 3. the procedural sky and the lit scene in one MSAA pass,
-//! 4. the DoF gather and the SSAO occlusion multiply when enabled,
+//! 4. the DoF gather, the SSAO occlusion multiply and the SSR ray march
+//!    when enabled,
 //! 5. bloom extract + blur + ACES composite (+ FXAA resolve) into the
 //!    swapchain.
 //!
@@ -330,6 +331,19 @@ fn ssao_noise_data() -> Vec<f32> {
     out
 }
 
+/// SSR uniform block, mirrored in WGSL (`ssr.wgsl`). The field order must
+/// match exactly; the block is 16 bytes, 16-aligned.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct SsrParams {
+    /// Ray-march steps; fewer steps shorten the reachable reflection.
+    pub steps: f32,
+    /// Reflection strength; 0 makes the pass pixel-identical to off.
+    pub intensity: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
 /// Shadow uniform block, mirrored in WGSL.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -415,6 +429,17 @@ pub struct Renderer {
     /// Whether the post chain currently reads the SSAO output; like
     /// `post_dof_state`, the bind groups are rebuilt once per flip.
     post_ssao_state: bool,
+    /// The SSR output: full-resolution scene + reflections the post chain
+    /// reads when SSR runs.
+    pub ssr_texture: wgpu::Texture,
+    pub ssr_view: wgpu::TextureView,
+    pub ssr_pipeline: wgpu::RenderPipeline,
+    pub ssr_layout: wgpu::BindGroupLayout,
+    pub ssr_buffer: wgpu::Buffer,
+    pub ssr_bind_group: wgpu::BindGroup,
+    /// Whether the post chain currently reads the SSR output; like
+    /// `post_dof_state`, the bind groups are rebuilt once per flip.
+    post_ssr_state: bool,
     pub depth_view: wgpu::TextureView,
     pub font_view: wgpu::TextureView,
     pub font_sampler: wgpu::Sampler,
@@ -460,6 +485,15 @@ pub struct Renderer {
     /// How strongly the occlusion term darkens the scene; mirrors
     /// `PostSettings::ssao_intensity`. 0 is a pixel-identical pass-through.
     pub ssao_intensity: f32,
+    /// Whether the screen-space reflections pass runs. Mirrors
+    /// `PostSettings::ssr_enabled`; off by default, so the pre-SSR frame
+    /// stays the baseline.
+    pub ssr_enabled: bool,
+    /// Ray-march steps; mirrors `PostSettings::ssr_steps`.
+    pub ssr_steps: u32,
+    /// How strongly reflections brighten the scene; mirrors
+    /// `PostSettings::ssr_intensity`. 0 is a pixel-identical pass-through.
+    pub ssr_intensity: f32,
     pub vignette: f32,
     pub desaturate: f32,
     /// The sky settings the sky shader reads and the IBL cubemaps are built
@@ -851,6 +885,11 @@ impl Renderer {
         let ssao_texture =
             gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
         let ssao_view = ssao_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // The SSR output: full-resolution scene + reflections, read by the
+        // post chain when SSR runs.
+        let ssr_texture =
+            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
+        let ssr_view = ssr_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let msaa_texture = gpu.color_texture(
             size.width,
             size.height,
@@ -1647,6 +1686,120 @@ impl Renderer {
             ],
         });
 
+        // The SSR pass has its own module and layout, shaped exactly like the
+        // DoF one (uniform, scene colour, depth resolve, sampler): the march
+        // needs the same four slots the DoF gather does, and the camera block
+        // rides in the global group (group 1), as in the depth pre-pass.
+        let ssr_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ssr shaders"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "shaders/ssr.wgsl"
+            ))),
+        });
+        let ssr_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ssr layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let ssr_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ssr pipeline layout"),
+            bind_group_layouts: &[Some(&ssr_layout), Some(&global_layout)],
+            immediate_size: 0,
+        });
+        let ssr_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ssr"),
+            layout: Some(&ssr_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &ssr_module,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &ssr_module,
+                entry_point: Some("fs_ssr"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: hdr,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: pipeline_cache.as_ref(),
+        });
+        let ssr_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ssr params"),
+            size: std::mem::size_of::<SsrParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ssr_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssr"),
+            layout: &ssr_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ssr_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&scene_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&depth_resolve_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&materials[0].sampler),
+                },
+            ],
+        });
+
         let mut renderer = Renderer {
             gpu,
             scene_pipeline,
@@ -1706,6 +1859,13 @@ impl Renderer {
             ssao_bind_group,
             ssao_noise_view,
             post_ssao_state: false,
+            ssr_texture,
+            ssr_view,
+            ssr_pipeline,
+            ssr_layout,
+            ssr_buffer,
+            ssr_bind_group,
+            post_ssr_state: false,
             depth_view,
             font_view,
             font_sampler,
@@ -1727,6 +1887,9 @@ impl Renderer {
             ssao_enabled: false,
             ssao_radius: 16.0,
             ssao_intensity: 1.0,
+            ssr_enabled: false,
+            ssr_steps: 32,
+            ssr_intensity: 1.0,
             vignette: 0.35,
             desaturate: 0.0,
             sky_settings: SkySettings::default(),
@@ -1997,6 +2160,15 @@ impl Renderer {
         self.ssao_view = self
             .ssao_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        self.ssr_texture = self.gpu.color_texture(
+            self.size.width,
+            self.size.height,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+        );
+        self.ssr_view = self
+            .ssr_texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
         self.msaa_texture = self.gpu.color_texture(
             self.size.width,
             self.size.height,
@@ -2071,7 +2243,10 @@ impl Renderer {
         let device = self.gpu.device.clone();
         let buffer = self.post_buffer.clone();
         let sampler = self.materials[0].sampler.clone();
-        let scene = if self.ssao_enabled {
+        let scene = if self.ssr_enabled {
+            // The post chain reads the SSR output when SSR runs.
+            self.ssr_view.clone()
+        } else if self.ssao_enabled {
             // The post chain reads the SSAO output when SSAO runs.
             self.ssao_view.clone()
         } else if self.dof_enabled {
@@ -2175,6 +2350,40 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        // SSR reads the SSAO output when SSAO runs (the chain composes
+        // DoF → SSAO → SSR), then the DoF output when only DoF runs, else the
+        // raw scene: mirrors reflect the image the post chain would show.
+        let ssr_input = if self.ssao_enabled {
+            self.ssao_view.clone()
+        } else if self.dof_enabled {
+            self.dof_view.clone()
+        } else {
+            self.scene_view.clone()
+        };
+        let ssr_layout = self.ssr_layout.clone();
+        let ssr_buffer = self.ssr_buffer.clone();
+        self.ssr_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssr"),
+            layout: &ssr_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ssr_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&ssr_input),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&depth_resolve),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
                     resource: wgpu::BindingResource::Sampler(&sampler),
                 },
             ],
@@ -2595,9 +2804,8 @@ impl Renderer {
         // already world-space, so only the camera/light globals are bound.
         // Draws the main pass would skip are skipped here too, so depth and
         // colour agree.
-        // The condition covers every depth consumer — DoF and SSAO today,
-        // SSR later (leave room).
-        if self.dof_enabled || self.ssao_enabled {
+        // The condition covers every depth consumer — DoF, SSAO and SSR.
+        if self.dof_enabled || self.ssao_enabled || self.ssr_enabled {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth resolve"),
                 color_attachments: &[],
@@ -2688,10 +2896,14 @@ impl Renderer {
             }
         }
 
-        // The post chain's input flips with the SSAO/DoF toggles; rebuild the
-        // bind groups once per flip, before any pass this frame reads them.
-        if self.dof_enabled != self.post_dof_state || self.ssao_enabled != self.post_ssao_state {
+        // The post chain's input flips with the SSR/SSAO/DoF toggles; rebuild
+        // the bind groups once per flip, before any pass this frame reads them.
+        if self.ssr_enabled != self.post_ssr_state
+            || self.ssao_enabled != self.post_ssao_state
+            || self.dof_enabled != self.post_dof_state
+        {
             self.rebuild_post_bind_group();
+            self.post_ssr_state = self.ssr_enabled;
             self.post_dof_state = self.dof_enabled;
             self.post_ssao_state = self.ssao_enabled;
         }
@@ -2763,6 +2975,40 @@ impl Renderer {
             });
             pass.set_pipeline(&self.ssao_pipeline);
             pass.set_bind_group(0, &self.ssao_bind_group, &[]);
+            pass.set_bind_group(1, &self.global_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // ---- pass 2d: SSR ----------------------------------------------
+        // View-space ray march against the pre-pass depth; reflections are
+        // added to the (already occluded) scene into its own full-res target;
+        // the post chain reads it when SSR runs (see `rebuild_post_bind_group`).
+        if self.ssr_enabled {
+            let ssr_params = SsrParams {
+                steps: self.ssr_steps as f32,
+                intensity: self.ssr_intensity,
+                near: view.camera.near,
+                far: view.camera.far,
+            };
+            queue.write_buffer(&self.ssr_buffer, 0, bytemuck::bytes_of(&ssr_params));
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ssr"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.ssr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.ssr_pipeline);
+            pass.set_bind_group(0, &self.ssr_bind_group, &[]);
             pass.set_bind_group(1, &self.global_bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -3102,6 +3348,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<PostUniform>(), 32);
         // radius + intensity + near + far.
         assert_eq!(std::mem::size_of::<SsaoParams>(), 16);
+        // steps + intensity + near + far.
+        assert_eq!(std::mem::size_of::<SsrParams>(), 16);
         assert_eq!(std::mem::size_of::<ShadowUniform>(), 64);
         for size in [
             std::mem::size_of::<CameraUniform>(),
@@ -3112,6 +3360,7 @@ mod tests {
             std::mem::size_of::<IblUniform>(),
             std::mem::size_of::<PostUniform>(),
             std::mem::size_of::<SsaoParams>(),
+            std::mem::size_of::<SsrParams>(),
             std::mem::size_of::<ShadowUniform>(),
         ] {
             assert_eq!(size % 16, 0, "size {size} is not 16-byte aligned");
