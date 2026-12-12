@@ -3136,6 +3136,28 @@ fn engine_tick_advances_the_clock_exactly_once() {
     assert_eq!(e.clock.time.frame, 2, "one frame, one advance");
 }
 
+/// The serialized pipeline cache round-trips: data extracted from one
+/// engine seeds the next, and the seeded engine still renders. A backend
+/// that exposes no blob reports None, which the API tolerates.
+#[test]
+fn the_pipeline_cache_round_trips() {
+    let _gpu = gpu_lock();
+    let e = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
+    let data = e.renderer.pipeline_cache_data();
+    if let Some(data) = &data {
+        assert!(!data.is_empty(), "a cache blob is not empty");
+    }
+    let mut seeded =
+        Engine::with_pipeline_cache(None, None, 64, 48, 1.0 / 60.0, 1, data.as_deref());
+    seeded.frame();
+    if data.is_some() {
+        assert!(
+            seeded.renderer.pipeline_cache_data().is_some(),
+            "the seeded cache is still extractable"
+        );
+    }
+}
+
 #[test]
 fn capabilities_classify_what_the_adapter_reported() {
     let e = engine();

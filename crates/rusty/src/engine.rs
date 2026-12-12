@@ -98,10 +98,28 @@ impl Engine {
         step: f32,
         threads: usize,
     ) -> Engine {
+        Self::with_pipeline_cache(window, display, width, height, step, threads, None)
+    }
+
+    /// Build an engine seeded with a serialized pipeline cache.
+    ///
+    /// `cache_data` must come from a previous [`Engine::pipeline_cache_data`]
+    /// on a comparable driver; see [`Renderer::with_pipeline_cache`].
+    /// Persist the extracted blob between runs to skip driver-side
+    /// compilation at startup.
+    pub fn with_pipeline_cache(
+        window: Option<winit::window::Window>,
+        display: Option<winit::event_loop::OwnedDisplayHandle>,
+        width: u32,
+        height: u32,
+        step: f32,
+        threads: usize,
+        cache_data: Option<&[u8]>,
+    ) -> Engine {
         let gpu = Gpu::new(window.as_ref(), display, width, height);
         let caps = Capabilities::from_gpu(&gpu);
         let caps_for_gate = caps.clone();
-        let renderer = Renderer::new(gpu, 256);
+        let renderer = Renderer::with_pipeline_cache(gpu, 256, cache_data);
         let world = ecs::World::new();
         let scene = SceneGraph::new();
         let assets = AssetServer::new();
@@ -548,6 +566,14 @@ impl Engine {
         backend: Option<Box<dyn crate::audio::backend::AudioBackend>>,
     ) {
         self.audio_backend = backend;
+    }
+
+    /// The serialized pipeline cache, for persisting between runs; hand it
+    /// back through [`Engine::with_pipeline_cache`] to skip driver-side
+    /// compilation at startup. `None` when the backend exposes no blob.
+    #[must_use]
+    pub fn pipeline_cache_data(&self) -> Option<Vec<u8>> {
+        self.renderer.pipeline_cache_data()
     }
 
     /// Turn one negotiated feature on or off.

@@ -101,9 +101,16 @@ impl Gpu {
         }))
         .expect("no wgpu adapter");
 
+        // The pipeline cache needs an explicit device feature; request it
+        // where the adapter has it and degrade without one elsewhere.
+        let features = if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
+            wgpu::Features::PIPELINE_CACHE
+        } else {
+            wgpu::Features::empty()
+        };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("quake3rs device"),
-            required_features: wgpu::Features::empty(),
+            required_features: features,
             required_limits: wgpu::Limits::default(),
             ..Default::default()
         }))

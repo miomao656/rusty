@@ -225,6 +225,9 @@ pub struct Renderer {
     pub post_layout: wgpu::BindGroupLayout,
     /// Plugin-registered render passes, run after the built-in ones.
     pub passes: Vec<Box<dyn crate::render::passes::RenderPass>>,
+    /// The serialized pipeline cache every pipeline was created through,
+    /// or `None` when the device lacks the PIPELINE_CACHE feature.
+    pub pipeline_cache: Option<wgpu::PipelineCache>,
     pub exposure: f32,
     pub bloom_threshold: f32,
     pub bloom_intensity: f32,
@@ -240,10 +243,43 @@ pub struct Renderer {
 impl Renderer {
     /// Build the renderer, upload every texture and create every pipeline.
     pub fn new(gpu: Gpu, texture_size: u32) -> Renderer {
+        Self::with_pipeline_cache(gpu, texture_size, None)
+    }
+
+    /// Build the renderer with a serialized pipeline cache.
+    ///
+    /// `cache_data` must come from a previous
+    /// [`Renderer::pipeline_cache_data`] on a comparable driver; blobs are
+    /// driver-specific, and the fallback makes a blob from another driver or
+    /// an older wgpu start an empty cache instead of failing. Persist the
+    /// extracted blob between runs to skip driver-side compilation at
+    /// startup.
+    pub fn with_pipeline_cache(gpu: Gpu, texture_size: u32, cache_data: Option<&[u8]>) -> Renderer {
         // Clone the handles so `gpu` can be moved into the struct at the end.
         let device = gpu.device.clone();
         let _queue = gpu.queue.clone();
         let shadow_size = 2048u32;
+
+        // Every pipeline below is created through this cache, so the blob
+        // extracted after construction contains all of them. Creating a
+        // cache needs the device's PIPELINE_CACHE feature; the backend
+        // requests it where the adapter has it. Without it there is no
+        // cache to seed or extract, and the pipelines simply run uncached.
+        //
+        // SAFETY: wgpu requires `data` to have come from a previous
+        // `PipelineCache::get_data`; callers pass exactly that, or None,
+        // and `fallback: true` downgrades anything else to an empty cache.
+        let pipeline_cache = if device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+            Some(unsafe {
+                device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                    label: Some("pipeline cache"),
+                    data: cache_data,
+                    fallback: true,
+                })
+            })
+        } else {
+            None
+        };
 
         // ---- textures ----------------------------------------------------
         let mut materials = Vec::new();
@@ -714,7 +750,7 @@ impl Renderer {
                 ..Default::default()
             },
             multiview_mask: None,
-            cache: None,
+            cache: pipeline_cache.as_ref(),
         });
 
         let shadow_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -764,7 +800,7 @@ impl Renderer {
             }),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: pipeline_cache.as_ref(),
         });
 
         let sky_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -816,7 +852,7 @@ impl Renderer {
                 ..Default::default()
             },
             multiview_mask: None,
-            cache: None,
+            cache: pipeline_cache.as_ref(),
         });
 
         // One shader module and one pipeline layout for all four post
@@ -865,7 +901,7 @@ impl Renderer {
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: pipeline_cache.as_ref(),
             })
         };
         let composite_pipeline = mk_post("composite", "fs_composite", gpu.surface_format);
@@ -917,6 +953,7 @@ impl Renderer {
             offscreen_view_cached: None,
             post_layout,
             passes: Vec::new(),
+            pipeline_cache,
             exposure: 1.1,
             bloom_threshold: 0.85,
             bloom_intensity: 0.35,
@@ -1157,6 +1194,16 @@ impl Renderer {
         self.post_bind_composite = make("post composite", &scene, &bloom_a);
         self.post_bind_bloom_a = make("post bloom a", &bloom_a, &bloom_a);
         self.post_bind_bloom_b = make("post bloom b", &bloom_b, &bloom_b);
+    }
+
+    /// The serialized pipeline cache, for persisting between runs. `None`
+    /// when the backend exposes no blob; hand the bytes back through
+    /// [`Renderer::with_pipeline_cache`] to skip driver compilation.
+    #[must_use]
+    pub fn pipeline_cache_data(&self) -> Option<Vec<u8>> {
+        self.pipeline_cache
+            .as_ref()
+            .and_then(wgpu::PipelineCache::get_data)
     }
 
     /// Clone the GPU handles so the engine can hold them beside the renderer.
