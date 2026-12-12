@@ -43,11 +43,12 @@ the most.
 **The depth architecture now exists** (`c386161`): `depth_resolve_texture` is
 single-sample, written by the fragment-less pre-pass, and sampleable.
 
-Needs: a noise/turbulence texture (4×4 or 8×8 random rotation vectors), a
-hemisphere kernel, an AO pass (own module + layout, like DoF — it samples
-depth and reconstructs view-space position/normal from depth derivatives),
-and integration. `PostSettings` already carries `ssao_enabled`, `ssao_radius`,
-`ssao_intensity` — unread, like the DoF knobs were.
+SHIPPED 2026-12-12 (`908bd06`, view-space fix `P4b`): `ssao.wgsl` — 16-tap
+golden-angle kernel over a PCG32 noise tile, world-space reconstruction
+flipped toward `camera_pos`, occlusion multiplied into a full-res texture the
+post chain reads (decision (a)); `ssao_*` knobs wired; `Feature::Ssao`
+implemented. Remaining SSAO work: temporal accumulation / blur once TAA
+lands, and the shared depth-decode fix in `dof.wgsl`/`ssr.wgsl` (see below).
 
 **One decision to make first:** where the occlusion multiply happens. The post
 layout has no free binding for a third texture input, so the options are (a) a

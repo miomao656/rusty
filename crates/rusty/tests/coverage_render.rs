@@ -277,6 +277,21 @@ fn mean_byte(bytes: &[u8]) -> f64 {
     bytes.iter().map(|b| *b as f64).sum::<f64>() / bytes.len() as f64
 }
 
+/// Mean byte value of a BGRA crop of a readback buffer: rows `y0..y0+ch`,
+/// columns `x0..x0+cw`, of a `w`-wide, row-major, top-first buffer.
+fn mean_byte_crop(bytes: &[u8], w: u32, x0: u32, y0: u32, cw: u32, ch: u32) -> f64 {
+    let mut sum = 0u64;
+    let mut n = 0u64;
+    for y in y0..y0 + ch {
+        for x in x0..x0 + cw {
+            let i = ((y * w + x) * 4) as usize;
+            sum += bytes[i] as u64 + bytes[i + 1] as u64 + bytes[i + 2] as u64;
+            n += 3;
+        }
+    }
+    sum as f64 / n as f64
+}
+
 /// A cube resting on a wide floor slab: the contact where the two meet is
 /// what SSAO should darken. Returns the draws to push (both share one
 /// material).
@@ -615,6 +630,107 @@ fn ssao_and_dof_together_chain_and_render() {
         dof_only, both,
         "SSAO must add occlusion on top of the DoF output"
     );
+}
+
+/// The hemisphere flip must be camera-relative, not world-origin-relative:
+/// `inv_view_proj` reconstructs a *world* position, so flipping the normal
+/// towards `-p` aims the occlusion hemisphere at the world origin instead of
+/// the camera. Regression scene: the camera is off-origin and the contact
+/// plane sits above the world origin (floor top at z=+20), so the two flip
+/// targets disagree on which side of the floor is "up" — an origin-relative
+/// hemisphere points the floor's occlusion side down into the slab and the
+/// contact stays bright. With the fix the contact darkens with SSAO on, from
+/// cameras on opposite sides of the contact (orientation independence). A
+/// near-origin camera cannot see the difference — world and camera agree
+/// there — which is why the existing SSAO tests stay green either way.
+#[test]
+fn ssao_hemisphere_is_camera_relative_off_origin() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    // Bloom off: the composite adds the bloom on top of the occluded scene,
+    // and on a bright frame that washes the contact darkening out — this
+    // test isolates the occlusion itself.
+    renderer.bloom_intensity = 0.0;
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+
+    // Floor slab whose top face sits at z=+20 — above the world origin —
+    // with a cube resting on it: the contact plane is on the far side of the
+    // origin from any camera above it.
+    let device = renderer.gpu.device.clone();
+    let mut cube_builder = rusty::render::mesh::MeshBuilder::new();
+    cube_builder.cube(Vec3::new(0.0, 0.0, 28.0), Vec3::new(16.0, 16.0, 16.0));
+    let cube = renderer.add_mesh(rusty::render::mesh::GpuMesh::new(&device, &cube_builder));
+    let mut floor_builder = rusty::render::mesh::MeshBuilder::new();
+    floor_builder.cube(Vec3::new(0.0, 0.0, 16.0), Vec3::new(400.0, 400.0, 8.0));
+    let floor = renderer.add_mesh(rusty::render::mesh::GpuMesh::new(&device, &floor_builder));
+    let material = renderer.add_material(
+        Material::new(TexId::Rock)
+            .tinted([0.8, 0.8, 0.8, 1.0])
+            .rough(0.9),
+    );
+    let draws = vec![
+        Draw {
+            mesh: cube,
+            material,
+            model: Mat4::IDENTITY,
+        },
+        Draw {
+            mesh: floor,
+            material,
+            model: Mat4::IDENTITY,
+        },
+    ];
+    // The world contact the darkening must land on: the cube base ring.
+    let contact = Vec3::new(0.0, 0.0, 24.0);
+
+    // Look-at yaw/pitch in the Quake convention (yaw 0 = +X, pitch up).
+    let look_at = |eye: Vec3| {
+        let d = (contact - eye).normalized();
+        (d.y.atan2(d.x), d.z.asin())
+    };
+
+    // Two off-origin cameras on opposite sides of the contact, both above
+    // the contact plane; both aim near it, so the contact ring lives in the
+    // same screen-centre crop.
+    let eyes = [Vec3::new(25.0, 17.0, 30.0), Vec3::new(-25.0, -17.0, 30.0)];
+    for eye in eyes {
+        let (yaw, pitch) = look_at(eye);
+        let cam = Camera::new(eye, yaw, pitch, w as f32 / h as f32);
+        let mut view = renderer.scene_view(&mut world, &scene, &cam);
+        view.draws.extend(draws.clone());
+
+        // Off: the frame renders and is lit.
+        renderer.ssao_enabled = false;
+        let target = renderer.offscreen_view();
+        renderer.render(&view, Some(&target));
+        let off = renderer.readback_offscreen().expect("offscreen target");
+        assert!(brightness(&off) > 0, "the frame is entirely black");
+
+        // On: the contact darkens — the hemisphere faces the camera, so the
+        // cube walls above the floor plane count as occluders.
+        renderer.ssao_enabled = true;
+        let target = renderer.offscreen_view();
+        renderer.render(&view, Some(&target));
+        let on = renderer.readback_offscreen().expect("offscreen target");
+        assert!(brightness(&on) > 0, "the SSAO frame is entirely black");
+        // Sun-only lighting: the scene stays in the tonemap's responsive
+        // range, so the occlusion multiply moves bytes measurably (a bright
+        // HDR scene compresses it away).
+        // The crop centres the contact ring: below the horizon (no sky
+        // dilution), covering the cube base and the floor around it. A
+        // meaningful darkening, not a stray byte: the camera-relative
+        // hemisphere darkens the contact by ~12 bytes here; the origin-
+        // relative (rebroken) hemisphere leaves only ~4.5 from wall-junction
+        // taps. The 8-byte threshold separates the two deterministically.
+        let crop = |frame: &Vec<u8>| mean_byte_crop(frame, w, 34, 28, 28, 22);
+        assert!(
+            crop(&on) + 8.0 < crop(&off),
+            "SSAO must darken the contact crop with the camera at {eye:?}: {} vs {}",
+            crop(&on),
+            crop(&off)
+        );
+    }
 }
 
 /// A mirror-material floor slab with a bright cube resting on it: the SSR

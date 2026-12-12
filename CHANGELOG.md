@@ -187,6 +187,14 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **SSAO reconstruction was world/view-confused.** `ssao.wgsl` unprojected
+  through `inv_view_proj` (clip→world) but flipped the hemisphere toward the
+  world origin, decoded the depth resolve with a `[0,1]` remap the
+  `Depth32Float` resolve does not use, and derived the pixel-to-world factor
+  from `view_proj[1][1]` (zero for level cameras). Off-origin cameras got a
+  wrongly-oriented, wrongly-scaled kernel. Now world-space end to end,
+  flipped toward `camera_pos` like `ssr.wgsl`, with an off-origin
+  regression test.
 - **`MeshBuilder::ico` subdivision pushback** normalized the world-space
   position instead of the direction from the sphere centre, collapsing every
   off-origin sphere with `subdivisions >= 1` into a clump near
