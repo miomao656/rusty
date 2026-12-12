@@ -16,7 +16,8 @@ use rusty::asset::texture::TexId;
 use rusty::math::{Mat4, Vec3};
 use rusty::render::backend::{Camera, Gpu};
 use rusty::render::overlay::{Overlay, OverlayCmds};
-use rusty::render::renderer::{Draw, Material, PointLightGpu, Renderer};
+use rusty::render::renderer::{Draw, Material, PointLightGpu, Renderer, SceneView, SplatSpec};
+use rusty::terrain::{Heightfield, TerrainConfig};
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
@@ -524,6 +525,145 @@ fn renderer_material_slots_are_reused_and_updated() {
     let count = renderer.materials.len();
     renderer.update_material(count as u32 + 7, Material::new(TexId::Rock));
     assert_eq!(renderer.materials.len(), count);
+}
+
+// ---- terrain splat rendering ------------------------------------------------
+
+/// A small seeded heightfield with its mesh registered, plus the splat
+/// weights at grid resolution.
+fn terrain_fixture(
+    renderer: &mut Renderer,
+    seed: u64,
+    extent: f32,
+    grid: usize,
+) -> (u32, Vec<u8>, u32) {
+    let hf = Heightfield::new(TerrainConfig {
+        seed,
+        extent,
+        grid,
+        amplitude: extent * 0.4,
+        ..Default::default()
+    });
+    let mesh = rusty::render::mesh::GpuMesh::new(&renderer.gpu.device, &hf.build_mesh());
+    let mesh_id = renderer.add_mesh(mesh);
+    let size = hf.config().grid as u32;
+    (mesh_id, hf.splat_rgba(), size)
+}
+
+/// A view looking down at the terrain's centre from above and behind, so the
+/// map fills most of the frame.
+fn terrain_view(renderer: &mut Renderer, w: u32, h: u32, mesh: u32, material: u32) -> SceneView {
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let eye = Vec3::new(0.0, -250.0, 700.0);
+    let (yaw, pitch) = (-eye).normalized().to_angles();
+    let mut view = renderer.scene_view(
+        &mut world,
+        &scene,
+        &Camera::new(eye, yaw, pitch, w as f32 / h as f32),
+    );
+    let draw = Draw {
+        mesh,
+        material,
+        model: Mat4::IDENTITY,
+    };
+    view.draws.push(draw);
+    view.shadow_draws.push(draw);
+    view
+}
+
+/// The splat path renders: the terrain frame is non-black and differs from
+/// the same mesh drawn with a plain control material, and a splat slot
+/// updated back to the control's def renders pixel-identically to the
+/// control — the flag-off branch perturbs nothing.
+#[test]
+fn terrain_splat_draw_renders_non_black_and_differs_from_control() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let (mesh, splat_rgba, size) = terrain_fixture(&mut renderer, 7, 512.0, 65);
+    let splat_mat = renderer.add_splat_material(
+        Material::new(TexId::Rock).splat(SplatSpec::terrain(8.0)),
+        &splat_rgba,
+        size,
+    );
+    let control_mat = renderer.add_material(Material::new(TexId::Rock));
+
+    let render = |renderer: &mut Renderer, material: u32| {
+        let view = terrain_view(renderer, w, h, mesh, material);
+        let target = renderer.offscreen_view();
+        renderer.render(&view, Some(&target));
+        renderer.readback_offscreen().expect("offscreen target")
+    };
+
+    let splat_frame = render(&mut renderer, splat_mat);
+    assert!(brightness(&splat_frame) > 0, "the splat frame is black");
+    let control_frame = render(&mut renderer, control_mat);
+    assert!(brightness(&control_frame) > 0, "the control frame is black");
+    assert_ne!(splat_frame, control_frame, "the splat path changed nothing");
+
+    // The same slot with the splat hookup removed renders exactly the
+    // control's frame: same textures, same scalars, flag off.
+    renderer.update_material(splat_mat, Material::new(TexId::Rock));
+    let off_frame = render(&mut renderer, splat_mat);
+    assert_eq!(
+        off_frame, control_frame,
+        "the flag-off draw is not the control"
+    );
+}
+
+/// The splat material's bind group validates on a real device: registering
+/// it creates the pipeline-compatible bind group with the splat bindings,
+/// and one frame of it renders. A def without the hookup degrades to a
+/// plain material instead of failing.
+#[test]
+fn splat_texture_binding_layout_is_valid() {
+    let (w, h) = (32u32, 32u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let (mesh, splat_rgba, size) = terrain_fixture(&mut renderer, 3, 256.0, 33);
+    let mat = renderer.add_splat_material(
+        Material::new(TexId::Rock).splat(SplatSpec::terrain(4.0)),
+        &splat_rgba,
+        size,
+    );
+    let slot = &renderer.materials[mat as usize];
+    assert!(slot.bind_group.is_some(), "the splat bind group is missing");
+    assert!(slot.splat_view.is_some(), "the weights texture is missing");
+    assert!(slot.def.splat.is_some());
+
+    // A plain def degrades to the plain-material path.
+    let plain = renderer.add_splat_material(Material::new(TexId::Rock), &splat_rgba, size);
+    assert_eq!(renderer.materials[plain as usize].def.splat, None);
+
+    let view = terrain_view(&mut renderer, w, h, mesh, mat);
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    assert!(
+        brightness(&renderer.readback_offscreen().expect("offscreen")) > 0,
+        "the splat frame is black"
+    );
+}
+
+/// The scene uniform blocks keep their WGSL-mirrored sizes: the material
+/// block carries the splat flag, the splat block the four layer tints and
+/// the uv scale.
+#[test]
+fn scene_uniform_sizes_still_match_wgsl() {
+    assert_eq!(
+        std::mem::size_of::<rusty::render::renderer::MaterialUniform>(),
+        48
+    );
+    assert_eq!(
+        std::mem::size_of::<rusty::render::renderer::SplatUniform>(),
+        80
+    );
+    assert_eq!(
+        std::mem::size_of::<rusty::render::renderer::MaterialUniform>() % 16,
+        0
+    );
+    assert_eq!(
+        std::mem::size_of::<rusty::render::renderer::SplatUniform>() % 16,
+        0
+    );
 }
 
 /// `debug_vertex` builds an untextured vertex for the debug passes.

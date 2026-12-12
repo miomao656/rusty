@@ -224,6 +224,32 @@ impl Heightfield {
         [grass / sum, rock / sum, dirt / sum, snow / sum]
     }
 
+    /// The splat weights as an RGBA8 image at grid resolution: one texel
+    /// per grid sample, R=grass, G=rock, B=dirt, A=snow, each weight
+    /// quantised to the nearest 0..255 (round-trip within 1/255). Row-major,
+    /// first row `j = 0`, the layout [`Self::build_mesh`] vertices and the
+    /// texture upload expect; the renderer uploads it through
+    /// [`crate::render::backend::Gpu::upload_texture`] and the scene shader
+    /// samples it by the mesh's world-XY uv.
+    pub fn splat_rgba(&self) -> Vec<u8> {
+        let g = self.cfg.grid;
+        let e = self.cfg.extent;
+        let span = (g - 1) as f32;
+        let mut out = vec![0u8; g * g * 4];
+        for j in 0..g {
+            let wy = -e + 2.0 * e * j as f32 / span;
+            for i in 0..g {
+                let wx = -e + 2.0 * e * i as f32 / span;
+                let w = self.splat_weights(wx, wy);
+                let o = (j * g + i) * 4;
+                for (k, channel) in out[o..o + 4].iter_mut().enumerate() {
+                    *channel = (w[k].clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+            }
+        }
+        out
+    }
+
     /// Triangulated mesh over the grid: `grid²` shared vertices (position,
     /// interpolated normal, world-XY uv normalised to 0..1, tangent +X) and
     /// `(grid−1)²·6` indices — two counter-clockwise triangles per cell as
@@ -396,6 +422,44 @@ mod tests {
             assert!((sum - 1.0).abs() < 1e-5, "sum {sum} at ({x},{y})");
             for (k, v) in w.iter().enumerate() {
                 assert!((0.0..=1.0).contains(v), "weight {v} out of range at {k}");
+            }
+        }
+    }
+
+    /// The RGBA8 upload quantises every channel to the nearest 0..255, so
+    /// each byte round-trips to its weight within 1/255.
+    #[test]
+    fn splat_weights_upload_matches_heightfield() {
+        let t = Heightfield::new(TerrainConfig {
+            seed: 13,
+            grid: 33,
+            extent: 256.0,
+            amplitude: 300.0,
+            ..Default::default()
+        });
+        let g = t.config().grid;
+        let rgba = t.splat_rgba();
+        assert_eq!(rgba.len(), g * g * 4);
+        let e = t.config().extent;
+        let span = (g - 1) as f32;
+        // Every texel, not a sample: the whole image must round-trip.
+        for j in 0..g {
+            for i in 0..g {
+                let x = -e + 2.0 * e * i as f32 / span;
+                let y = -e + 2.0 * e * j as f32 / span;
+                let w = t.splat_weights(x, y);
+                let o = (j * g + i) * 4;
+                for k in 0..4 {
+                    let quantised = rgba[o + k] as f32 / 255.0;
+                    assert!(
+                        (quantised - w[k]).abs() <= 1.0 / 255.0 + 1e-6,
+                        "channel {k}: {quantised} vs {} at ({i},{j})",
+                        w[k]
+                    );
+                }
+                // The channels still sum to about one after quantisation.
+                let sum: f32 = (0..4).map(|k| rgba[o + k] as f32).sum();
+                assert!((sum - 255.0).abs() <= 2.0, "sum {sum} at ({i},{j})");
             }
         }
     }

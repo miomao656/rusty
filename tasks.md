@@ -12,8 +12,8 @@ Cards (serial, one writer; Lead reviews + re-runs every gate):
 
 | # | task | lane | status | acceptance | notes |
 |---|------|------|--------|------------|-------|
-| P1 | Engine `terrain.rs` — seeded heightfield (fbm+ridged via asset::texture noise reuse), height/normal/splat-weight APIs, MeshBuilder output; unit tests | impl-terrain | pending | `cargo test -p rusty terrain` green ≥8 tests; coverage ≥95%; clippy/fmt | no rendering yet (P2); collider deferred |
-| P2 | Splat-mapped terrain rendering — scene shader splat blend (4 TexId albedo+normal), normal mapping, terrain draw path | impl-splat | pending | pixel-effect test on/off; uniform-size tests; terrain renders in a test scene | shader change = engine-wide: baselines refresh |
+| P1 | Engine `terrain.rs` — seeded heightfield (fbm+ridged via asset::texture noise reuse), height/normal/splat-weight APIs, MeshBuilder output; unit tests | agent-5 | **done — committed `d9ee887`** | Lead re-ran: fmt ✓ clippy ✓ terrain 12 ✓ rusty **662/0** ✓ coverage **98.69%** (terrain.rs 100.00%) ✓ verify **19/19** ✓ | noise mod bumped pub(crate) for reuse (documented); heights [0,amp], flatten→0 disk; no mesh.rs seam (pub fields) |
+| P2 | Splat-mapped terrain rendering — scene shader splat blend (4 TexId albedo+normal), normal mapping, terrain draw path | agent-6 | in-progress | pixel-effect test on/off; uniform-size tests; terrain renders in a test scene | shader change = engine-wide: baselines refresh |
 | P3 | IBL — wire sky.rs irradiance/prefiltered cubemaps into scene ambient+specular; SkyUniform drives GPU sky colors (un-hardcode) | impl-ibl | pending | IBL on/off pixel test; SkySettings→GPU test | fixes known overclaim (sky.wgsl hardcoded) |
 | P4 | SSAO — deferred lane #1, decision (a): post-chain reads full-res occlusion from depth_resolve_texture; wire ssao_* knobs; gate Ssao→implemented + gate tests move | impl-ssao | pending | occlusion visible in pixel test; gate lists move same turn | |
 | P5 | SSR — deferred lane #2: ray-march depth + history/blur; gate Ssr→implemented | impl-ssr | pending | | |

@@ -11,8 +11,15 @@ Keep a Changelog; the versioning follows SemVer.
   PCG32-seeded fbm/ridged noise (reusing the texture noise toolkit),
   bilinear height queries, central-difference normals, slope and
   `[grass, rock, dirt, snow]` splat weights, an optional flat spawn plaza
-  (`flatten`), and a shared-vertex `MeshBuilder` output with world-XY uv.
-  Rendering lands in a later card; the data and mesh side is unit-tested.
+  (`flatten`), a shared-vertex `MeshBuilder` output with world-XY uv, and
+  `splat_rgba` (the weights as a grid-resolution RGBA8 image for upload).
+- **Terrain rendering.** The scene pass gains a splat path: `Material::splat`
+  marks a material, `Renderer::add_splat_material` uploads the weights
+  texture and binds four (albedo, normal) layer textures plus a tints/uv-scale
+  block; `scene.wgsl` blends albedo and normals by the sampled weights when
+  the flag is on, leaving every plain-material draw pixel-identical. The
+  terrain mapping is grass→`Sand` (green tint), rock→`Rock`, dirt→
+  `ConcreteFloor` (brown), snow→`ConcreteWall` (near-white).
 - **Workspace layout.** `crates/rusty` (library), `crates/editor` (binary),
   `examples/{cube,particles,animation,raytracing,demo}` (binaries).
 - **`examples/walk`.** First-person walkthrough driven by

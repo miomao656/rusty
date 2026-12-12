@@ -28,7 +28,9 @@
 //!   move, jump and view bob through the rapier capsule character controller.
 //! - [`terrain`] a seeded procedural heightfield: height, normal, slope and
 //!   splat-weight queries over a PCG32-seeded fbm/ridged field, plus a
-//!   shared-vertex mesh output for the renderer.
+//!   shared-vertex mesh output for the renderer. The renderer's splat path
+//!   (`Material::splat` + `Renderer::add_splat_material`) draws it with four
+//!   blended, normal-mapped layers from a CPU-generated weights texture.
 //! - [`audio`] a cpal mixer over a synthesised sound bank.
 //! - [`jobs`], [`time`], [`input`] the supporting systems.
 //!

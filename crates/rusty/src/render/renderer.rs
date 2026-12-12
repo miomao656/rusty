@@ -15,6 +15,45 @@ use crate::render::mesh::{GpuMesh, Vertex, vertex_layout};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+/// The four splat layers of a terrain material, blended by a splat-weights
+/// texture. Layer order is `[grass, rock, dirt, snow]`, matching
+/// [`crate::terrain::Heightfield::splat_weights`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplatSpec {
+    /// The four layer textures, in grass/rock/dirt/snow order.
+    pub layers: [TexId; 4],
+    /// Per-layer tint, multiplied into the layer albedo.
+    pub tints: [[f32; 4]; 4],
+    /// Multiplier on the mesh uv for the layer textures (the weights texture
+    /// is always sampled by the raw 0..1 uv).
+    pub uv_scale: f32,
+}
+
+impl SplatSpec {
+    /// The terrain mapping: grass → [`TexId::Sand`] tinted green, rock →
+    /// [`TexId::Rock`] untinted, dirt → [`TexId::ConcreteFloor`] tinted
+    /// brown, snow → [`TexId::ConcreteWall`] tinted near-white. `TexId` has
+    /// no grass or snow variant, so the tints carry the colour.
+    #[must_use]
+    pub fn terrain(uv_scale: f32) -> SplatSpec {
+        SplatSpec {
+            layers: [
+                TexId::Sand,
+                TexId::Rock,
+                TexId::ConcreteFloor,
+                TexId::ConcreteWall,
+            ],
+            tints: [
+                [0.35, 0.45, 0.25, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+                [0.50, 0.36, 0.24, 1.0],
+                [0.92, 0.94, 0.98, 1.0],
+            ],
+            uv_scale,
+        }
+    }
+}
+
 /// One material slot: textures plus the scalar shading parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
@@ -24,6 +63,10 @@ pub struct Material {
     pub metallic: f32,
     pub emissive: f32,
     pub alpha: f32,
+    /// The terrain splat hookup; `None` is a plain material. Set through
+    /// [`Material::splat`] and registered with
+    /// [`Renderer::add_splat_material`], which uploads the weights texture.
+    pub splat: Option<SplatSpec>,
 }
 
 impl Material {
@@ -35,6 +78,7 @@ impl Material {
             metallic: 0.0,
             emissive: 0.0,
             alpha: 1.0,
+            splat: None,
         }
     }
 
@@ -62,6 +106,17 @@ impl Material {
         self.alpha = a.clamp(0.0, 1.0);
         self
     }
+
+    /// Mark this material as a terrain splat material. The splat-weights
+    /// texture is uploaded separately by
+    /// [`Renderer::add_splat_material`]; registering the material through
+    /// plain [`Renderer::add_material`] ignores the hookup (the flag stays
+    /// off and the material renders plain).
+    #[must_use]
+    pub fn splat(mut self, spec: SplatSpec) -> Material {
+        self.splat = Some(spec);
+        self
+    }
 }
 
 /// GPU-side material: uploaded textures plus the parameter buffer.
@@ -72,6 +127,12 @@ pub struct MaterialGpu {
     pub params: wgpu::Buffer,
     pub bind_group: Option<wgpu::BindGroup>,
     pub def: Material,
+    /// The splat-weights texture view; `None` for plain materials, whose
+    /// bind group binds the albedo view in its place (never sampled while
+    /// the flag is off).
+    pub splat_view: Option<wgpu::TextureView>,
+    /// The splat layer tints and uv scale; zeroed for plain materials.
+    pub splat_params: wgpu::Buffer,
 }
 
 /// A draw the game asks for: one mesh, one material, one transform.
@@ -133,12 +194,26 @@ pub struct LightBlockUniform {
     pub lights: [[f32; 8]; MAX_LIGHTS],
 }
 
-/// Material parameter block, mirrored in WGSL.
+/// Material parameter block, mirrored in WGSL. `splat_flag` is 1.0 for a
+/// registered splat material and 0.0 for a plain one; the WGSL branch must
+/// leave every plain-material draw pixel-identical.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct MaterialUniform {
     pub tint: [f32; 4],
     pub params: [f32; 4],
+    pub splat_flag: f32,
+    pub _pad: [f32; 3],
+}
+
+/// Splat layer block, mirrored in WGSL: the four layer tints plus the layer
+/// uv scale. Only read while `splat_flag` is on.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct SplatUniform {
+    pub tints: [[f32; 4]; 4],
+    pub uv_scale: f32,
+    pub _pad: [f32; 3],
 }
 
 /// Sky uniform block, mirrored in WGSL.
@@ -341,6 +416,17 @@ impl Renderer {
 
         // ---- textures ----------------------------------------------------
         let mut materials = Vec::new();
+        // One zeroed splat block shared by every plain material: the splat
+        // slots of their bind groups point here and are never sampled.
+        let empty_splat = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("empty splat params"),
+            contents: bytemuck::bytes_of(&SplatUniform {
+                tints: [[0.0; 4]; 4],
+                uv_scale: 0.0,
+                _pad: [0.0; 3],
+            }),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         for id in TexId::ALL {
             let albedo: TextureData = crate::asset::texture::albedo(*id, texture_size);
             let normal: TextureData = crate::asset::texture::normal(*id, texture_size);
@@ -355,6 +441,8 @@ impl Renderer {
             let params = MaterialUniform {
                 tint: [1.0, 1.0, 1.0, 1.0],
                 params: [0.85, 0.0, 0.0, 1.0],
+                splat_flag: 0.0,
+                _pad: [0.0; 3],
             };
             let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("material params"),
@@ -368,6 +456,8 @@ impl Renderer {
                 params: params_buffer,
                 bind_group: None,
                 def: Material::new(*id),
+                splat_view: None,
+                splat_params: empty_splat.clone(),
             });
             let _ = a_tex;
         }
@@ -462,46 +552,74 @@ impl Renderer {
             ],
         });
 
-        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("material layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
+        // The material group: albedo, normal, sampler and the parameter
+        // block, then the terrain splat slots — four (albedo, normal) layer
+        // textures, the weights texture and the layer block. Plain materials
+        // bind dummy views in the splat slots; the flag in the parameter
+        // block gates every splat sample.
+        let mut material_entries = vec![
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ];
+        // 4..=11: the four layer albedos and normals; 12: the weights
+        // texture; 13: the layer tints and uv scale.
+        for binding in 4..=13 {
+            material_entries.push(wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: if binding <= 12 {
+                    wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
+                    }
+                } else {
+                    wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
-                    },
-                    count: None,
+                    }
                 },
-            ],
+                count: None,
+            });
+        }
+        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("material layout"),
+            entries: &material_entries,
         });
 
         // ---- shadow map ---------------------------------------------------
@@ -1236,29 +1354,9 @@ impl Renderer {
         };
 
         // Material bind groups need the layouts, so they are built last.
-        for m in renderer.materials.iter_mut() {
-            m.bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("material"),
-                layout: &renderer.material_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&m.albedo_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&m.normal_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&m.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: m.params.as_entire_binding(),
-                    },
-                ],
-            }));
+        for i in 0..renderer.materials.len() {
+            let bind_group = renderer.material_bind_group(&renderer.materials[i]);
+            renderer.materials[i].bind_group = Some(bind_group);
         }
 
         renderer
@@ -1272,12 +1370,12 @@ impl Renderer {
 
     /// Register or update a material and return its index.
     pub fn add_material(&mut self, def: Material) -> u32 {
-        // Reuse the slot for this texture when one exists.
-        if let Some(idx) = self
-            .materials
-            .iter()
-            .position(|m| m.def.albedo == def.albedo && m.def.tint == def.tint)
-        {
+        // Reuse the slot for this texture when one exists. Splatted slots
+        // are excluded: a plain def must never hijack (and silently
+        // disable) a registered splat material.
+        if let Some(idx) = self.materials.iter().position(|m| {
+            m.def.splat.is_none() && m.def.albedo == def.albedo && m.def.tint == def.tint
+        }) {
             self.update_material(idx as u32, def);
             return idx as u32;
         }
@@ -1285,44 +1383,34 @@ impl Renderer {
         let params = MaterialUniform {
             tint: def.tint,
             params: [def.roughness, def.metallic, def.emissive, def.alpha],
+            splat_flag: 0.0,
+            _pad: [0.0; 3],
         };
         let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material params"),
             contents: bytemuck::bytes_of(&params),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let source = self.materials[def.albedo.index()].clone_views();
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("material"),
-            layout: &self.material_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&source.albedo),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&source.normal),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&source.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: params_buffer.as_entire_binding(),
-                },
-            ],
+        let splat_params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("empty splat params"),
+            contents: bytemuck::bytes_of(&SplatUniform::zeroed()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let source = self.materials[def.albedo.index()].clone_views();
         self.materials.push(MaterialGpu {
             albedo_view: source.albedo,
             normal_view: source.normal,
             sampler: source.sampler,
             params: params_buffer,
-            bind_group: Some(bind_group),
+            bind_group: None,
             def,
+            splat_view: None,
+            splat_params,
         });
-        (self.materials.len() - 1) as u32
+        let idx = (self.materials.len() - 1) as u32;
+        let bind_group = self.material_bind_group(&self.materials[idx as usize]);
+        self.materials[idx as usize].bind_group = Some(bind_group);
+        idx
     }
 
     /// Push new scalar parameters for an existing material slot.
@@ -1333,11 +1421,146 @@ impl Renderer {
         let params = MaterialUniform {
             tint: def.tint,
             params: [def.roughness, def.metallic, def.emissive, def.alpha],
+            splat_flag: if def.splat.is_some() { 1.0 } else { 0.0 },
+            _pad: [0.0; 3],
         };
         self.gpu
             .queue
             .write_buffer(&m.params, 0, bytemuck::bytes_of(&params));
         m.def = def;
+    }
+
+    /// Register a terrain splat material: uploads `splat_rgba` — the
+    /// grid×grid RGBA8 weights from [`crate::terrain::Heightfield::splat_rgba`]
+    /// through the standard texture path — and builds the bind group around
+    /// `def.splat`'s four layers. A def without a splat hookup degrades to
+    /// [`Self::add_material`].
+    pub fn add_splat_material(&mut self, def: Material, splat_rgba: &[u8], splat_size: u32) -> u32 {
+        let Some(spec) = def.splat else {
+            return self.add_material(def);
+        };
+        let device = &self.gpu.device;
+        let (_, _, weights_view) =
+            self.gpu
+                .upload_texture(splat_size, splat_size, splat_rgba, "terrain splat");
+        let params = MaterialUniform {
+            tint: def.tint,
+            params: [def.roughness, def.metallic, def.emissive, def.alpha],
+            splat_flag: 1.0,
+            _pad: [0.0; 3],
+        };
+        let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("material params"),
+            contents: bytemuck::bytes_of(&params),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let splat_params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("splat params"),
+            contents: bytemuck::bytes_of(&SplatUniform {
+                tints: spec.tints,
+                uv_scale: spec.uv_scale,
+                _pad: [0.0; 3],
+            }),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let source = self.materials[def.albedo.index()].clone_views();
+        self.materials.push(MaterialGpu {
+            albedo_view: source.albedo,
+            normal_view: source.normal,
+            sampler: source.sampler,
+            params: params_buffer,
+            bind_group: None,
+            def,
+            splat_view: Some(weights_view),
+            splat_params,
+        });
+        let idx = (self.materials.len() - 1) as u32;
+        let bind_group = self.material_bind_group(&self.materials[idx as usize]);
+        self.materials[idx as usize].bind_group = Some(bind_group);
+        idx
+    }
+
+    /// Build one material bind group. A splat material binds its four layer
+    /// textures plus the weights texture; a plain material binds its own
+    /// albedo/normal views in the splat slots — the same dummy pattern the
+    /// FXAA bind group uses for the binding it never samples.
+    fn material_bind_group(&self, m: &MaterialGpu) -> wgpu::BindGroup {
+        let device = &self.gpu.device;
+        let mut albedos: [wgpu::TextureView; 4] = core::array::from_fn(|_| m.albedo_view.clone());
+        let mut normals: [wgpu::TextureView; 4] = core::array::from_fn(|_| m.normal_view.clone());
+        let weights = m
+            .splat_view
+            .clone()
+            .unwrap_or_else(|| m.albedo_view.clone());
+        if let Some(spec) = m.def.splat {
+            for (i, layer) in spec.layers.iter().enumerate() {
+                let views = self.materials[layer.index()].clone_views();
+                albedos[i] = views.albedo;
+                normals[i] = views.normal;
+            }
+        }
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("material"),
+            layout: &self.material_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&m.albedo_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&m.normal_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&m.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: m.params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&albedos[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&albedos[1]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&albedos[2]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&albedos[3]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(&normals[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(&normals[1]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(&normals[2]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(&normals[3]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: wgpu::BindingResource::TextureView(&weights),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: m.splat_params.as_entire_binding(),
+                },
+            ],
+        })
     }
 
     /// Resize every render target.
@@ -2268,7 +2491,10 @@ mod tests {
         // Each block must be a multiple of 16 bytes and match the field count.
         assert_eq!(std::mem::size_of::<CameraUniform>(), 272);
         assert_eq!(std::mem::size_of::<LightBlockUniform>(), 64 + 16 * 32);
-        assert_eq!(std::mem::size_of::<MaterialUniform>(), 32);
+        // tint vec4 + roughness/metallic/emissive/alpha + splat_flag + 3 pads.
+        assert_eq!(std::mem::size_of::<MaterialUniform>(), 48);
+        // Four tint vec4s + uv_scale + 3 pads.
+        assert_eq!(std::mem::size_of::<SplatUniform>(), 80);
         assert_eq!(std::mem::size_of::<SkyUniform>(), 64 + 16 * 4);
         assert_eq!(std::mem::size_of::<PostUniform>(), 32);
         assert_eq!(std::mem::size_of::<ShadowUniform>(), 64);
@@ -2276,12 +2502,44 @@ mod tests {
             std::mem::size_of::<CameraUniform>(),
             std::mem::size_of::<LightBlockUniform>(),
             std::mem::size_of::<MaterialUniform>(),
+            std::mem::size_of::<SplatUniform>(),
             std::mem::size_of::<SkyUniform>(),
             std::mem::size_of::<PostUniform>(),
             std::mem::size_of::<ShadowUniform>(),
         ] {
             assert_eq!(size % 16, 0, "size {size} is not 16-byte aligned");
         }
+    }
+
+    /// The terrain splat mapping is fixed: grass→Sand (green), rock→Rock,
+    /// dirt→ConcreteFloor (brown), snow→ConcreteWall (near-white), in
+    /// splat_weights order.
+    #[test]
+    fn terrain_splat_mapping_is_the_documented_one() {
+        let spec = SplatSpec::terrain(4.0);
+        assert_eq!(
+            spec.layers,
+            [
+                TexId::Sand,
+                TexId::Rock,
+                TexId::ConcreteFloor,
+                TexId::ConcreteWall
+            ]
+        );
+        assert_eq!(spec.tints[0], [0.35, 0.45, 0.25, 1.0]);
+        assert_eq!(spec.tints[1], [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(spec.tints[2], [0.50, 0.36, 0.24, 1.0]);
+        assert_eq!(spec.tints[3], [0.92, 0.94, 0.98, 1.0]);
+        assert_eq!(spec.uv_scale, 4.0);
+    }
+
+    /// `Material::splat` sets the hookup; `Material::new` leaves it off.
+    #[test]
+    fn material_splat_builder_marks_the_hookup() {
+        let plain = Material::new(TexId::Rock);
+        assert_eq!(plain.splat, None);
+        let splat = plain.splat(SplatSpec::terrain(1.0));
+        assert_eq!(splat.splat, Some(SplatSpec::terrain(1.0)));
     }
 
     #[test]

@@ -38,6 +38,23 @@ struct MaterialParams {
   metallic : f32,
   emissive : f32,
   alpha : f32,
+  splat_flag : f32,
+  pad0 : f32,
+  pad1 : f32,
+  pad2 : f32,
+};
+
+// Terrain splat layers: the four tinted layer textures plus the uv scale
+// for the layer sampling. Read only while `splat_flag` is on.
+struct SplatParams {
+  tint0 : vec4<f32>,
+  tint1 : vec4<f32>,
+  tint2 : vec4<f32>,
+  tint3 : vec4<f32>,
+  uv_scale : f32,
+  pad0 : f32,
+  pad1 : f32,
+  pad2 : f32,
 };
 
 @group(0) @binding(0) var<uniform> camera : Camera;
@@ -48,6 +65,20 @@ struct MaterialParams {
 @group(1) @binding(1) var normal_tex : texture_2d<f32>;
 @group(1) @binding(2) var linear_sampler : sampler;
 @group(1) @binding(3) var<uniform> material : MaterialParams;
+// Terrain splat slots: four (albedo, normal) layer pairs, the weights
+// texture and the layer block. Plain materials bind dummy views here; the
+// flag in `material` gates every splat sample, so non-terrain draws are
+// untouched.
+@group(1) @binding(4) var splat_albedo_0 : texture_2d<f32>;
+@group(1) @binding(5) var splat_albedo_1 : texture_2d<f32>;
+@group(1) @binding(6) var splat_albedo_2 : texture_2d<f32>;
+@group(1) @binding(7) var splat_albedo_3 : texture_2d<f32>;
+@group(1) @binding(8) var splat_normal_0 : texture_2d<f32>;
+@group(1) @binding(9) var splat_normal_1 : texture_2d<f32>;
+@group(1) @binding(10) var splat_normal_2 : texture_2d<f32>;
+@group(1) @binding(11) var splat_normal_3 : texture_2d<f32>;
+@group(1) @binding(12) var splat_tex : texture_2d<f32>;
+@group(1) @binding(13) var<uniform> splat : SplatParams;
 
 struct VertexInput {
   @location(0) pos : vec3<f32>,
@@ -113,14 +144,34 @@ fn fog_amount(world : vec3<f32>) -> f32 {
 
 @fragment
 fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
-  let albedo = textureSample(albedo_tex, linear_sampler, input.uv) * material.tint;
+  var albedo = vec4<f32>(0.0);
+  // Tangent-space normal before the TBN transform below.
+  var nm = vec3<f32>(0.0);
+  if (material.splat_flag > 0.5) {
+    // Terrain: four layers blended by the splat weights, sampled by the
+    // mesh's world-XY uv; the layer tints live in the splat block. The
+    // normals blend with the same weights (weighted sum, renormalised),
+    // so normal mapping applies to terrain only.
+    let w = textureSample(splat_tex, linear_sampler, input.uv).rgba;
+    let uv = input.uv * splat.uv_scale;
+    albedo = textureSample(splat_albedo_0, linear_sampler, uv) * splat.tint0 * w.r
+           + textureSample(splat_albedo_1, linear_sampler, uv) * splat.tint1 * w.g
+           + textureSample(splat_albedo_2, linear_sampler, uv) * splat.tint2 * w.b
+           + textureSample(splat_albedo_3, linear_sampler, uv) * splat.tint3 * w.a;
+    nm = (textureSample(splat_normal_0, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0)) * w.r
+       + (textureSample(splat_normal_1, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0)) * w.g
+       + (textureSample(splat_normal_2, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0)) * w.b
+       + (textureSample(splat_normal_3, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0)) * w.a;
+  } else {
+    albedo = textureSample(albedo_tex, linear_sampler, input.uv) * material.tint;
+    nm = textureSample(normal_tex, linear_sampler, input.uv).xyz * 2.0 - vec3<f32>(1.0);
+  }
   if albedo.a * material.alpha < 0.02 {
     discard;
   }
 
-  // Tangent-space normal mapping.
+  // Tangent-space normal mapping (the splat path feeds blended normals in).
   var n = normalize(input.normal);
-  let nm = textureSample(normal_tex, linear_sampler, input.uv).xyz * 2.0 - vec3<f32>(1.0);
   let t = normalize(input.tangent - n * dot(n, input.tangent));
   let b = cross(n, t);
   let tbn = mat3x3<f32>(t, b, n);
