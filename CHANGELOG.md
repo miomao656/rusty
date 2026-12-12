@@ -36,6 +36,14 @@ Keep a Changelog; the versioning follows SemVer.
   example (animals are not shadow casters — documented trade). The evidence
   line adds `animals= walking= animalhash=` and the gate requires
   `animals >= 3`.
+- **`examples/walk` polish.** The stream's water is an animated CPU vertex
+  wave (`water.rs`): a 61×2 grid over the canal whose heights are two summed
+  sine waves (120/70 ups wavelengths, 1.6/2.3 rad/s, ≤ 2 ups total, analytic
+  per-vertex normals) recomputed and uploaded every frame from the sim clock
+  — deterministic, no shader work — and the evidence line reports the final
+  wave phase (`waterphase=`). Foliage icosahedrons move from the
+  subdivisions-0 workaround shell to subdivisions 1, safe since the ico
+  pushback fix (`e31c3b7`); tree positions — and `treehash` — are unchanged.
 - **Seam layer.** `plugin::Plugin` and `PluginRegistry` for extension;
   `render::passes::RenderPass` with stage-ordered graph placement;
   `render::features::Feature` and `FeatureGate` for GPU capability negotiation;

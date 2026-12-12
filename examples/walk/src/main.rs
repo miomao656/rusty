@@ -1,8 +1,9 @@
 //! walk — the first-person walkthrough example.
 //!
 //! A generated world under the procedural sky — concrete floor, a
-//! deterministic forest, a raised stream canal, a walk-in house with a gable
-//! roof and a ring of distant mountains — crossed by the engine's
+//! deterministic forest, a raised stream canal with animated wave water, a
+//! walk-in house with a gable roof and a ring of distant mountains — crossed
+//! by the engine's
 //! [`PlayerController`]: a capsule body driven by [`InputState`] through look,
 //! move, jump and view bob, with collision through the rapier character
 //! controller. The world is built by [`scene::Scene`], entirely from the
@@ -18,9 +19,10 @@
 //! and grounding, and a final line with the total horizontal distance moved,
 //! the jump count, the grounded-frame fraction and the scene's contents
 //! (tree count, stream, house, mountain count, a forest fingerprint and the
-//! light count, the animal count, the frames any animal walked and an animal
-//! fingerprint). Four procedural quadrupeds wander the ground near the path's
-//! end on a seeded state machine ([`animal`]), skinned and animated every
+//! light count, the animal count, the frames any animal walked, an animal
+//! fingerprint and the stream's final wave phase). Four procedural
+//! quadrupeds wander the ground near the path's end on a seeded state
+//! machine ([`animal`]), skinned and animated every
 //! frame. The binary exits non-zero when the run did not produce a convincing
 //! walk (`moved > 400` ups, `jumps >= 1`, grounded fraction `> 0.5`) or a
 //! convincing world (`trees >= 30`, `mountains >= 8`, `animals >= 3`), so the
@@ -42,6 +44,7 @@ use winit::window::{WindowAttributes, WindowId};
 
 mod animal;
 mod scene;
+mod water;
 
 use scene::Scene;
 
@@ -144,6 +147,10 @@ fn run_offscreen(args: &Args) {
         // The herd wanders, animates, skins and uploads itself.
         scene.animals.update(&mut engine, STEP);
         sim_time += STEP;
+        // The stream's waves are pure functions of sim_time — the same clock
+        // the evidence line reports — so the water is deterministic and the
+        // final drawn frame matches the reported `waterphase=`.
+        scene.water.step(&mut engine, sim_time);
         let pos = player.position();
         moved += ((pos.x - prev.x).powi(2) + (pos.y - prev.y).powi(2)).sqrt();
         prev = pos;
@@ -188,7 +195,7 @@ fn run_offscreen(args: &Args) {
         && scene.mountains >= 8
         && scene.animals.count >= 3;
     println!(
-        "{NAME}: moved={moved:.1} ups jumps={jumps} grounded={grounded_frames}/{frames} trees={} stream=on house=on mountains={} treehash={} lights={} animals={} walking={} animalhash={} seed={} evidence={}",
+        "{NAME}: moved={moved:.1} ups jumps={jumps} grounded={grounded_frames}/{frames} trees={} stream=on house=on mountains={} treehash={} lights={} animals={} walking={} animalhash={} waterphase={:.2} seed={} evidence={}",
         scene.trees,
         scene.mountains,
         scene.treehash,
@@ -196,6 +203,7 @@ fn run_offscreen(args: &Args) {
         scene.animals.count,
         scene.animals.walking_frames,
         scene.animals.hash(args.seed),
+        water::water_phase(sim_time),
         args.seed,
         if ok { "ok" } else { "insufficient" }
     );
@@ -377,6 +385,11 @@ impl ApplicationHandler for App {
             scene.animals.update(engine, STEP);
         }
         self.sim_time += STEP;
+        // The stream's waves follow the same sim_time clock as the offscreen
+        // path, so the windowed water animates identically.
+        if let Some(scene) = self.scene.as_mut() {
+            scene.water.step(engine, self.sim_time);
+        }
         if self.sim_time >= self.next_evidence {
             let pos = player.position();
             println!(

@@ -336,3 +336,58 @@ fn different_seeds_wander_differently() {
     let hb = field(b, "animalhash").unwrap_or_else(|| panic!("no animalhash= in {b}"));
     assert_ne!(ha, hb, "seeds 7 and 8 produced the same animalhash {ha}");
 }
+
+/// 12. The water animates: the wave phase — which drives every water
+///     vertex's height and normal — advances across a 30-frame span and
+///     stays inside `[0, TAU)`. The per-vertex motion itself is unit-tested
+///     in `src/water.rs` (`grid_vertices_move_between_frames`); this pins
+///     the evidence field that reports it.
+#[test]
+fn water_vertices_move_between_frames() {
+    let tau = std::f32::consts::TAU;
+    let a = run_checked(&["--offscreen", "--frames", "300"]);
+    let b = run_checked(&["--offscreen", "--frames", "330"]);
+    let pa: f32 = field(final_line(&a), "waterphase")
+        .unwrap_or_else(|| panic!("no waterphase= in {}", final_line(&a)))
+        .parse()
+        .unwrap();
+    let pb: f32 = field(final_line(&b), "waterphase")
+        .unwrap_or_else(|| panic!("no waterphase= in {}", final_line(&b)))
+        .parse()
+        .unwrap();
+    assert!((0.0..tau).contains(&pa), "waterphase {pa} outside [0, TAU)");
+    assert!((0.0..tau).contains(&pb), "waterphase {pb} outside [0, TAU)");
+    assert_ne!(pa, pb, "waterphase did not advance over 30 frames");
+}
+
+/// 13. The evidence line reports the water phase and the run stays
+///     deterministic: two 300-frame runs with seed 7 print byte-identical
+///     stdout — waterphase included — and the phase parses inside
+///     `[0, TAU)` between `animalhash=` and `seed=`.
+#[test]
+fn evidence_reports_waterphase_and_stays_deterministic() {
+    let a = run_checked(&["--offscreen", "--frames", "300", "--seed", "7"]);
+    let b = run_checked(&["--offscreen", "--frames", "300", "--seed", "7"]);
+    assert_eq!(
+        a.as_bytes(),
+        b.as_bytes(),
+        "same seed produced different stdout"
+    );
+    let line = final_line(&a);
+    let phase: f32 = field(line, "waterphase")
+        .unwrap_or_else(|| panic!("no waterphase= in {line}"))
+        .parse()
+        .unwrap();
+    assert!(
+        (0.0..std::f32::consts::TAU).contains(&phase),
+        "waterphase {phase} outside [0, TAU)"
+    );
+    assert!(
+        line.contains("animalhash=") && line.contains("seed=7"),
+        "line lost its neighbours: {line}"
+    );
+    assert!(
+        line.contains("evidence=ok"),
+        "line lacks evidence=ok: {line}"
+    );
+}

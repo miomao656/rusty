@@ -3,8 +3,10 @@
 //! [`Scene::new`] builds everything the `walk` example renders around the
 //! scripted path: the concrete floor, a deterministic forest (trunks and
 //! foliage merged into one mesh each), a raised stream canal with bank
-//! colliders, a walk-in house with a gable roof and a warm interior light,
-//! two lantern posts along the path, and a ring of distant mountain peaks.
+//! colliders and the animated wave grid for the water ([`water::Water`],
+//! stepped every frame from the sim clock), a walk-in house with a gable
+//! roof and a warm interior light, two lantern posts along the path, and a
+//! ring of distant mountain peaks.
 //!
 //! Every scatter decision comes from [`rusty::rng::Rng`] seeded with the
 //! run's seed — no wall clock, no hash-map iteration order — so the same
@@ -19,6 +21,7 @@
 //! placement is byte-identical to a build without animals.
 
 use crate::animal::Herd;
+use crate::water::Water;
 use rusty::asset::texture::TexId;
 use rusty::render::mesh::{GpuMesh, MeshBuilder, Vertex};
 use rusty::render::{Camera, Draw, Material, PointLightGpu, SceneView};
@@ -149,6 +152,21 @@ pub struct Scene {
     pub light_count: usize,
     /// The wandering quadrupeds, updated and drawn every frame.
     pub animals: Herd,
+    /// The animated stream water: stepped every frame from the sim clock.
+    pub water: Water,
+    /// Foliage icosahedron blobs placed by the forest builder (1–2 per
+    /// tree). With `foliage_verts`, exposes the subdiv-1 mesh size for
+    /// review; the binary prints neither. The unit test
+    /// `foliage_uses_subdiv_one` pins the 240-verts-per-ico constant these
+    /// counts ride on.
+    #[allow(dead_code)] // exposure for review; see foliage_uses_subdiv_one
+    pub foliage_icos: usize,
+    /// Vertices in the merged foliage mesh — `foliage_icos` × 240 at
+    /// subdivisions 1 (`MeshBuilder::ico` emits 80 faces × 3 vertices per
+    /// subdiv-1 icosahedron, non-indexed). Review exposure, like
+    /// `foliage_icos`.
+    #[allow(dead_code)] // exposure for review; see foliage_uses_subdiv_one
+    pub foliage_verts: usize,
 }
 
 impl Scene {
@@ -167,7 +185,10 @@ impl Scene {
         };
         let forest = build_forest(engine, &mut rng, &site);
         let (lantern_mesh, lantern_lights) = build_lanterns(engine);
-        let (water_mesh, water_mat, banks_mesh, banks_mat) = build_stream(engine);
+        // The animated water grid: indices and the t = 0 vertices upload at
+        // build time; the example steps it every frame from the sim clock.
+        let water = Water::build(engine);
+        let (banks_mesh, banks_mat) = build_stream(engine);
         let (walls_mesh, walls_mat, roof_mesh, roof_mat, house_light) = build_house(engine);
         let (mountain_mesh, mountain_mat, peaks) = build_mountains(engine, &mut rng);
         // Animals last on the same rng stream: the forest and mountains are
@@ -195,11 +216,7 @@ impl Scene {
             material: forest.trunk_mat,
             model: Mat4::IDENTITY,
         });
-        draws.push(Draw {
-            mesh: water_mesh,
-            material: water_mat,
-            model: Mat4::IDENTITY,
-        });
+        draws.push(water.draw());
         draws.push(Draw {
             mesh: banks_mesh,
             material: banks_mat,
@@ -256,6 +273,9 @@ impl Scene {
             treehash: treehash(&forest.positions),
             light_count,
             animals,
+            water,
+            foliage_icos: forest.icos,
+            foliage_verts: forest.verts,
         }
     }
 
@@ -340,6 +360,10 @@ struct Forest {
     foliage_mat: u32,
     /// The placed tree positions, in scatter order.
     positions: Vec<(f32, f32)>,
+    /// Foliage icosahedron blobs placed (1–2 per tree).
+    icos: usize,
+    /// Vertex count of the merged foliage mesh.
+    verts: usize,
 }
 
 /// The forest: 36..=50 trees scattered by `rng` over the ground that
@@ -355,6 +379,7 @@ fn build_forest(engine: &mut Engine, rng: &mut Rng, site: &Site) -> Forest {
     let mut trunks = MeshBuilder::new();
     let mut foliage = MeshBuilder::new();
     let mut positions = Vec::new();
+    let mut icos = 0usize;
     let count = 36 + rng.uint(15) as usize;
     let mut attempts = 0;
     while positions.len() < count && attempts < count * 200 {
@@ -375,13 +400,14 @@ fn build_forest(engine: &mut Engine, rng: &mut Rng, site: &Site) -> Forest {
             let dx = if i == 0 { 0.0 } else { rng.signed() * r };
             let dy = if i == 0 { 0.0 } else { rng.signed() * r };
             let cz = h + br * 0.45 + i as f32 * br * 0.5;
-            // Subdivisions 0: the raw icosahedron shell. Subdividing
-            // re-normalizes every vertex in world space (the `ico` subdivision
-            // loop in `mesh.rs`), which collapses the blob onto a point
-            // whenever `center` is not the origin — an engine bug this
-            // example works around with the coarse shell. Reported to the
-            // lead; `crates/rusty` is out of scope for this card.
-            foliage.ico(Vec3::new(x + dx, y + dy, cz), br, 0);
+            // Subdivisions 1: safe since the ico pushback fix (e31c3b7)
+            // projects midpoints along the direction from the center, so an
+            // off-origin subdivided icosahedron stays on its sphere — the
+            // old subdivisions-0 workaround shell is obsolete. Only the
+            // mesh density changes: positions and the rng stream are
+            // untouched, so `treehash` does not move.
+            foliage.ico(Vec3::new(x + dx, y + dy, cz), br, 1);
+            icos += 1;
         }
         // Trunks are solid: one static box collider each.
         engine
@@ -407,6 +433,8 @@ fn build_forest(engine: &mut Engine, rng: &mut Rng, site: &Site) -> Forest {
         trunk_mat,
         foliage_mat,
         positions,
+        icos,
+        verts: foliage.vertex_count() as usize,
     }
 }
 
@@ -432,43 +460,15 @@ fn build_lanterns(engine: &mut Engine) -> (u32, Vec<PointLightGpu>) {
     (mesh, lights)
 }
 
-/// The stream: a raised canal crossing the +Y direction around y ≈ 420, so
-/// the scripted strafe's end at y ≈ 343 faces it. The water surface (Tile,
-/// the demo's pool recipe) sits at z = 6 between two raised bank strips
-/// (z ∈ [0, 14]) with box colliders, so the player cannot walk through the
-/// water. The canal sits ON the floor — no hole in the ground, no
-/// collider/visual mismatch. Returns `(water_mesh, water_mat, banks_mesh,
-/// banks_mat)`.
-fn build_stream(engine: &mut Engine) -> (u32, u32, u32, u32) {
+/// The stream's banks: the two raised strips (z ∈ [0, 14]) flanking the
+/// canal with box colliders, so the player cannot walk through the water.
+/// The canal crosses the +Y direction around y ≈ 420, so the scripted
+/// strafe's end at y ≈ 343 faces it, and it sits ON the floor — no hole in
+/// the ground, no collider/visual mismatch. The water surface itself is
+/// [`Water`]'s animated grid, built by [`Water::build`] and stepped every
+/// frame. Returns `(banks_mesh, banks_mat)`.
+fn build_stream(engine: &mut Engine) -> (u32, u32) {
     let device = &engine.gpu.device;
-    let uv = |x: f32, y: f32| [x / 64.0, y / 64.0];
-    let mut water = MeshBuilder::new();
-    water.quad(
-        Vertex::new(
-            Vec3::new(-1500.0, 400.0, 6.0),
-            Vec3::Z,
-            uv(-1500.0, 400.0),
-            Vec3::X,
-        ),
-        Vertex::new(
-            Vec3::new(1500.0, 400.0, 6.0),
-            Vec3::Z,
-            uv(1500.0, 400.0),
-            Vec3::X,
-        ),
-        Vertex::new(
-            Vec3::new(1500.0, 460.0, 6.0),
-            Vec3::Z,
-            uv(1500.0, 460.0),
-            Vec3::X,
-        ),
-        Vertex::new(
-            Vec3::new(-1500.0, 460.0, 6.0),
-            Vec3::Z,
-            uv(-1500.0, 460.0),
-            Vec3::X,
-        ),
-    );
     let mut banks = MeshBuilder::new();
     banks.box_at(Vec3::new(0.0, 390.0, 7.0), Vec3::new(1500.0, 10.0, 7.0));
     banks.box_at(Vec3::new(0.0, 470.0, 7.0), Vec3::new(1500.0, 10.0, 7.0));
@@ -482,20 +482,13 @@ fn build_stream(engine: &mut Engine) -> (u32, u32, u32, u32) {
         Vec3::new(1500.0, 10.0, 7.0),
         0.0,
     );
-    let water_mesh = engine.renderer.add_mesh(GpuMesh::new(device, &water));
     let banks_mesh = engine.renderer.add_mesh(GpuMesh::new(device, &banks));
-    let water_mat = engine.renderer.add_material(
-        Material::new(TexId::Tile)
-            .tinted([0.10, 0.15, 0.30, 1.0])
-            .rough(0.05)
-            .metal(1.0),
-    );
     let banks_mat = engine.renderer.add_material(
         Material::new(TexId::ConcreteWall)
             .tinted([0.55, 0.56, 0.58, 1.0])
             .rough(0.9),
     );
-    (water_mesh, water_mat, banks_mesh, banks_mat)
+    (banks_mesh, banks_mat)
 }
 
 /// The house at (900, 600), right of the path end: wall segments around a
@@ -752,5 +745,36 @@ mod tests {
         assert_eq!(treehash(&[]), 0xcbf2_9ce4_8422_2325);
         // Positions are rounded first: sub-unit jitter hashes the same.
         assert_eq!(treehash(&[(1.2, 2.0)]), treehash(&[(0.8, 2.0)]));
+    }
+
+    /// The foliage upgrade: a subdiv-1 icosahedron is 80 faces × 3 vertices
+    /// = 240 vertices — the per-ico count behind `Scene::foliage_verts` —
+    /// and the e31c3b7 pushback fix keeps an off-origin subdivided icos on
+    /// its sphere, so the old subdivisions-0 workaround is obsolete.
+    #[test]
+    fn foliage_uses_subdiv_one() {
+        let center = Vec3::new(120.0, -80.0, 90.0);
+        let radius = 45.0;
+        let mut one = MeshBuilder::new();
+        one.ico(center, radius, 1);
+        assert_eq!(
+            one.vertex_count(),
+            240,
+            "subdiv-1 ico is not 80 faces × 3 verts"
+        );
+        // Off-origin: every vertex sits on the sphere of the given radius —
+        // the collapse the subdiv-0 shell guarded against cannot happen.
+        for v in &one.vertices {
+            let d = (Vec3::new(v.pos[0], v.pos[1], v.pos[2]) - center).length();
+            assert!(
+                (d - radius).abs() < 1e-3,
+                "vertex off the sphere: {d} vs {radius}"
+            );
+        }
+        // Two blobs — the builder's per-tree maximum — stack to 480.
+        let mut two = MeshBuilder::new();
+        two.ico(center, radius, 1);
+        two.ico(center + Vec3::X * 10.0, radius * 0.65, 1);
+        assert_eq!(two.vertex_count(), 480);
     }
 }
