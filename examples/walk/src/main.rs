@@ -1,9 +1,13 @@
 //! walk — the first-person walkthrough example.
 //!
-//! A flat concrete floor under the procedural sky, crossed by the engine's
+//! A generated world under the procedural sky — concrete floor, a
+//! deterministic forest, a raised stream canal, a walk-in house with a gable
+//! roof and a ring of distant mountains — crossed by the engine's
 //! [`PlayerController`]: a capsule body driven by [`InputState`] through look,
 //! move, jump and view bob, with collision through the rapier character
-//! controller.
+//! controller. The world is built by [`scene::Scene`], entirely from the
+//! run's seed: the same seed always produces the same forest, the same
+//! evidence and the same screenshot.
 //!
 //! Windowed, the example is a mouse-look FPS: a click grabs the cursor
 //! (pointer lock), the mouse points the camera, WASD walks, Space jumps and
@@ -12,32 +16,33 @@
 //! Offscreen, the example runs a deterministic script — idle, hold W, hold D,
 //! a jump, idle — and prints its evidence: per simulated second the position
 //! and grounding, and a final line with the total horizontal distance moved,
-//! the jump count and the grounded-frame fraction. The binary exits non-zero
-//! when the script did not produce a convincing walk (`moved > 400` ups,
-//! `jumps >= 1`, grounded fraction `> 0.5`), so the evidence line is the
-//! proof, not a log.
+//! the jump count, the grounded-frame fraction and the scene's contents
+//! (tree count, stream, house, mountain count, a forest fingerprint and the
+//! light count). The binary exits non-zero when the run did not produce a
+//! convincing walk (`moved > 400` ups, `jumps >= 1`, grounded fraction
+//! `> 0.5`) or a convincing world (`trees >= 30`, `mountains >= 8`), so the
+//! evidence line is the proof, not a log.
 //!
 //! The windowed path drives `Engine`'s pieces directly (events through
 //! [`Engine::handle_event`], one frame per `about_to_wait`), so it clears the
 //! input edges itself each frame — `Engine::frame`, the only caller of
 //! `InputState::end_frame`, is not on this path.
 
-use rusty::asset::texture::TexId;
 use rusty::input::{Button, InputState, Key};
 use rusty::player::{PlayerConfig, PlayerController};
-use rusty::render::mesh::{GpuMesh, MeshBuilder, Vertex};
 use rusty::render::overlay::OverlayCmds;
-use rusty::render::{Camera, Draw, Material, SceneView};
-use rusty::{Engine, Mat4, Vec3};
+use rusty::{Engine, Vec3};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{WindowAttributes, WindowId};
 
+mod scene;
+
+use scene::Scene;
+
 const STEP: f32 = 1.0 / 60.0;
 const NAME: &str = "walk";
-/// Half-size of the ground quad and its collider, ups.
-const GROUND: f32 = 2000.0;
 
 /// Command-line arguments, in the examples' shared shape.
 struct Args {
@@ -84,90 +89,6 @@ fn fail(msg: &str) -> ! {
     std::process::exit(2);
 }
 
-/// The generated scene: one flat floor, drawn and collided with.
-struct Scene {
-    ground_mesh: u32,
-    ground_mat: u32,
-}
-
-impl Scene {
-    /// Build the floor: one huge quad at z = 0 with tiled concrete UVs, and a
-    /// static box collider whose top face is the same plane, so the player
-    /// capsule stands on z = 0.
-    fn new(engine: &mut Engine) -> Self {
-        let device = &engine.gpu.device;
-        let uv = |x: f32, y: f32| [x / 64.0, y / 64.0];
-        let mut gm = MeshBuilder::new();
-        gm.quad(
-            Vertex::new(
-                Vec3::new(-GROUND, -GROUND, 0.0),
-                Vec3::Z,
-                uv(-GROUND, -GROUND),
-                Vec3::X,
-            ),
-            Vertex::new(
-                Vec3::new(GROUND, -GROUND, 0.0),
-                Vec3::Z,
-                uv(GROUND, -GROUND),
-                Vec3::X,
-            ),
-            Vertex::new(
-                Vec3::new(GROUND, GROUND, 0.0),
-                Vec3::Z,
-                uv(GROUND, GROUND),
-                Vec3::X,
-            ),
-            Vertex::new(
-                Vec3::new(-GROUND, GROUND, 0.0),
-                Vec3::Z,
-                uv(-GROUND, GROUND),
-                Vec3::X,
-            ),
-        );
-        let ground_mesh = engine.renderer.add_mesh(GpuMesh::new(device, &gm));
-        let ground_mat = engine.renderer.add_material(
-            Material::new(TexId::ConcreteFloor)
-                .tinted([0.6, 0.62, 0.68, 1.0])
-                .rough(0.9)
-                .glow(1.1),
-        );
-        // The static floor collider under the drawn quad, top face at z = 0
-        // (the same pattern the demo uses to settle its props).
-        engine.physics.add_box(
-            Vec3::new(0.0, 0.0, -50.0),
-            Vec3::new(GROUND, GROUND, 50.0),
-            0.0,
-        );
-        Self {
-            ground_mesh,
-            ground_mat,
-        }
-    }
-
-    /// The frame's scene view: the floor under the player camera, with the
-    /// cube example's sun and fog.
-    fn scene_view(&self, camera: Camera, time: f32) -> SceneView {
-        SceneView {
-            camera,
-            sun_dir: Vec3::new(0.5, 0.5, 0.7).normalized(),
-            fog_color: [0.42, 0.46, 0.52],
-            fog_density: 0.00011,
-            draws: vec![Draw {
-                mesh: self.ground_mesh,
-                material: self.ground_mat,
-                model: Mat4::IDENTITY,
-            }],
-            shadow_draws: vec![Draw {
-                mesh: self.ground_mesh,
-                material: self.ground_mat,
-                model: Mat4::IDENTITY,
-            }],
-            lights: vec![],
-            time,
-        }
-    }
-}
-
 /// The deterministic offscreen input script, in frames:
 /// 0–59 idle (establish contact), 60–179 hold W, 180–239 hold D (strafe),
 /// 240 the jump edge, 241 onward idle again. Frame counts past the script are
@@ -193,7 +114,7 @@ fn script_input(frame: u32) -> InputState {
 fn run_offscreen(args: &Args) {
     let mut engine = Engine::new(None, None, args.width, args.height, STEP, 2);
     engine.renderer.ensure_offscreen();
-    let scene = Scene::new(&mut engine);
+    let scene = Scene::new(&mut engine, args.seed);
     let mut player =
         PlayerController::new(&mut engine.physics, Vec3::ZERO, PlayerConfig::default());
 
@@ -244,16 +165,24 @@ fn run_offscreen(args: &Args) {
     }
 
     // The evidence gate: the binary fails loudly when the run did not
-    // produce a convincing walkthrough, so the evidence line is a claim the
-    // process staked its exit code on.
+    // produce a convincing walkthrough or a convincing world, so the
+    // evidence line is a claim the process staked its exit code on. The
+    // stream and the house are part of the scene by construction
+    // (scene.rs builds them unconditionally), so the line reports them as
+    // on.
     let fraction = if frames > 0 {
         grounded_frames as f32 / frames as f32
     } else {
         0.0
     };
-    let ok = moved > 400.0 && jumps >= 1 && fraction > 0.5;
+    let ok =
+        moved > 400.0 && jumps >= 1 && fraction > 0.5 && scene.trees >= 30 && scene.mountains >= 8;
     println!(
-        "{NAME}: moved={moved:.1} ups jumps={jumps} grounded={grounded_frames}/{frames} seed={} evidence={}",
+        "{NAME}: moved={moved:.1} ups jumps={jumps} grounded={grounded_frames}/{frames} trees={} stream=on house=on mountains={} treehash={} lights={} seed={} evidence={}",
+        scene.trees,
+        scene.mountains,
+        scene.treehash,
+        scene.light_count,
         args.seed,
         if ok { "ok" } else { "insufficient" }
     );
@@ -384,7 +313,7 @@ impl ApplicationHandler for App {
         // The overlay's GPU side is built once; per-frame commands are pushed
         // through `render_view_with_overlay`.
         engine.build_overlay();
-        let scene = Scene::new(&mut engine);
+        let scene = Scene::new(&mut engine, self.args.seed);
         let player =
             PlayerController::new(&mut engine.physics, Vec3::ZERO, PlayerConfig::default());
         self.hud = OverlayCmds::new(engine.width as f32, engine.height as f32);

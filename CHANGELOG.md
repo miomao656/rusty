@@ -14,7 +14,15 @@ Keep a Changelog; the versioning follows SemVer.
   Space jump and cursor grab (click to lock, ESC to release); offscreen mode
   runs a deterministic 300-frame script (idle, walk, strafe, jump, idle) and
   prints movement/grounding evidence with a BMP screenshot, failing loudly
-  when the run is not a convincing walk.
+  when the run is not a convincing walk. The generated world is an FPS
+  walkthrough scene, seeded from `--seed`: a concrete floor, a 36..=50 tree
+  forest (merged trunk/foliage meshes, solid trunks), a raised stream canal
+  with bank colliders, a walk-in house with a gable roof, door and window
+  gaps and a warm interior light, lantern posts along the path, and a ring
+  of 12 distant mountain peaks; the evidence line reports the scene
+  (`trees= stream= house= mountains= treehash= lights=`) and the gate
+  requires forest and peaks, with `treehash` proving seed-sensitive,
+  deterministic scatter.
 - **Seam layer.** `plugin::Plugin` and `PluginRegistry` for extension;
   `render::passes::RenderPass` with stage-ordered graph placement;
   `render::features::Feature` and `FeatureGate` for GPU capability negotiation;

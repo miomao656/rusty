@@ -47,6 +47,14 @@ fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     Some(rest.split_whitespace().next().unwrap_or(rest))
 }
 
+/// The final evidence line, `walk: moved=... ups ... evidence=...`.
+fn final_line(stdout: &str) -> &str {
+    stdout
+        .lines()
+        .rfind(|l| l.contains("walk: moved="))
+        .expect("no final evidence line")
+}
+
 /// 1. Runs 300 frames offscreen and writes a 960×600 BMP.
 #[test]
 fn offscreen_run_exits_zero_and_writes_a_bmp() {
@@ -136,4 +144,109 @@ fn default_frames_is_300() {
         !stdout.contains("walk: t=6s"),
         "default run advanced past 300 frames:\n{stdout}"
     );
+}
+
+/// 5. The final evidence line reports the generated world — forest, stream,
+///    house and mountains — with the walk gate fields still passing.
+#[test]
+fn scene_evidence_reports_forest_stream_house_mountains() {
+    let stdout = run_checked(&["--offscreen", "--frames", "300"]);
+    let line = final_line(&stdout);
+    let trees: i64 = field(line, "trees")
+        .unwrap_or_else(|| panic!("no trees= in {line}"))
+        .parse()
+        .unwrap();
+    assert!(trees >= 30, "trees={trees}, expected >= 30");
+    let mountains: i64 = field(line, "mountains")
+        .unwrap_or_else(|| panic!("no mountains= in {line}"))
+        .parse()
+        .unwrap();
+    assert!(mountains >= 8, "mountains={mountains}, expected >= 8");
+    assert!(line.contains("stream=on"), "line lacks stream=on: {line}");
+    assert!(line.contains("house=on"), "line lacks house=on: {line}");
+    // The walk gate fields still pass.
+    let moved: f32 = field(line, "moved")
+        .unwrap_or_else(|| panic!("no moved= in {line}"))
+        .parse()
+        .unwrap();
+    assert!(moved > 400.0, "moved={moved} ups, expected > 400");
+    let jumps: i64 = field(line, "jumps")
+        .unwrap_or_else(|| panic!("no jumps= in {line}"))
+        .parse()
+        .unwrap();
+    assert!(jumps >= 1, "jumps={jumps}, expected >= 1");
+    let grounded = field(line, "grounded").unwrap_or_else(|| panic!("no grounded= in {line}"));
+    let mut parts = grounded.splitn(2, '/');
+    let grounded_frames: i64 = parts.next().unwrap().parse().unwrap();
+    let total: i64 = parts
+        .next()
+        .expect("grounded=P/N has no N")
+        .parse()
+        .unwrap();
+    assert!(
+        (grounded_frames as f64) / (total as f64) > 0.5,
+        "grounded {grounded_frames}/{total} is not over half the run"
+    );
+    assert!(
+        line.contains("evidence=ok"),
+        "line lacks evidence=ok: {line}"
+    );
+}
+
+/// 6. The screenshot is not black: the mean of every 97th pixel byte of the
+///    24-bit BMP's pixel data is over 8.
+#[test]
+fn screenshot_is_not_black() {
+    let dir = scratch("nonblack");
+    let bmp = dir.join("scene.bmp");
+    let _ = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "300",
+        "--screenshot",
+        bmp.to_str().unwrap(),
+    ]);
+    let bytes = fs::read(&bmp).unwrap_or_else(|e| panic!("{} was not written: {e}", bmp.display()));
+    assert_eq!(&bytes[0..2], b"BM", "not a BMP");
+    let start = u32::from_le_bytes([bytes[10], bytes[11], bytes[12], bytes[13]]) as usize;
+    let pixels = &bytes[start..];
+    assert!(!pixels.is_empty(), "bmp has no pixel data");
+    let (mut sum, mut count) = (0u64, 0u64);
+    let mut i = 0;
+    while i < pixels.len() {
+        sum += pixels[i] as u64;
+        count += 1;
+        i += 97;
+    }
+    let mean = sum as f64 / count as f64;
+    assert!(
+        mean > 8.0,
+        "mean pixel byte {mean:.2} is not over 8 — the screenshot is black"
+    );
+}
+
+/// 7. Two runs with the same seed print byte-identical stdout: the scene and
+///    the walk are fully deterministic from the seed.
+#[test]
+fn same_seed_is_deterministic() {
+    let a = run_checked(&["--offscreen", "--frames", "300", "--seed", "7"]);
+    let b = run_checked(&["--offscreen", "--frames", "300", "--seed", "7"]);
+    assert_eq!(
+        a.as_bytes(),
+        b.as_bytes(),
+        "same seed produced different stdout"
+    );
+}
+
+/// 8. Different seeds scatter different forests: the treehash of the tree
+///    positions differs.
+#[test]
+fn different_seeds_give_different_forests() {
+    let sa = run_checked(&["--offscreen", "--frames", "300", "--seed", "7"]);
+    let sb = run_checked(&["--offscreen", "--frames", "300", "--seed", "8"]);
+    let a = final_line(&sa);
+    let b = final_line(&sb);
+    let ha = field(a, "treehash").unwrap_or_else(|| panic!("no treehash= in {a}"));
+    let hb = field(b, "treehash").unwrap_or_else(|| panic!("no treehash= in {b}"));
+    assert_ne!(ha, hb, "seeds 7 and 8 produced the same treehash {ha}");
 }

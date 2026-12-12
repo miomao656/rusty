@@ -1,0 +1,742 @@
+//! The generated walkthrough world.
+//!
+//! [`Scene::new`] builds everything the `walk` example renders around the
+//! scripted path: the concrete floor, a deterministic forest (trunks and
+//! foliage merged into one mesh each), a raised stream canal with bank
+//! colliders, a walk-in house with a gable roof and a warm interior light,
+//! two lantern posts along the path, and a ring of distant mountain peaks.
+//!
+//! Every scatter decision comes from [`rusty::rng::Rng`] seeded with the
+//! run's seed — no wall clock, no hash-map iteration order — so the same
+//! seed always produces the identical world, the identical evidence line
+//! and the identical screenshot. The pure placement helpers ([`Site`],
+//! [`dist_to_segment`], [`treehash`]) live here as unit-tested functions:
+//! they decide where trees may stand and fingerprint the resulting forest
+//! for the evidence line.
+
+use rusty::asset::texture::TexId;
+use rusty::render::mesh::{GpuMesh, MeshBuilder, Vertex};
+use rusty::render::{Camera, Draw, Material, PointLightGpu, SceneView};
+use rusty::rng::Rng;
+use rusty::{Engine, Mat4, Vec3};
+
+/// Half-size of the ground quad and its collider, ups.
+const GROUND: f32 = 2000.0;
+
+/// The scripted walk's two straight legs as `(ax, ay, bx, by)`: the spawn
+/// east along +X, then the strafe north along +Y. The fixed offscreen
+/// script ends near (622, 343); these legs model the corridor the trees
+/// must keep clear so the player never walks into a trunk.
+const PATH_LEGS: [(f32, f32, f32, f32); 2] = [(0.0, 0.0, 640.0, 0.0), (640.0, 0.0, 640.0, 380.0)];
+/// Half-width of the tree-free corridor around the path legs, ups.
+const PATH_CLEAR: f32 = 80.0;
+/// Radius around the spawn kept clear of trees, ups.
+const SPAWN_CLEAR: f32 = 150.0;
+/// The stream corridor kept clear of trees, as `(min_y, max_y)`: the banks
+/// at y∈[380,480] plus a 50 ups margin.
+const STREAM_CLEAR_Y: (f32, f32) = (330.0, 530.0);
+/// The house footprint plus a 20 ups margin, as `(min_x, min_y, max_x, max_y)`.
+const HOUSE_CLEAR: (f32, f32, f32, f32) = (820.0, 530.0, 980.0, 670.0);
+/// Trees scatter over `[-SCATTER, SCATTER]²`, inside the ground quad.
+const SCATTER: f32 = 1900.0;
+/// Mountain peaks ringing the scene at radius 1700..1900 ups.
+const PEAKS: u32 = 12;
+/// The two lantern posts along the path, as `(x, y)`.
+const LANTERNS: [(f32, f32); 2] = [(300.0, -110.0), (720.0, 180.0)];
+
+/// Distance from `(px, py)` to the segment `(ax, ay)—(bx, by)`, clamped to
+/// the segment. A degenerate (zero-length) segment measures the distance to
+/// its point, so callers never divide by zero.
+pub fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let len_sq = dx * dx + dy * dy;
+    if len_sq < 1e-9 {
+        return ((px - ax).powi(2) + (py - ay).powi(2)).sqrt();
+    }
+    let t = (((px - ax) * dx + (py - ay) * dy) / len_sq).clamp(0.0, 1.0);
+    let cx = ax + t * dx;
+    let cy = ay + t * dy;
+    ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
+}
+
+/// The placement site: everything a scattered tree must stay out of. Built
+/// from the fixed scene layout, it is the single source of truth for the
+/// tree-free zones; [`Site::tree_ok`] is the pure test the scatter and the
+/// unit tests share.
+#[derive(Clone, Copy, Debug)]
+pub struct Site {
+    /// Radius around the spawn kept clear, ups.
+    pub spawn_clear: f32,
+    /// The stream corridor as `(min_y, max_y)`, ups.
+    pub stream_y: (f32, f32),
+    /// The house footprint plus margin as `(min_x, min_y, max_x, max_y)`, ups.
+    pub house: (f32, f32, f32, f32),
+    /// The scripted path legs as `(ax, ay, bx, by)`.
+    pub paths: [(f32, f32, f32, f32); 2],
+    /// Half-width of the tree-free corridor around the path legs, ups.
+    pub path_clear: f32,
+}
+
+impl Default for Site {
+    fn default() -> Site {
+        Site {
+            spawn_clear: SPAWN_CLEAR,
+            stream_y: STREAM_CLEAR_Y,
+            house: HOUSE_CLEAR,
+            paths: PATH_LEGS,
+            path_clear: PATH_CLEAR,
+        }
+    }
+}
+
+impl Site {
+    /// True when `(x, y)` is clear of the spawn, the stream corridor, the
+    /// house footprint and both path corridors — everywhere a trunk may
+    /// stand.
+    pub fn tree_ok(&self, x: f32, y: f32) -> bool {
+        if (x * x + y * y).sqrt() < self.spawn_clear {
+            return false;
+        }
+        if y >= self.stream_y.0 && y <= self.stream_y.1 {
+            return false;
+        }
+        let (hx0, hy0, hx1, hy1) = self.house;
+        if x >= hx0 && x <= hx1 && y >= hy0 && y <= hy1 {
+            return false;
+        }
+        self.paths
+            .iter()
+            .all(|&(ax, ay, bx, by)| dist_to_segment(x, y, ax, ay, bx, by) >= self.path_clear)
+    }
+}
+
+/// FNV-1a over the rounded tree positions: a cheap deterministic fingerprint
+/// of the forest. Different seeds scatter different positions and so
+/// produce different hashes — the evidence line's `treehash=`.
+pub fn treehash(positions: &[(f32, f32)]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &(x, y) in positions {
+        for b in (x.round() as i64)
+            .to_le_bytes()
+            .into_iter()
+            .chain((y.round() as i64).to_le_bytes())
+        {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// The generated scene: every mesh, material, collider and light the walk
+/// example renders, plus the counts the evidence line reports.
+pub struct Scene {
+    draws: Vec<Draw>,
+    shadow_draws: Vec<Draw>,
+    lights: Vec<PointLightGpu>,
+    /// Trees placed by the scatter (≥ 30 by construction).
+    pub trees: usize,
+    /// Mountain peaks on the ring.
+    pub mountains: usize,
+    /// FNV-1a fingerprint of the tree positions.
+    pub treehash: u64,
+    /// Point lights in the scene (the house light and the lanterns).
+    pub light_count: usize,
+}
+
+impl Scene {
+    /// Build the whole world for `seed`: floor, forest, stream, house,
+    /// mountains and lights, with their colliders. Deterministic — the same
+    /// seed always produces the same scene.
+    pub fn new(engine: &mut Engine, seed: u64) -> Scene {
+        let mut rng = Rng::new(seed);
+        let site = Site::default();
+
+        let (ground_mesh, ground_mat) = build_ground(engine);
+        let ground = Draw {
+            mesh: ground_mesh,
+            material: ground_mat,
+            model: Mat4::IDENTITY,
+        };
+        let forest = build_forest(engine, &mut rng, &site);
+        let (lantern_mesh, lantern_lights) = build_lanterns(engine);
+        let (water_mesh, water_mat, banks_mesh, banks_mat) = build_stream(engine);
+        let (walls_mesh, walls_mat, roof_mesh, roof_mat, house_light) = build_house(engine);
+        let (mountain_mesh, mountain_mat, peaks) = build_mountains(engine, &mut rng);
+
+        let mut draws = vec![ground];
+        if let Some(trunks) = forest.trunks {
+            draws.push(Draw {
+                mesh: trunks,
+                material: forest.trunk_mat,
+                model: Mat4::IDENTITY,
+            });
+        }
+        if let Some(foliage) = forest.foliage {
+            draws.push(Draw {
+                mesh: foliage,
+                material: forest.foliage_mat,
+                model: Mat4::IDENTITY,
+            });
+        }
+        draws.push(Draw {
+            mesh: lantern_mesh,
+            material: forest.trunk_mat,
+            model: Mat4::IDENTITY,
+        });
+        draws.push(Draw {
+            mesh: water_mesh,
+            material: water_mat,
+            model: Mat4::IDENTITY,
+        });
+        draws.push(Draw {
+            mesh: banks_mesh,
+            material: banks_mat,
+            model: Mat4::IDENTITY,
+        });
+        draws.push(Draw {
+            mesh: walls_mesh,
+            material: walls_mat,
+            model: Mat4::IDENTITY,
+        });
+        draws.push(Draw {
+            mesh: roof_mesh,
+            material: roof_mat,
+            model: Mat4::IDENTITY,
+        });
+        if let Some(mountains) = mountain_mesh {
+            draws.push(Draw {
+                mesh: mountains,
+                material: mountain_mat,
+                model: Mat4::IDENTITY,
+            });
+        }
+
+        // Shadow casters: the ground, the trunks and the house walls. The
+        // fit box is ground-dominated (±2000 ups) either way; the trunks
+        // (≤ ±1900, z ≤ ~160) and walls (z ≤ 60) add at most a small z
+        // extent. Mountains, water, banks and foliage are excluded — they
+        // are scenery or receivers, and distant peaks would stretch the
+        // 2048² map for shadows nobody sees.
+        let mut shadow_draws = vec![ground];
+        if let Some(trunks) = forest.trunks {
+            shadow_draws.push(Draw {
+                mesh: trunks,
+                material: forest.trunk_mat,
+                model: Mat4::IDENTITY,
+            });
+        }
+        shadow_draws.push(Draw {
+            mesh: walls_mesh,
+            material: walls_mat,
+            model: Mat4::IDENTITY,
+        });
+
+        let mut lights = vec![house_light];
+        lights.extend(lantern_lights);
+        let light_count = lights.len();
+
+        Scene {
+            draws,
+            shadow_draws,
+            lights,
+            trees: forest.positions.len(),
+            mountains: peaks,
+            treehash: treehash(&forest.positions),
+            light_count,
+        }
+    }
+
+    /// The frame's scene view: the whole world under the player camera,
+    /// with the cube example's sun and fog, the house light and the
+    /// lanterns.
+    pub fn scene_view(&self, camera: Camera, time: f32) -> SceneView {
+        SceneView {
+            camera,
+            sun_dir: Vec3::new(0.5, 0.5, 0.7).normalized(),
+            fog_color: [0.42, 0.46, 0.52],
+            fog_density: 0.00011,
+            draws: self.draws.clone(),
+            shadow_draws: self.shadow_draws.clone(),
+            lights: self.lights.clone(),
+            time,
+        }
+    }
+}
+
+/// The floor: one huge quad at z = 0 with tiled concrete UVs, and a static
+/// box collider whose top face is the same plane, so the player capsule
+/// stands on z = 0.
+fn build_ground(engine: &mut Engine) -> (u32, u32) {
+    let device = &engine.gpu.device;
+    let uv = |x: f32, y: f32| [x / 64.0, y / 64.0];
+    let mut gm = MeshBuilder::new();
+    gm.quad(
+        Vertex::new(
+            Vec3::new(-GROUND, -GROUND, 0.0),
+            Vec3::Z,
+            uv(-GROUND, -GROUND),
+            Vec3::X,
+        ),
+        Vertex::new(
+            Vec3::new(GROUND, -GROUND, 0.0),
+            Vec3::Z,
+            uv(GROUND, -GROUND),
+            Vec3::X,
+        ),
+        Vertex::new(
+            Vec3::new(GROUND, GROUND, 0.0),
+            Vec3::Z,
+            uv(GROUND, GROUND),
+            Vec3::X,
+        ),
+        Vertex::new(
+            Vec3::new(-GROUND, GROUND, 0.0),
+            Vec3::Z,
+            uv(-GROUND, GROUND),
+            Vec3::X,
+        ),
+    );
+    let ground_mesh = engine.renderer.add_mesh(GpuMesh::new(device, &gm));
+    let ground_mat = engine.renderer.add_material(
+        Material::new(TexId::ConcreteFloor)
+            .tinted([0.6, 0.62, 0.68, 1.0])
+            .rough(0.9)
+            .glow(1.1),
+    );
+    // The static floor collider under the drawn quad, top face at z = 0
+    // (the same pattern the demo uses to settle its props).
+    engine.physics.add_box(
+        Vec3::new(0.0, 0.0, -50.0),
+        Vec3::new(GROUND, GROUND, 50.0),
+        0.0,
+    );
+    (ground_mesh, ground_mat)
+}
+
+/// The forest's GPU side and collider count.
+struct Forest {
+    /// All trunks (and nothing else) merged into one mesh; `None` only if
+    /// the scatter placed no tree at all, which the placement area makes
+    /// unreachable — the guard keeps an empty builder from reaching the GPU.
+    trunks: Option<u32>,
+    /// All foliage blobs merged into one mesh.
+    foliage: Option<u32>,
+    trunk_mat: u32,
+    foliage_mat: u32,
+    /// The placed tree positions, in scatter order.
+    positions: Vec<(f32, f32)>,
+}
+
+/// The forest: 36..=50 trees scattered by `rng` over the ground that
+/// [`Site::tree_ok`] clears (spawn, stream corridor, house footprint, path
+/// corridor). Each tree is a box trunk (radius 8..14, height 80..160) with
+/// one or two icosahedron foliage blobs on top. All trunks merge into one
+/// mesh and all foliage into another — two draw calls, not 50 — with the
+/// per-tree variation carried by geometry (size, blob count, offsets),
+/// since one merged mesh means one material per part. Trunks are solid:
+/// one static box collider each.
+fn build_forest(engine: &mut Engine, rng: &mut Rng, site: &Site) -> Forest {
+    let device = &engine.gpu.device;
+    let mut trunks = MeshBuilder::new();
+    let mut foliage = MeshBuilder::new();
+    let mut positions = Vec::new();
+    let count = 36 + rng.uint(15) as usize;
+    let mut attempts = 0;
+    while positions.len() < count && attempts < count * 200 {
+        attempts += 1;
+        let x = rng.range(-SCATTER, SCATTER);
+        let y = rng.range(-SCATTER, SCATTER);
+        if !site.tree_ok(x, y) {
+            continue;
+        }
+        let r = rng.range(8.0, 14.0);
+        let h = rng.range(80.0, 160.0);
+        trunks.box_at(Vec3::new(x, y, h / 2.0), Vec3::new(r, r, h / 2.0));
+        // One or two foliage blobs sitting on the trunk top.
+        let blobs = 1 + rng.uint(2);
+        for i in 0..blobs {
+            let scale = if i == 0 { 1.0 } else { 0.65 };
+            let br = rng.range(30.0, 60.0) * scale;
+            let dx = if i == 0 { 0.0 } else { rng.signed() * r };
+            let dy = if i == 0 { 0.0 } else { rng.signed() * r };
+            let cz = h + br * 0.45 + i as f32 * br * 0.5;
+            // Subdivisions 0: the raw icosahedron shell. Subdividing
+            // re-normalizes every vertex in world space (the `ico` subdivision
+            // loop in `mesh.rs`), which collapses the blob onto a point
+            // whenever `center` is not the origin — an engine bug this
+            // example works around with the coarse shell. Reported to the
+            // lead; `crates/rusty` is out of scope for this card.
+            foliage.ico(Vec3::new(x + dx, y + dy, cz), br, 0);
+        }
+        // Trunks are solid: one static box collider each.
+        engine
+            .physics
+            .add_box(Vec3::new(x, y, h / 2.0), Vec3::new(r, r, h / 2.0), 0.0);
+        positions.push((x, y));
+    }
+    let trunk_mat = engine.renderer.add_material(
+        Material::new(TexId::Wood)
+            .tinted([0.95, 0.90, 0.85, 1.0])
+            .rough(0.9),
+    );
+    let foliage_mat = engine.renderer.add_material(
+        Material::new(TexId::Rock)
+            .tinted([0.30, 0.50, 0.24, 1.0])
+            .rough(0.95),
+    );
+    Forest {
+        trunks: (!trunks.is_empty())
+            .then(|| engine.renderer.add_mesh(GpuMesh::new(device, &trunks))),
+        foliage: (!foliage.is_empty())
+            .then(|| engine.renderer.add_mesh(GpuMesh::new(device, &foliage))),
+        trunk_mat,
+        foliage_mat,
+        positions,
+    }
+}
+
+/// The two lantern posts along the path: small wood boxes merged into one
+/// mesh (drawn with the trunk material) with a warm point light each.
+/// Scenery only — no colliders, like the mountains.
+fn build_lanterns(engine: &mut Engine) -> (u32, Vec<PointLightGpu>) {
+    let device = &engine.gpu.device;
+    let mut mb = MeshBuilder::new();
+    for &(x, y) in &LANTERNS {
+        mb.box_at(Vec3::new(x, y, 50.0), Vec3::new(4.0, 4.0, 50.0));
+    }
+    let mesh = engine.renderer.add_mesh(GpuMesh::new(device, &mb));
+    let lights = LANTERNS
+        .iter()
+        .map(|&(x, y)| PointLightGpu {
+            position: Vec3::new(x, y, 108.0),
+            radius: 150.0,
+            color: [1.0, 0.75, 0.45],
+            intensity: 2.2,
+        })
+        .collect();
+    (mesh, lights)
+}
+
+/// The stream: a raised canal crossing the +Y direction around y ≈ 420, so
+/// the scripted strafe's end at y ≈ 343 faces it. The water surface (Tile,
+/// the demo's pool recipe) sits at z = 6 between two raised bank strips
+/// (z ∈ [0, 14]) with box colliders, so the player cannot walk through the
+/// water. The canal sits ON the floor — no hole in the ground, no
+/// collider/visual mismatch. Returns `(water_mesh, water_mat, banks_mesh,
+/// banks_mat)`.
+fn build_stream(engine: &mut Engine) -> (u32, u32, u32, u32) {
+    let device = &engine.gpu.device;
+    let uv = |x: f32, y: f32| [x / 64.0, y / 64.0];
+    let mut water = MeshBuilder::new();
+    water.quad(
+        Vertex::new(
+            Vec3::new(-1500.0, 400.0, 6.0),
+            Vec3::Z,
+            uv(-1500.0, 400.0),
+            Vec3::X,
+        ),
+        Vertex::new(
+            Vec3::new(1500.0, 400.0, 6.0),
+            Vec3::Z,
+            uv(1500.0, 400.0),
+            Vec3::X,
+        ),
+        Vertex::new(
+            Vec3::new(1500.0, 460.0, 6.0),
+            Vec3::Z,
+            uv(1500.0, 460.0),
+            Vec3::X,
+        ),
+        Vertex::new(
+            Vec3::new(-1500.0, 460.0, 6.0),
+            Vec3::Z,
+            uv(-1500.0, 460.0),
+            Vec3::X,
+        ),
+    );
+    let mut banks = MeshBuilder::new();
+    banks.box_at(Vec3::new(0.0, 390.0, 7.0), Vec3::new(1500.0, 10.0, 7.0));
+    banks.box_at(Vec3::new(0.0, 470.0, 7.0), Vec3::new(1500.0, 10.0, 7.0));
+    engine.physics.add_box(
+        Vec3::new(0.0, 390.0, 7.0),
+        Vec3::new(1500.0, 10.0, 7.0),
+        0.0,
+    );
+    engine.physics.add_box(
+        Vec3::new(0.0, 470.0, 7.0),
+        Vec3::new(1500.0, 10.0, 7.0),
+        0.0,
+    );
+    let water_mesh = engine.renderer.add_mesh(GpuMesh::new(device, &water));
+    let banks_mesh = engine.renderer.add_mesh(GpuMesh::new(device, &banks));
+    let water_mat = engine.renderer.add_material(
+        Material::new(TexId::Tile)
+            .tinted([0.10, 0.15, 0.30, 1.0])
+            .rough(0.05)
+            .metal(1.0),
+    );
+    let banks_mat = engine.renderer.add_material(
+        Material::new(TexId::ConcreteWall)
+            .tinted([0.55, 0.56, 0.58, 1.0])
+            .rough(0.9),
+    );
+    (water_mesh, water_mat, banks_mesh, banks_mat)
+}
+
+/// The house at (900, 600), right of the path end: wall segments around a
+/// 36 ups door gap in the south wall and a 24×24 window gap in the east
+/// wall (a ~120×100 footprint, 60 ups tall), a two-quad gable roof meeting
+/// at a ridge 25 ups above the wall tops, a wood interior floor at z = 1,
+/// a box collider per wall segment (the door gap stays open — the door is
+/// wider than the 32 ups capsule so the player can walk in), and a warm
+/// point light inside. Returns `(walls_mesh, walls_mat, roof_mesh,
+/// roof_mat, house_light)`.
+fn build_house(engine: &mut Engine) -> (u32, u32, u32, u32, PointLightGpu) {
+    let device = &engine.gpu.device;
+    // Wall segments as (center, half) boxes: the south wall split around
+    // the door (x∈[882,918]), the east wall split around the window
+    // (y∈[588,612], z∈[24,48]).
+    let walls = [
+        ((861.0, 550.0, 30.0), (21.0, 8.0, 30.0)), // south wall, west of the door
+        ((939.0, 550.0, 30.0), (21.0, 8.0, 30.0)), // south wall, east of the door
+        ((900.0, 650.0, 30.0), (60.0, 8.0, 30.0)), // north wall
+        ((840.0, 600.0, 30.0), (8.0, 50.0, 30.0)), // west wall
+        ((960.0, 600.0, 12.0), (8.0, 12.0, 12.0)), // east wall below the window
+        ((960.0, 600.0, 54.0), (8.0, 12.0, 6.0)),  // east wall above the window
+        ((960.0, 569.0, 30.0), (8.0, 19.0, 30.0)), // east wall, south of the window
+        ((960.0, 631.0, 30.0), (8.0, 19.0, 30.0)), // east wall, north of the window
+    ];
+    let mut walls_mb = MeshBuilder::new();
+    for &(c, h) in &walls {
+        let center = Vec3::new(c.0, c.1, c.2);
+        let half = Vec3::new(h.0, h.1, h.2);
+        walls_mb.box_at(center, half);
+        engine.physics.add_box(center, half, 0.0);
+    }
+    // Interior floor, z = +1, inside the walls.
+    let uv = |x: f32, y: f32| [x / 64.0, y / 64.0];
+    walls_mb.quad(
+        Vertex::new(
+            Vec3::new(848.0, 558.0, 1.0),
+            Vec3::Z,
+            uv(848.0, 558.0),
+            Vec3::X,
+        ),
+        Vertex::new(
+            Vec3::new(952.0, 558.0, 1.0),
+            Vec3::Z,
+            uv(952.0, 558.0),
+            Vec3::X,
+        ),
+        Vertex::new(
+            Vec3::new(952.0, 642.0, 1.0),
+            Vec3::Z,
+            uv(952.0, 642.0),
+            Vec3::X,
+        ),
+        Vertex::new(
+            Vec3::new(848.0, 642.0, 1.0),
+            Vec3::Z,
+            uv(848.0, 642.0),
+            Vec3::X,
+        ),
+    );
+    let walls_mesh = engine.renderer.add_mesh(GpuMesh::new(device, &walls_mb));
+    let walls_mat = engine.renderer.add_material(
+        Material::new(TexId::Wood)
+            .tinted([0.88, 0.78, 0.66, 1.0])
+            .rough(0.85),
+    );
+    // Gable roof: two sloped quads meeting at a ridge 25 ups above the wall
+    // tops, with a 10 ups overhang. No colliders, no shadows.
+    let mut roof_mb = MeshBuilder::new();
+    sloped_quad(
+        &mut roof_mb,
+        Vec3::new(830.0, 540.0, 60.0),
+        Vec3::new(970.0, 540.0, 60.0),
+        Vec3::new(970.0, 600.0, 85.0),
+        Vec3::new(830.0, 600.0, 85.0),
+    );
+    sloped_quad(
+        &mut roof_mb,
+        Vec3::new(830.0, 600.0, 85.0),
+        Vec3::new(970.0, 600.0, 85.0),
+        Vec3::new(970.0, 660.0, 60.0),
+        Vec3::new(830.0, 660.0, 60.0),
+    );
+    let roof_mesh = engine.renderer.add_mesh(GpuMesh::new(device, &roof_mb));
+    let roof_mat = engine.renderer.add_material(
+        Material::new(TexId::Rust)
+            .tinted([0.55, 0.36, 0.26, 1.0])
+            .rough(0.6)
+            .metal(0.4),
+    );
+    let light = PointLightGpu {
+        position: Vec3::new(900.0, 600.0, 40.0),
+        radius: 200.0,
+        color: [1.0, 0.72, 0.42],
+        intensity: 2.6,
+    };
+    (walls_mesh, walls_mat, roof_mesh, roof_mat, light)
+}
+
+/// Add a quad from four explicit corners (CCW seen from the front), the
+/// normal taken from the first three, UVs from world x/y.
+fn sloped_quad(mb: &mut MeshBuilder, a: Vec3, b: Vec3, c: Vec3, d: Vec3) {
+    let n = (b - a).cross(c - a).normalized();
+    let uv = |v: Vec3| [v.x / 64.0, v.y / 64.0];
+    mb.quad(
+        Vertex::new(a, n, uv(a), Vec3::X),
+        Vertex::new(b, n, uv(b), Vec3::X),
+        Vertex::new(c, n, uv(c), Vec3::X),
+        Vertex::new(d, n, uv(d), Vec3::X),
+    );
+}
+
+/// The mountains: [`PEAKS`] three-sided peaks ringing the scene at radius
+/// 1700..1900 ups — on the ground quad's edge — 300..700 ups tall, Rock
+/// tinted blue-grey, merged into one mesh. Scenery: no colliders, no
+/// shadows. Returns `(mesh_or_none, material, peaks_emitted)`.
+fn build_mountains(engine: &mut Engine, rng: &mut Rng) -> (Option<u32>, u32, usize) {
+    let device = &engine.gpu.device;
+    let mut mb = MeshBuilder::new();
+    let mut peaks = 0usize;
+    for i in 0..PEAKS {
+        let angle = i as f32 * std::f32::consts::TAU / PEAKS as f32 + rng.range(-0.18, 0.18);
+        let rad = rng.range(1700.0, 1900.0);
+        let px = angle.cos() * rad;
+        let py = angle.sin() * rad;
+        let h = rng.range(300.0, 700.0);
+        let base_r = rng.range(220.0, 380.0);
+        // Three base corners per peak, jittered around the ring position;
+        // the CCW-from-above order keeps the face winding outward.
+        let mut base = [Vec3::ZERO; 3];
+        for (k, slot) in base.iter_mut().enumerate() {
+            let ba = angle + k as f32 * std::f32::consts::TAU / 3.0 + rng.range(-0.3, 0.3);
+            let br = base_r * rng.range(0.75, 1.25);
+            *slot = Vec3::new(px + ba.cos() * br, py + ba.sin() * br, 0.0);
+        }
+        let apex = Vec3::new(px, py, h);
+        let uv = |v: Vec3| [v.x / 128.0, v.y / 128.0];
+        let mut emitted = 0;
+        for k in 0..3 {
+            let a = base[k];
+            let b = base[(k + 1) % 3];
+            let raw = (b - a).cross(apex - a);
+            let len = raw.length();
+            if len < 1e-6 {
+                // Degenerate face — skip it rather than emit a NaN normal.
+                continue;
+            }
+            // The face centre points away from the peak axis; flip the
+            // winding (and the normal) when the raw cross points inward, so
+            // every face is CCW seen from outside and survives backface
+            // culling.
+            let outward = Vec3::new(
+                (a.x + b.x + apex.x) / 3.0 - px,
+                (a.y + b.y + apex.y) / 3.0 - py,
+                0.0,
+            );
+            let (va, vb, vc) = if raw.dot(outward) >= 0.0 {
+                let n = raw / len;
+                (
+                    Vertex::new(a, n, uv(a), Vec3::X),
+                    Vertex::new(b, n, uv(b), Vec3::X),
+                    Vertex::new(apex, n, uv(apex), Vec3::X),
+                )
+            } else {
+                let n = raw / len * -1.0;
+                (
+                    Vertex::new(a, n, uv(a), Vec3::X),
+                    Vertex::new(apex, n, uv(apex), Vec3::X),
+                    Vertex::new(b, n, uv(b), Vec3::X),
+                )
+            };
+            mb.triangle(va, vb, vc);
+            emitted += 1;
+        }
+        if emitted > 0 {
+            peaks += 1;
+        }
+    }
+    let mat = engine.renderer.add_material(
+        Material::new(TexId::Rock)
+            .tinted([0.45, 0.48, 0.55, 1.0])
+            .rough(0.95),
+    );
+    let mesh = (!mb.is_empty()).then(|| engine.renderer.add_mesh(GpuMesh::new(device, &mb)));
+    (mesh, mat, peaks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Perpendicular distance mid-segment, and clamping to the endpoints.
+    #[test]
+    fn dist_to_segment_is_perpendicular_and_clamped() {
+        // Segment along x from (0,0) to (10,0).
+        assert!((dist_to_segment(5.0, 3.0, 0.0, 0.0, 10.0, 0.0) - 3.0).abs() < 1e-4);
+        // Past either end: distance to the endpoint.
+        assert!((dist_to_segment(-3.0, 4.0, 0.0, 0.0, 10.0, 0.0) - 5.0).abs() < 1e-4);
+        assert!((dist_to_segment(16.0, 0.0, 0.0, 0.0, 10.0, 0.0) - 6.0).abs() < 1e-4);
+        // A diagonal segment: (0,1) sits 1/√2 off the line y = x.
+        let d = dist_to_segment(0.0, 1.0, 0.0, 0.0, 2.0, 2.0);
+        assert!((d - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4);
+    }
+
+    /// A zero-length segment measures to its point — no division by zero.
+    #[test]
+    fn dist_to_segment_handles_degenerate_segment() {
+        let d = dist_to_segment(3.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+        assert!((d - 5.0).abs() < 1e-4);
+    }
+
+    /// Every exclusion zone rejects: spawn radius, stream corridor, house
+    /// footprint, both path corridors.
+    #[test]
+    fn tree_ok_rejects_every_exclusion_zone() {
+        let site = Site::default();
+        assert!(!site.tree_ok(50.0, 0.0), "spawn radius");
+        assert!(!site.tree_ok(0.0, 30.0), "spawn radius");
+        assert!(!site.tree_ok(0.0, 420.0), "stream corridor");
+        assert!(!site.tree_ok(-1000.0, 380.0), "stream corridor edge");
+        assert!(!site.tree_ok(900.0, 600.0), "house footprint");
+        assert!(!site.tree_ok(830.0, 540.0), "house margin");
+        assert!(!site.tree_ok(300.0, 30.0), "path leg A corridor");
+        assert!(!site.tree_ok(680.0, 200.0), "path leg B corridor");
+        assert!(!site.tree_ok(640.0, -50.0), "path leg A end cap");
+    }
+
+    /// Clear ground — including just outside every margin — accepts.
+    #[test]
+    fn tree_ok_accepts_clear_ground() {
+        let site = Site::default();
+        assert!(site.tree_ok(300.0, -150.0));
+        assert!(site.tree_ok(-500.0, -500.0));
+        assert!(site.tree_ok(1200.0, -300.0));
+        // Just outside the stream corridor on both sides.
+        assert!(site.tree_ok(0.0, 329.0));
+        assert!(site.tree_ok(0.0, 531.0));
+        // Just outside the path corridor.
+        assert!(site.tree_ok(300.0, -81.0));
+        assert!(site.tree_ok(300.0, 81.0));
+        // Just outside the house margin.
+        assert!(site.tree_ok(819.0, 600.0));
+    }
+
+    /// The hash is stable for identical positions, sensitive to a changed
+    /// position, and the empty forest hashes to the FNV offset basis.
+    #[test]
+    fn treehash_is_stable_and_sensitive() {
+        let a = vec![(1.0, 2.0), (3.0, 4.0)];
+        let b = vec![(1.0, 2.0), (3.0, 4.0)];
+        let c = vec![(1.0, 2.0), (3.0, 5.0)];
+        assert_eq!(treehash(&a), treehash(&b));
+        assert_ne!(treehash(&a), treehash(&c));
+        assert_eq!(treehash(&[]), 0xcbf2_9ce4_8422_2325);
+        // Positions are rounded first: sub-unit jitter hashes the same.
+        assert_eq!(treehash(&[(1.2, 2.0)]), treehash(&[(0.8, 2.0)]));
+    }
+}
