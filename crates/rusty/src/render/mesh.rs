@@ -273,9 +273,14 @@ impl MeshBuilder {
                 next.push([a, b, c]);
             }
             faces = next;
-            // Midpoint averaging pulls vertices inside the sphere; push them back out.
+            // Midpoint averaging pulls vertices inside the sphere; push them
+            // back out along the direction from the centre — normalising the
+            // world position would collapse every off-origin sphere.
             for v in verts.iter_mut() {
-                *v = v.normalized() * radius + center;
+                let d = *v - center;
+                if d.length() > 1e-6 {
+                    *v = center + d.normalized() * radius;
+                }
             }
         }
         for f in faces {
@@ -542,6 +547,104 @@ mod tests {
         }
         let b = mb.bounds();
         assert!(b.min.x < -7.0 && b.max.x > 7.0);
+    }
+
+    /// An off-origin ico with subdivisions must keep every vertex on its own
+    /// sphere. The pushback step used to normalize the world position instead
+    /// of the direction from the centre, collapsing any sphere away from the
+    /// origin into a clump near `center.normalized() * radius + center`.
+    #[test]
+    fn ico_subdivided_stays_on_its_sphere() {
+        let center = Vec3::new(700.0, 250.0, 120.0);
+        let radius = 50.0;
+        let mut mb = MeshBuilder::new();
+        mb.ico(center, radius, 2);
+        // subdiv 2: 20 base faces quadrupled twice = 320 triangles, each
+        // emitting its own three vertices.
+        assert_eq!(mb.vertex_count() as usize, 320 * 3);
+        assert_eq!(mb.index_count() as usize, 320 * 3);
+        assert!(!mb.is_empty());
+        for v in &mb.vertices {
+            let p = Vec3::new(v.pos[0], v.pos[1], v.pos[2]);
+            let r = (p - center).length();
+            assert!(
+                (r - radius).abs() < 0.01,
+                "vertex {:?} sits {} from the centre",
+                p,
+                r
+            );
+        }
+        // On-sphere alone does not catch the clump: the buggy pushback still
+        // lands vertices at distance `radius` from the centre, just bunched
+        // into a cone around `center.normalized()`. The mesh must surround
+        // the centre and span the sphere.
+        let b = mb.bounds();
+        for (axis, lo, hi, c) in [
+            ("x", b.min.x, b.max.x, center.x),
+            ("y", b.min.y, b.max.y, center.y),
+            ("z", b.min.z, b.max.z, center.z),
+        ] {
+            assert!(
+                lo < c,
+                "{axis}: mesh does not reach below the centre ({lo} < {c})"
+            );
+            assert!(
+                hi > c,
+                "{axis}: mesh does not reach above the centre ({hi} > {c})"
+            );
+            assert!(
+                hi - lo > radius,
+                "{axis}: spread {} is far below the diameter, the mesh is clumped",
+                hi - lo
+            );
+        }
+        // Every index references a valid vertex.
+        assert!(mb.indices.iter().all(|&i| (i as usize) < mb.vertices.len()));
+    }
+
+    /// The origin-centred path is the one existing tests exercise; it must not
+    /// change. First base vertex (-1, t, 0).normalized() * radius is the first
+    /// emitted vertex (face [0, 11, 5]).
+    #[test]
+    fn ico_origin_centered_unchanged() {
+        let t = 0.5 + 0.5 * std::f32::consts::GOLDEN_RATIO;
+        let radius = 8.0;
+        let mut mb = MeshBuilder::new();
+        mb.ico(Vec3::ZERO, radius, 1);
+        assert_eq!(mb.vertex_count() as usize, 80 * 3);
+        for v in &mb.vertices {
+            let p = Vec3::new(v.pos[0], v.pos[1], v.pos[2]);
+            assert!((p.length() - radius).abs() < 0.01, "r = {}", p.length());
+        }
+        let expected = Vec3::new(-1.0, t, 0.0).normalized() * radius;
+        let got = Vec3::new(
+            mb.vertices[0].pos[0],
+            mb.vertices[0].pos[1],
+            mb.vertices[0].pos[2],
+        );
+        assert!(
+            (got - expected).length() < 1e-5,
+            "first vertex {got:?} vs {expected:?}"
+        );
+    }
+
+    /// The subdivisions = 0 path is untouched by subdivision: 20 faces, 60
+    /// vertices, all on the sphere — off-origin or not.
+    #[test]
+    fn ico_subdiv0_unchanged() {
+        let center = Vec3::new(700.0, 250.0, 120.0);
+        let radius = 50.0;
+        let mut mb = MeshBuilder::new();
+        mb.ico(center, radius, 0);
+        assert_eq!(mb.vertex_count() as usize, 60);
+        for v in &mb.vertices {
+            let p = Vec3::new(v.pos[0], v.pos[1], v.pos[2]);
+            assert!(
+                ((p - center).length() - radius).abs() < 0.01,
+                "r = {}",
+                (p - center).length()
+            );
+        }
     }
 
     #[test]

@@ -100,6 +100,14 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **`MeshBuilder::ico` subdivision pushback** normalized the world-space
+  position instead of the direction from the sphere centre, collapsing every
+  off-origin sphere with `subdivisions >= 1` into a clump near
+  `center.normalized() * radius + center` (the demo's column finials rendered
+  as clumps; the walk example worked around it at subdivisions 0). Pushback
+  is now `center + (v - center).normalized() * radius`, with a degenerate
+  zero-length guard; regression tests cover the off-origin subdivided case,
+  the unchanged origin-centred path and the untouched subdivisions-0 path.
 - **The 2026-12-11 deep review campaign** (findings and fixes in
   `docs/review-2026-12-11-deep.md`, seven commits):
   - **Clock:** `Engine::tick`/`frame` advanced `Time` a second time after
