@@ -976,3 +976,140 @@ fn fps_run_is_deterministic() {
     let b = run();
     assert_eq!(a, b, "two fps runs differ:\n{a}\n{b}");
 }
+
+/// 20. The landscape preset's composition pose frames the world the way a
+///     photographer would: a low eye (2.3x the player's 48-ups eye above the
+///     local terrain) on the south-southeast shore looking WNW across the lake
+///     basin at the west tree cluster — horizon in the upper third, foreground
+///     terrain in the lower half, canopies silhouetted against the sky band,
+///     the lake in frame. Four pixel probes over the 960x600 frame (the BMP is
+///     BGR, so byte 0 is blue):
+///
+///     - sky: bright blue-or-haze (`b>=90 && b-r>=8 && r+g+b>=450`);
+///     - water: the dark blue-grey mirror (`b>=60 && b-r>=8 && g-r>=2 &&
+///       r+g+b<480`), checked after sky so the bright haze is never water;
+///     - model: canopy green (`g>=r+15 && g>=b+10`).
+///
+///     (a) the sky-pixel row range sits in the upper third (lowest sky row
+///     <=220 of 600, sky starts at the top, band >=100 rows); (b) the lower
+///     half is ground — at most 10% sky or model pixels; (c) at least 20
+///     model-sky 4-adjacencies (a canopy edge against the sky band); (d) at
+///     least 500 water pixels. Red run (the old top-down ridge pose, eye
+///     (-611,1314,656)): (a) the sky band runs to row 276 — the hazy horizon
+///     sits low in a looking-down frame — and (c) measures 3 adjacencies (the
+///     canopies sit below the band); (b) 2.0% and (d) 31 952 water pixels pass
+///     even there (the lake is a sliver at the left edge of that frame). The
+///     new pose passes all four.
+#[test]
+fn landscape_composition_pose_frames_the_world() {
+    let dir = scratch("landscape-pose");
+    let bmp_path = dir.join("land.bmp");
+    run_checked(&[
+        "--offscreen",
+        "--frames",
+        "120",
+        "--width",
+        "960",
+        "--height",
+        "600",
+        "--preset",
+        "landscape",
+        "--screenshot",
+        bmp_path.to_str().unwrap(),
+    ]);
+    let bmp = read_bmp(&bmp_path);
+    assert_eq!((bmp.width, bmp.height), (960, 600));
+    // Screen-row pixel as (r, g, b): BMP rows are bottom-up and the bytes are
+    // BGR.
+    let rgb = |x: u32, y: u32| -> (u32, u32, u32) {
+        let row = (bmp.height - 1 - y) as usize;
+        let i = (row * bmp.width as usize + x as usize) * 3;
+        (
+            bmp.pixels[i + 2] as u32,
+            bmp.pixels[i + 1] as u32,
+            bmp.pixels[i] as u32,
+        )
+    };
+    let is_sky =
+        |r: u32, g: u32, b: u32| b >= 90 && (b as i64) - (r as i64) >= 8 && r + g + b >= 450;
+    let is_water = |r: u32, g: u32, b: u32| {
+        !is_sky(r, g, b)
+            && b >= 60
+            && (b as i64) - (r as i64) >= 8
+            && (g as i64) - (r as i64) >= 2
+            && r + g + b < 480
+    };
+    let is_model =
+        |r: u32, g: u32, b: u32| (g as i64) - (r as i64) >= 15 && (g as i64) - (b as i64) >= 10;
+
+    // (a) sky row range in the upper third; (b) lower half is ground;
+    // (c) canopy edge against the sky; (d) the lake in frame. A row counts as
+    // a sky row when a quarter of its width is sky, so isolated bright pixels
+    // (fireflies, SSR streaks) never extend the band.
+    let (mut sky_min, mut sky_max, mut sky_n) = (u32::MAX, 0u32, 0u32);
+    let (mut lower_bad, mut water_n, mut edge_n) = (0u32, 0u32, 0u32);
+    let quarter = bmp.width / 4;
+    for y in 0..bmp.height {
+        let mut row_sky = 0u32;
+        for x in 0..bmp.width {
+            let (r, g, b) = rgb(x, y);
+            let sky = is_sky(r, g, b);
+            let model = is_model(r, g, b);
+            if sky {
+                row_sky += 1;
+                sky_n += 1;
+            }
+            if is_water(r, g, b) {
+                water_n += 1;
+            }
+            if y >= bmp.height / 2 && (sky || model) {
+                lower_bad += 1;
+            }
+            // (c) a model pixel with a sky 4-neighbour: canopy edge in the
+            // sky band.
+            if model {
+                let neigh = [
+                    (x as i64 - 1, y as i64),
+                    (x as i64 + 1, y as i64),
+                    (x as i64, y as i64 - 1),
+                    (x as i64, y as i64 + 1),
+                ];
+                for (nx, ny) in neigh {
+                    if nx < 0 || ny < 0 || nx >= bmp.width as i64 || ny >= bmp.height as i64 {
+                        continue;
+                    }
+                    let (nr, ng, nb) = rgb(nx as u32, ny as u32);
+                    if is_sky(nr, ng, nb) {
+                        edge_n += 1;
+                    }
+                }
+            }
+        }
+        if row_sky >= quarter {
+            sky_min = sky_min.min(y);
+            sky_max = sky_max.max(y);
+        }
+    }
+    let span = if sky_n > 0 { sky_max - sky_min + 1 } else { 0 };
+    assert!(
+        sky_n > 0 && sky_min <= 5 && span >= 100,
+        "no sky band at the top of the frame: min row {sky_min}, {sky_n} sky px, span {span}"
+    );
+    assert!(
+        sky_max <= 220,
+        "the horizon is not in the upper third: lowest sky row {sky_max} of 600 (<=220)"
+    );
+    let lower_px = (bmp.height / 2) * bmp.width;
+    assert!(
+        lower_bad * 10 <= lower_px,
+        "the lower half is not ground: {lower_bad} sky-or-model px of {lower_px} (<=10%)"
+    );
+    assert!(
+        edge_n >= 20,
+        "no canopy silhouettes the sky band: {edge_n} model-sky adjacencies (>=20)"
+    );
+    assert!(
+        water_n >= 500,
+        "the lake is not in frame: {water_n} water px (>=500)"
+    );
+}

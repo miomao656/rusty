@@ -38,9 +38,27 @@
 //! not picture art, and stays unbound — its kinds take the engine TexId
 //! tints; the tree, grass and bush materials carry the flag-gated wind sway
 //! the scene shader's vertex stage reads, so the foliage drifts with the sim
-//! clock while the rocks stay put. The pose sits at mid-distance to the
-//! model cluster — close enough that canopies read as canopies, far enough
-//! that they are not close-up shards.
+//! clock while the rocks stay put.
+//!
+//! # The composition pose
+//!
+//! The landscape camera is a photographic pose, not a top-down ridge view: a
+//! low eye (110 ups above the terrain, 2.3x the player's 48-ups eye) on the
+//! south-southeast shore, looking WNW across the lake basin at the west tree
+//! cluster, with the target on the view ray 1500 ups out and 500 below the
+//! eye — pitch -18.4°, which puts the true horizon at row 200 of 600, the
+//! upper third. `landscape_composition_pose_frames_the_world` stakes the
+//! frame with four pixel probes (960×600, BGR): sky = bright blue or haze
+//! (`b>=90 && b-r>=8 && r+g+b>=450`), water = the dark blue-grey mirror
+//! (`b>=60 && b-r>=8 && g-r>=2 && r+g+b<480`), model = canopy green
+//! (`g>=r+15 && g>=b+10`); (a) the sky-pixel row band (rows with a quarter of
+//! their width sky) lies in the upper third — measured 0..214 of 600,
+//! threshold 220; (b) the lower half is ground — 0.8% sky-or-model pixels,
+//! threshold 10%; (c) canopies silhouette the sky band — 352 model-sky
+//! 4-adjacencies, threshold 20; (d) the lake is in frame — 45 696 water
+//! pixels, threshold 500. The red run on the old top-down ridge pose fails
+//! (a) (sky band to row 276) and (c) (3 adjacencies); the windowed orbit rig
+//! initializes from this pose, so `F` and the orbit start on the same view.
 //! The landscape preset is also the demo's first-person mode: `F` in the
 //! windowed app swaps the orbit rig for a [`rusty::player::PlayerController`]
 //! capsule on the terrain — mouse-look, WASD, Space, a crosshair, ESC
@@ -331,14 +349,19 @@ impl Preset {
                 Vec3::new(360.0, 140.0, 190.0),
             ),
             Self::Landscape => (
-                // Mid-distance: eye→target 1450 ups ≈ 2.6x the old
-                // beside-the-cluster eye→cluster distance, so the canopies
-                // project at 40–120 px rows in the probe box
-                // (`landscape_renders_nature_colors_and_canopy_range`) and
-                // the eye stays ≥150 ups clear of any instance (tree tops
-                // reach ≤450 ups; the eye is at 656).
-                Vec3::new(-611.0, 1314.0, 656.0),
-                Vec3::new(-1450.0, 250.0, 140.0),
+                // The photographic pose, staked by `landscape_composition_
+                // pose_frames_the_world`: a low eye on the south-southeast
+                // shore — 110 ups above the terrain (2.3x the player's 48-ups
+                // eye) — looking WNW across the lake basin at the west tree
+                // cluster. The target sits on the view ray 1500 ups out and
+                // 500 below the eye (pitch -18.4°), putting the true horizon
+                // at row 200 of 600 (upper third) and the DoF focus on the
+                // cluster; the eye spot is the clearance scan's pick of the
+                // scatter ring (nearest tree 401 ups, nearest bush 421), so
+                // no instance shards the frame the way a point inside the
+                // ring does.
+                Vec3::new(317.0, -679.7, 291.0),
+                Vec3::new(-606.0, 502.0, -209.0),
             ),
         }
     }

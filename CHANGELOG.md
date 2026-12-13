@@ -489,6 +489,22 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Changed
 
+- **The landscape preset's composition pose: a photographic view, not a
+  top-down ridge view.** The preset's eye moves from (-611, 1314, 656) looking
+  down the ridge to (317, -679.7, 291) — 110 ups above the terrain, 2.3x the
+  player's eye — looking WNW across the lake basin at the west tree cluster
+  (target (-606, 502, -209), pitch -18.4°, horizon at row 200 of 600). The new
+  `landscape_composition_pose_frames_the_world` stakes the frame with four
+  pixel probes (sky-band row range in the upper third, lower half ground,
+  canopy-sky adjacencies, water pixels present): red on the old pose (sky band
+  to row 276, 3 adjacencies), green on the new (0..214, 352). The eye spot is
+  the scatter ring's clearance pick (nearest tree 401 ups), so no instance
+  shards the frame. The landscape baseline refreshes deliberately (old md5
+  f17217f2…, new md5 82f75514…, final evidence avg 18.59 ms against the old
+  11.52 ms — the new frame draws the lake and the far cluster);
+  cube/wide/pool/colonnade/overlay/nopost/walk stay cmp-identical. The
+  windowed orbit rig initializes from the pose, so the orbit start and `F`'s
+  FPS view share the same subject.
 - **The landscape richness pass: denser scatter, foliage-tinted forest trees.**
   Plan A's tree/rock targets rise 48/20 → 96/36 and plan B's 320 → 520 grass
   instances (bushes 12 → 16, tufts 308 → 504), all through the same seeded
