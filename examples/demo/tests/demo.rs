@@ -127,6 +127,34 @@ fn box_luma_stats(bmp: &Bmp, x0: u32, y0: u32, x1: u32, y1: u32) -> (f64, f64) {
     (mean, var.sqrt())
 }
 
+/// Mean hue in degrees (0 red, 120 green, 240 blue) of a top-left-origin
+/// box's foliage pixels: green-dominant and non-teal (`b < g - 10`), the
+/// forest tree mass's signature — water and sky are teal, the sunlit splat
+/// is not green-dominant. `None` when the box holds no foliage pixel.
+fn box_foliage_hue(bmp: &Bmp, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<f64> {
+    let (mut sr, mut sg, mut sb, mut n) = (0.0, 0.0, 0.0, 0usize);
+    for y in y0..y1 {
+        let row = (bmp.height - 1 - y) as usize;
+        for x in x0..x1 {
+            let i = (row * bmp.width as usize + x as usize) * 3;
+            let (r, g, b) = (bmp.pixels[i], bmp.pixels[i + 1], bmp.pixels[i + 2]);
+            if (g as u32) > (r as u32) + 10 && (g as i64) - (b as i64) > 10 && (g as u32) > 40 {
+                sr += r as f64;
+                sg += g as f64;
+                sb += b as f64;
+                n += 1;
+            }
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    let (mr, mg, mb) = (sr / n as f64, sg / n as f64, sb / n as f64);
+    // The predicate forces g above both other channels per pixel, so the
+    // mean's max is green and the hue formula is the green-sector one.
+    Some(60.0 * (2.0 + (mb - mr) / (mg - mr.min(mb))))
+}
+
 /// The per-second evidence lines, oldest first.
 fn evidence_lines(stdout: &str) -> Vec<&str> {
     stdout.lines().filter(|l| l.contains("demo: t=")).collect()
@@ -671,14 +699,16 @@ fn landscape_renders_open_source_models_with_evidence() {
         field(last, "models").is_some(),
         "no model evidence in: {last}"
     );
+    // The richness pass raised the plan targets to 96/36/520/16; the scatter
+    // places every target on this heightfield.
     let trees = slash_int(last, "trees").expect("no tree count");
-    assert!(trees >= 24, "only {trees} trees: {last}");
+    assert!(trees >= 90, "only {trees} trees: {last}");
     let rocks = slash_int(last, "rocks").expect("no rock count");
-    assert!(rocks >= 12, "only {rocks} rocks: {last}");
+    assert!(rocks >= 32, "only {rocks} rocks: {last}");
     let grass = slash_int(last, "grass").expect("no grass count");
-    assert!(grass >= 200, "only {grass} grass tufts: {last}");
+    assert!(grass >= 500, "only {grass} grass tufts: {last}");
     let bushes = slash_int(last, "bushes").expect("no bush count");
-    assert!(bushes >= 6, "only {bushes} bushes: {last}");
+    assert!(bushes >= 16, "only {bushes} bushes: {last}");
     assert_eq!(field(last, "water"), Some("on"), "water not on: {last}");
     let post = field(last, "post").expect("no post chain");
     for name in ["ssao", "ssr", "taa", "dof", "bloom", "fxaa"] {
@@ -775,15 +805,20 @@ fn an_unknown_quality_fails_with_exit_two() {
     );
 }
 
-/// 15. The landscape renders the nature pack's authored colours and reads the
-///     canopies at mid-distance. The forest.glb override-texture binding is
-///     gone (its image is a tint/shade ramp, not picture art — `models.rs`),
-///     so the warm ramp probe of W2 is retired: nature.glb's `COLOR_0` pines
-///     are the on-screen authored colour (probe: pine tint present in the
-///     tree box), and the mid-distance pose makes the canopies read as
-///     canopies — the probe box's canopy rows land in 40..=120 at 600 px,
-///     above the shard-close-up threshold (the beside-the-cluster pose
-///     measured 149 rows) and above the unreadable-far threshold.
+/// 15. The landscape renders the nature pack's authored colours, the forest
+///     tree masses read as canopy green, and the canopies read at
+///     mid-distance. The forest.glb override-texture binding is gone (its
+///     image is a tint/shade ramp, not picture art — `models.rs`), so the
+///     warm ramp probe of W2 is retired: nature.glb's `COLOR_0` pines are the
+///     on-screen authored colour (probe: pine tint present in the tree box),
+///     the mid-distance pose makes the canopies read as canopies — the probe
+///     box's canopy rows land in 40..=120 at 600 px, above the shard-close-up
+///     threshold (the beside-the-cluster pose measured 149 rows) and above the
+///     unreadable-far threshold — and the richness pass's foliage probe checks
+///     the forest kind's tint: the mean hue of the tree box's green-dominant
+///     non-teal pixels stays in the canopy-green band under 112° (the
+///     pre-change dark rock-tint mass measured 122.5°, red; the canopy green
+///     103.8°, green).
 #[test]
 fn landscape_renders_nature_colors_and_canopy_range() {
     let dir = scratch("landscape-texture");
@@ -826,12 +861,23 @@ fn landscape_renders_nature_colors_and_canopy_range() {
         hits >= 1500,
         "the models do not read at scale: only {hits} canopy pixels in the box"
     );
+    // Foliage probe (the richness pass): the box (100, 140)-(420, 300) holds
+    // six forest tree bases on the left ridge; its green-dominant non-teal
+    // pixels are the forest tree mass. Their mean hue must sit in the
+    // canopy-green band — the old dark rock-tint mass measured 122.5° and
+    // fails this assertion (the red run of the probe); the new tint measures
+    // 103.8°.
+    let hue = box_foliage_hue(&bmp, 100, 140, 420, 300).expect("no foliage pixels in the tree box");
+    assert!(
+        hue < 112.0,
+        "the forest tree mass is still the dark rock-tint: mean foliage hue {hue:.1}° in the box (canopy green measures <112°; the pre-change tint measured 122.5°)"
+    );
     let last = stdout
         .lines()
         .find(|l| l.contains("demo: final=landscape "))
         .unwrap_or_else(|| panic!("no landscape final line in:\n{stdout}"));
     let trees = slash_int(last, "trees").expect("no tree count");
-    assert!(trees >= 24, "only {trees} trees: {last}");
+    assert!(trees >= 90, "only {trees} trees: {last}");
     assert_eq!(field(last, "water"), Some("on"), "water not on: {last}");
 }
 

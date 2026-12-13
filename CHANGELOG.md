@@ -455,6 +455,25 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Changed
 
+- **The landscape richness pass: denser scatter, foliage-tinted forest trees.**
+  Plan A's tree/rock targets rise 48/20 → 96/36 and plan B's 320 → 520 grass
+  instances (bushes 12 → 16, tufts 308 → 504), all through the same seeded
+  scatter rules (water line, slope thresholds, plaza/lake exclusions) — only
+  the plan counts changed, and the placement evidence reports
+  `trees/96 rocks/36 grass/504 bushes/16`. The forest tree kind's tint shifts
+  from the dark green-brown `[0.32, 0.42, 0.24]` to a believable canopy green
+  `[0.22, 0.38, 0.16]` at roughness 0.95 → 0.90, so the tree masses read as
+  foliage, not dark rock-tint shards. `landscape_renders_nature_colors_and_canopy_range`
+  gains a foliage probe: the mean hue of the box's green-dominant, non-teal
+  pixels in (100, 140)-(420, 300) — a box holding six forest tree bases — must
+  stay under 112° (red→green: the pre-change frame measures 122.5°, the
+  post-change 103.8°); the canopy-rows probe keeps its (350, 150)-(680, 300)
+  box (70 rows in 40..=120). Landscape tick cost is unchanged within noise:
+  the 960×600 final evidence reports avg 22.66 ms against the pre-change
+  22.27 ms at 120 frames, the one-time pipeline-compile peak (≈2.57 s)
+  dominating both; the steady-state frame cost is ≈1.24 ms before and after.
+  cube/wide/pool/colonnade/overlay/nopost/walk stay cmp-identical to the
+  pre-change baselines.
 - **The landscape drops the forest.glb override-texture binding and moves the
   pose back to mid-distance.** forest.glb's single image is a tint/shade ramp,
   not picture art: bound as the forest-tree material's override albedo (W2)

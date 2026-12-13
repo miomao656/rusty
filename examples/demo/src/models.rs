@@ -25,9 +25,9 @@
 //! heightfield and exclusion config:
 //!
 //! - plan A (`seed ^ 0x1A2B_3C4D`, the preset's historical tree/rock seed):
-//!   48 trees, 20 rocks — the tree and rock instances.
-//! - plan B (`seed ^ 0x9E37_79B9`): 320 grass-scatter instances; the first 12
-//!   are bushes, the rest (308) grass tufts.
+//!   96 trees, 36 rocks — the tree and rock instances.
+//! - plan B (`seed ^ 0x9E37_79B9`): 520 grass-scatter instances; the first 16
+//!   are bushes, the rest (504) grass tufts.
 //!
 //! Both plans are pure and seeded, so two runs place bit-equal instances.
 //!
@@ -43,7 +43,7 @@
 //!   off, and the image is no longer registered in the
 //!   [`rusty::asset::AssetServer`] either (a registration nothing samples
 //!   would be a dead binding) — and the forest tree kind falls back to its
-//!   per-kind `TexId` tint like the tufts: [`TexId::Rock`] under a green-brown
+//!   per-kind `TexId` tint like the tufts: [`TexId::Rock`] under a canopy-green
 //!   foliage tint ([`FOREST_TREE_TINT`]), which reads as foliage mass at
 //!   mid-distance. The mesh's own `TEXCOORD_0` atlas regions then sample the
 //!   Rock texture as generic grain.
@@ -62,7 +62,7 @@
 //!
 //! | kind  | pack   | texture                  | tint           | rough | wind    |
 //! |-------|--------|--------------------------|----------------|-------|---------|
-//! | tree  | forest | Rock                     | green-brown    | 0.95  | 2.5/1.1 |
+//! | tree  | forest | Rock                     | canopy green   | 0.90  | 2.5/1.1 |
 //! | tree  | nature | Rock                     | neutral (COLOR_0) | 0.95  | 2.5/1.1 |
 //! | rock  | both   | Rock                     | neutral        | 0.90  | —       |
 //! | grass | forest | Sand                     | green tint     | 0.95  | 5.0/1.7 |
@@ -137,19 +137,22 @@ const PLAN_A_SEED_TAG: u64 = 0x1A2B_3C4D;
 const PLAN_B_SEED_TAG: u64 = 0x9E37_79B9;
 
 /// Tree scatter target (the evidence reports the placed count).
-const TREE_TARGET: usize = 48;
+const TREE_TARGET: usize = 96;
 /// Rock scatter target.
-const ROCK_TARGET: usize = 20;
+const ROCK_TARGET: usize = 36;
 /// Grass scatter target of plan B; the first [`BUSH_TARGET`] become bushes.
-const GRASS_TARGET: usize = 320;
+const GRASS_TARGET: usize = 520;
 /// Bushes taken from plan B's grass scatter.
-const BUSH_TARGET: usize = 12;
+const BUSH_TARGET: usize = 16;
 
-/// The forest tree kind's foliage tint: green-brown Rock, the W1 fallback
-/// shape. forest.glb's atlas image is a tint/shade ramp, not picture art (the
-/// module doc records the removal), so the kind takes the tint like the tufts
-/// and reads as foliage mass at mid-distance.
-const FOREST_TREE_TINT: [f32; 4] = [0.32, 0.42, 0.24, 1.0];
+/// The forest tree kind's foliage tint: a believable canopy green under the
+/// Rock texture, the W1 fallback shape. forest.glb's atlas image is a
+/// tint/shade ramp, not picture art (the module doc records the removal), so
+/// the kind takes the tint like the tufts and reads as foliage mass at
+/// mid-distance. The richness pass shifted it from the old dark green-brown
+/// `[0.32, 0.42, 0.24]` — the tree masses read as foliage, not rock shards
+/// (`landscape_renders_nature_colors_and_canopy_range`'s foliage probe).
+const FOREST_TREE_TINT: [f32; 4] = [0.22, 0.38, 0.16, 1.0];
 
 /// Tree node names, in placement-cycling order: forest pack first, then
 /// nature's pines (both variants) and palms. 25 names.
@@ -405,13 +408,13 @@ fn target_height(range: (f32, f32), inst: &Instance) -> f32 {
 }
 
 /// The forest tree kind's material: the W1 fallback shape — Rock under the
-/// green-brown foliage tint, no override hookup. forest.glb's atlas image is
-/// a tint/shade ramp, not picture art (module doc), so the kind never binds
-/// it; the unit test pins the spec.
+/// canopy-green foliage tint at roughness 0.9, no override hookup. forest.glb's
+/// atlas image is a tint/shade ramp, not picture art (module doc), so the kind
+/// never binds it; the unit test pins the spec.
 fn forest_tree_material() -> Material {
     Material::new(TexId::Rock)
         .tinted(FOREST_TREE_TINT)
-        .rough(0.95)
+        .rough(0.9)
         .wind(2.5, 1.1)
 }
 
@@ -672,8 +675,9 @@ mod tests {
 
     /// The forest tree kind falls back to the per-kind tint with no override
     /// hookup: forest.glb's image is a ramp (module doc), so the kind is plain
-    /// Rock under the foliage tint — the W2 override binding is removed, not
-    /// flagged off, and nothing registers the pack's image.
+    /// Rock under the canopy-green foliage tint at roughness 0.9 — the W2
+    /// override binding is removed, not flagged off, and nothing registers the
+    /// pack's image.
     #[test]
     fn forest_tree_material_has_no_override_binding() {
         let mat = forest_tree_material();
@@ -681,7 +685,7 @@ mod tests {
             mat,
             Material::new(TexId::Rock)
                 .tinted(FOREST_TREE_TINT)
-                .rough(0.95)
+                .rough(0.9)
                 .wind(2.5, 1.1),
             "the forest tree material is not the tint fallback"
         );
