@@ -13,10 +13,15 @@ toolchain pinned to **1.100.1** (`rust-toolchain.toml`). No downloads, no
 committed binary assets — every texture, font glyph and sound clip is
 generated in code at startup (`docs/subsystems.md`).
 
-**Current state (verified):** branch `perf/frame-assembly`, 34 commits ahead
-of `main` (`989b295`), tree clean, `./verify.sh` → **20/20 PASS** (rusty line
-coverage 98.78%, editor 95.09%, 979 tests, fmt + clippy `-D warnings` clean).
+**Current state (verified):** branch `perf/frame-assembly`, 41 commits ahead
+of `main` (`989b295`), tree clean, `./verify.sh` → **21/21 PASS** (rusty line
+coverage 98.78%, editor 95.10%, 1011 tests, fmt + clippy `-D warnings` clean).
 Not merged, not pushed — both await the user's explicit approval.
+Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
+import (`asset`), glTF images+materials into the scene graph, public
+offscreen render + PNG capture, `rusty::vegetation` with wind sway, and the
+plugin seam exercised end-to-end (`examples/plugin_demo` + editor Plugins
+panel).
 
 **Read before any lane:** `HANDOFF.md` (state snapshot + open decisions) and
 `docs/deferred-work.md` (the authoritative backlog). This file does not repeat
@@ -57,7 +62,7 @@ export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 | Tests | `RUST_TEST_THREADS=1 cargo test --workspace` (serial is required: lavapipe faults on concurrent device use) |
 | Coverage engine | `cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only` |
 | Coverage editor | `cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only` (`--all-targets` mandatory — the integration tests cover the lib) |
-| **Everything** | `./verify.sh` — 20 gates; captured gates log to `art/*.log`, BMPs land in `art/*.bmp` |
+| **Everything** | `./verify.sh` — 21 gates; captured gates log to `art/*.log`, BMPs land in `art/*.bmp` |
 | Everything, quick | `./verify.sh --fast` — skips the **coverage block** (clean + both 95% gates); release build + headless binaries still run (`verify.sh`'s own usage comment claiming it also skips headless is stale) |
 | Smoke test | `./target/release/cube --offscreen --frames 200 --screenshot art/cube.bmp` |
 | Demo | `./target/release/demo --offscreen --frames 240 --preset wide\|pool\|colonnade\|overlay\|landscape --screenshot art/demo-*.bmp` (also `--no-post`, `--quality low\|medium\|high\|ultra`, `--save-scene`, `--load-scene`) |
@@ -171,10 +176,12 @@ submit). `Renderer::render` (`renderer.rs:1664+`), in order:
    (dynamic-res controller optional), quality presets, only the last resolve
    writes full size.
 
-Shaders: 13 files in `render/shaders/` (`scene`, `shadow`, `sky`, `post`,
-`dof`, `overlay`, `ssao`, `ssr`, `taa`, `particles`, `skin`, `cull`,
-`lightgrid`), one `ShaderModule` per file, `include_str!`'d, no WGSL
-imports. `post.wgsl` backs six pipelines through one shared layout.
+Shaders: 14 files in `render/shaders/` (`scene`, `scene_wind`, `shadow`,
+`sky`, `post`, `dof`, `overlay`, `ssao`, `ssr`, `taa`, `particles`, `skin`,
+`cull`, `lightgrid`), one `ShaderModule` per file, `include_str!`'d, no WGSL
+imports. `post.wgsl` backs six pipelines through one shared layout;
+`scene_wind.wgsl` is the wind-sway variant routed per-draw by the material's
+`wind` flag (scene.wgsl stays byte-identical when wind is off).
 
 **`PostChain` (`post.rs`) and `RenderGraph` (`render_graph.rs`) are
 descriptions, not code paths** — the renderer runs its own fixed sequence;
@@ -191,10 +198,10 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (979 workspace total, verified per-crate):** rusty — 728;
-  editor — 183; examples — 68 (walk 28 + demo 14 + the rest). Coverage
-  files: 9 in rusty `tests/` + `coverage_compute/cull/lighting/scaling.rs`.
-  Gate tests assert the
+- **Test layout (1011 workspace total, verified per-crate):** rusty — 755;
+  editor — 188; examples — 68 (walk 28 + demo 14 + plugin_demo 4 + the rest).
+  Coverage files: 9 in rusty `tests/` + `coverage_compute/cull/lighting/
+  scaling/asset/gltf/offscreen/vegetation.rs`. Gate tests assert the
   implemented/unimplemented feature lists (`tests/coverage_core.rs:3656+`,
   `features.rs:299+`) — they move with every feature change.
 - **Coverage ground truth:** `art/coverage-rusty.log` /
@@ -307,7 +314,7 @@ through agent harness subagents or directly, under the same review gate.
 
 ## Open decisions for the user
 
-1. Merge `perf/frame-assembly` to `main`? (34 commits, clean, 20/20.)
+1. Merge `perf/frame-assembly` to `main`? (41 commits, clean, 21/21.)
 2. Push `main` / the branch to `origin`? (Not done; needs approval.)
 3. Android lane on the Android test device (extension, user-chosen 2026-12-12):
    **done on device** — `sh tools/make_android_apk.sh` builds the signed
