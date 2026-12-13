@@ -31,24 +31,46 @@
 //!
 //! Both plans are pure and seeded, so two runs place bit-equal instances.
 //!
-//! # Materials (the documented trade)
+//! # Materials — authored content wins
 //!
-//! The renderer binds materials by [`TexId`] only — the packs' own
-//! `baseColorTexture` (forest's `forest_texture`) and vertex colours (nature's
-//! `COLOR_0`) are **not** bound; that seam is deferred (V2 decision). Each
-//! kind therefore gets one engine texture tinted to read as its subject:
+//! Each pack's authored content is bound through the engine's material seams
+//! instead of being approximated by a tint:
 //!
-//! | kind  | texture | tint                  | rough | wind    | reads as      |
-//! |-------|---------|-----------------------|-------|---------|---------------|
-//! | tree  | Rock    | green `[.30,.45,.22]` | 0.95  | 2.5/1.1 | foliage mass  |
-//! | rock  | Rock    | none (untinted)       | 0.90  | —       | stone         |
-//! | grass | Sand    | green `[.34,.52,.24]` | 0.95  | 5.0/1.7 | grass tufts   |
-//! | bush  | Sand    | green `[.26,.42,.20]` | 0.95  | 3.0/1.3 | low shrub     |
+//! - **forest.glb** carries one atlas image (`forest_texture`); every mesh's
+//!   `TEXCOORD_0` indexes a region of it. The image is registered in the
+//!   [`rusty::asset::AssetServer`] (the V2 seam, so the pack's texture is a
+//!   first-class engine asset) and the same bytes are uploaded as the
+//!   override albedo of the forest-tree material through
+//!   [`rusty::render::renderer::Renderer::add_material_override`] — native
+//!   resolution, no upscale: the atlas is 1024² and the trees bake at 90–150
+//!   ups, so the texel density stays at what the pack authors.
+//! - **nature.glb** carries no image; its `COLOR_0` arrives per vertex. The
+//!   colours ride the demo bake: [`prepare`] copies [`GltfMesh::colors`] into
+//!   the [`Prepared`] record and [`bake`] writes them through
+//!   [`Vertex::colored`], which the scene shader multiplies into the albedo.
+//!   Colours stay in the demo bake structures rather than a `MeshData` field
+//!   because the demo never goes through the asset loader's mesh path — it
+//!   parses the packs and bakes world-space geometry directly.
 //!
-//! The tints follow the walk preset's green-tinted Rock recipe for foliage;
-//! botanical material correctness is not the goal — a believable landscape
-//! is. Wind is the flag-gated [`Material::wind`] hook (off by default); the
-//! rocks never move.
+//! Where a pack authors content for a kind, the material tint goes neutral so
+//! the authored colour or texture is the colour; the W1 tint table is the
+//! fallback for the instances that have no authored content of their own
+//! (the forest grass and bush tufts, whose atlas region we do not bind):
+//!
+//! | kind  | pack   | texture                  | tint           | rough | wind    |
+//! |-------|--------|--------------------------|----------------|-------|---------|
+//! | tree  | forest | override: `forest_texture`| neutral        | 0.95  | 2.5/1.1 |
+//! | tree  | nature | Rock                     | neutral (COLOR_0) | 0.95  | 2.5/1.1 |
+//! | rock  | both   | Rock                     | neutral        | 0.90  | —       |
+//! | grass | forest | Sand                     | green tint     | 0.95  | 5.0/1.7 |
+//! | grass | nature | Sand                     | neutral (COLOR_0) | 0.95  | 5.0/1.7 |
+//! | bush  | forest | Sand                     | green tint     | 0.95  | 3.0/1.3 |
+//! | bush  | nature | Sand                     | neutral (COLOR_0) | 0.95  | 3.0/1.3 |
+//!
+//! Nature rocks are untinted Rock like the forest rocks (W1's row): their
+//! `COLOR_0` tints them per vertex, not through the material. Wind is the
+//! flag-gated [`Material::wind`] hook, per kind as before; the rocks never
+//! move.
 //!
 //! # Scale normalisation
 //!
@@ -81,6 +103,7 @@
 //! pack fails that test, not the frame.
 
 use rusty::Engine;
+use rusty::asset::TextureData;
 use rusty::asset::texture::TexId;
 use rusty::math::{Mat4, Vec3, Vec4, lerp};
 use rusty::render::Material;
@@ -196,8 +219,8 @@ const GRASS_HEIGHT: (f32, f32) = (6.0, 14.0);
 const BUSH_HEIGHT: (f32, f32) = (25.0, 60.0);
 
 /// One kind's placement inputs: name table, scatter instances, the kind's
-/// material and its target-height range.
-type KindSpec<'a> = (&'a [&'a str], &'a [Instance], u32, (f32, f32));
+/// (forest-pack, nature-pack) material pair and its target-height range.
+type KindSpec<'a> = (&'a [&'a str], &'a [Instance], (u32, u32), (f32, f32));
 
 /// One drawn group: a merged mesh (one node name of one kind, every instance
 /// baked in) and its kind's material.
@@ -230,6 +253,9 @@ struct Prepared {
     pos: Vec<Vec3>,
     nrm: Vec<Vec3>,
     uvs: Vec<[f32; 2]>,
+    /// `COLOR_0` vertex colours; empty when the pack's mesh carries none
+    /// (forest.glb), in which case the bake writes white.
+    colors: Vec<[f32; 4]>,
     idx: Vec<u32>,
     /// x/y centre and min z of the pack-space bbox — the seat point.
     seat: Vec3,
@@ -344,6 +370,7 @@ fn prepare(mesh: &GltfMesh, world: Mat4) -> Prepared {
         })
         .collect();
     let uvs = mesh.uvs.clone();
+    let colors = mesh.colors.clone();
     let idx = mesh.indices.clone();
     let mut min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
     let mut max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
@@ -355,6 +382,7 @@ fn prepare(mesh: &GltfMesh, world: Mat4) -> Prepared {
         pos,
         nrm,
         uvs,
+        colors,
         idx,
         seat: Vec3::new((min.x + max.x) * 0.5, (min.y + max.y) * 0.5, min.z),
         height: (max.z - min.z).max(1e-6),
@@ -399,15 +427,23 @@ fn bake(mb: &mut MeshBuilder, prep: &Prepared, inst: &Instance, target: f32) {
         } else {
             [pos.x / tile, pos.y / tile]
         };
-        mb.vertices.push(Vertex::new(pos, nrm, uv, Vec3::X));
+        // The pack's authored colour when the mesh carries one; white
+        // otherwise, which the shader multiply leaves untouched.
+        let color = if i < prep.colors.len() {
+            prep.colors[i]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        };
+        mb.vertices
+            .push(Vertex::colored(pos, nrm, uv, Vec3::X, color));
     }
     mb.indices.extend(prep.idx.iter().map(|&i| first + i));
 }
 
 /// Build the landscape's model placement: parse both packs, scatter the two
 /// seeded plans over the heightfield, bake every instance into its
-/// (kind × node name) group and upload one mesh + the kind's material per
-/// group. Exits 2 when a pack is missing or unparseable.
+/// (kind × node name) group and upload one mesh + its pack's material per
+/// group. Exits 2 when a pack is missing, unparseable or imageless.
 pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
     let forest =
         gltf::parse(FOREST_GLB).unwrap_or_else(|e| crate::fail(&format!("{FOREST_GLB}: {e}")));
@@ -424,28 +460,63 @@ pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
     let bushes = &plan_b.grass[..BUSH_TARGET.min(plan_b.grass.len())];
     let tufts = &plan_b.grass[bushes.len()..];
 
-    // ---- one material per kind (the documented trade; see module doc) ----
-    let tree_mat = engine.renderer.add_material(
+    // ---- materials: authored content wins (see module doc) ---------------
+    // forest.glb's one atlas image: registered in the asset server so the
+    // pack's texture is a first-class engine asset, and the same bytes are
+    // uploaded as the forest-tree material's override albedo — the forest
+    // trees' UVs index the atlas, so they render as authored. nature.glb
+    // carries no image; its COLOR_0 rides the bake's vertex colours.
+    let forest_img = forest.images.first().unwrap_or_else(|| {
+        crate::fail(&format!(
+            "{FOREST_GLB}: no image for the authored-texture binding"
+        ))
+    });
+    engine.assets.add_bytes_texture(
+        &forest_img.name,
+        TextureData {
+            width: forest_img.width,
+            height: forest_img.height,
+            rgba: forest_img.rgba.clone(),
+            has_alpha: forest_img.rgba.chunks(4).any(|px| px[3] != 255),
+            // PNG is sRGB by specification.
+            srgb: true,
+        },
+    );
+    // The tint goes neutral wherever the pack authors the kind's colour
+    // (vertex colours) or texture (the override); the W1 tint table stays as
+    // the fallback for the forest tufts, whose atlas region we do not bind.
+    let tree_forest_mat = engine.renderer.add_material_override(
         Material::new(TexId::Rock)
-            .tinted([0.30, 0.45, 0.22, 1.0])
+            .override_albedo()
             .rough(0.95)
             .wind(2.5, 1.1),
+        Some((&forest_img.rgba, forest_img.width, forest_img.height)),
+        None,
     );
+    let tree_nature_mat = engine
+        .renderer
+        .add_material(Material::new(TexId::Rock).rough(0.95).wind(2.5, 1.1));
     let rock_mat = engine
         .renderer
         .add_material(Material::new(TexId::Rock).rough(0.9));
-    let grass_mat = engine.renderer.add_material(
+    let grass_forest_mat = engine.renderer.add_material(
         Material::new(TexId::Sand)
             .tinted([0.34, 0.52, 0.24, 1.0])
             .rough(0.95)
             .wind(5.0, 1.7),
     );
-    let bush_mat = engine.renderer.add_material(
+    let grass_nature_mat = engine
+        .renderer
+        .add_material(Material::new(TexId::Sand).rough(0.95).wind(5.0, 1.7));
+    let bush_forest_mat = engine.renderer.add_material(
         Material::new(TexId::Sand)
             .tinted([0.26, 0.42, 0.20, 1.0])
             .rough(0.95)
             .wind(3.0, 1.3),
     );
+    let bush_nature_mat = engine
+        .renderer
+        .add_material(Material::new(TexId::Sand).rough(0.95).wind(3.0, 1.3));
 
     let device = &engine.gpu.device;
     let mut groups = Vec::new();
@@ -453,14 +524,35 @@ pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
     let mut forest_cache = vec![None; forest.nodes.len()];
     let mut nature_cache = vec![None; nature.nodes.len()];
     let kinds: [KindSpec; 4] = [
-        (&TREE_NAMES, &plan_a.trees, tree_mat, TREE_HEIGHT),
-        (&ROCK_NAMES, &plan_a.rocks, rock_mat, ROCK_HEIGHT),
-        (&GRASS_NAMES, tufts, grass_mat, GRASS_HEIGHT),
-        (&BUSH_NAMES, bushes, bush_mat, BUSH_HEIGHT),
+        (
+            &TREE_NAMES,
+            &plan_a.trees,
+            (tree_forest_mat, tree_nature_mat),
+            TREE_HEIGHT,
+        ),
+        (
+            &ROCK_NAMES,
+            &plan_a.rocks,
+            (rock_mat, rock_mat),
+            ROCK_HEIGHT,
+        ),
+        (
+            &GRASS_NAMES,
+            tufts,
+            (grass_forest_mat, grass_nature_mat),
+            GRASS_HEIGHT,
+        ),
+        (
+            &BUSH_NAMES,
+            bushes,
+            (bush_forest_mat, bush_nature_mat),
+            BUSH_HEIGHT,
+        ),
     ];
-    for (names, instances, mat, heights) in kinds {
-        // Prepare every name of the kind once (deterministic table order).
-        let mut preps: Vec<Option<Prepared>> = Vec::with_capacity(names.len());
+    for (names, instances, mats, heights) in kinds {
+        // Prepare every name of the kind once (deterministic table order);
+        // each name resolves to its own pack's material of the kind.
+        let mut preps: Vec<Option<(Prepared, u32)>> = Vec::with_capacity(names.len());
         for name in names {
             let prepared = resolve(&forest, &nature, name).map(|(i, import)| {
                 let cache = if std::ptr::eq(import, &forest) {
@@ -469,9 +561,17 @@ pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
                     &mut nature_cache
                 };
                 let world = node_world(&import.nodes, i, cache);
-                prepare(
-                    &import.meshes[import.nodes[i].mesh.expect("node carries a mesh")],
-                    world,
+                let mat = if std::ptr::eq(import, &forest) {
+                    mats.0
+                } else {
+                    mats.1
+                };
+                (
+                    prepare(
+                        &import.meshes[import.nodes[i].mesh.expect("node carries a mesh")],
+                        world,
+                    ),
+                    mat,
                 )
             });
             preps.push(prepared);
@@ -479,7 +579,7 @@ pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
         let mut builders: Vec<MeshBuilder> = names.iter().map(|_| MeshBuilder::new()).collect();
         for (i, inst) in instances.iter().enumerate() {
             let slot = i % names.len();
-            if let Some(prep) = &preps[slot] {
+            if let Some((prep, _)) = &preps[slot] {
                 bake(
                     &mut builders[slot],
                     prep,
@@ -488,8 +588,10 @@ pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
                 );
             }
         }
-        for (builder, mat) in builders.into_iter().zip(std::iter::repeat(mat)) {
-            if !builder.is_empty() {
+        for (builder, prep) in builders.into_iter().zip(preps) {
+            if let Some((_, mat)) = prep
+                && !builder.is_empty()
+            {
                 let mesh = engine.renderer.add_mesh(GpuMesh::new(device, &builder));
                 groups.push(Group { mesh, mat });
             }
@@ -536,5 +638,45 @@ mod tests {
                 assert!(!mesh.normals.is_empty(), "{name} has no normals");
             }
         }
+    }
+
+    /// The bake carries the packs' authored colours: a nature mesh's
+    /// `COLOR_0` reaches the built vertices unchanged, and a forest mesh —
+    /// which carries no `COLOR_0` — bakes white, leaving the shader multiply
+    /// untouched.
+    #[test]
+    fn bake_carries_authored_vertex_colors() {
+        let forest = gltf::parse(FOREST_GLB).expect("forest.glb parses");
+        let nature = gltf::parse(NATURE_GLB).expect("nature.glb parses");
+        let inst = Instance {
+            pos: Vec3::ZERO,
+            scale: 1.0,
+            rot: 0.0,
+            variant: 0,
+        };
+
+        let (i, import) = resolve(&forest, &nature, "tree_pineDefaultA").expect("pine resolves");
+        let mesh = &import.meshes[import.nodes[i].mesh.expect("node carries a mesh")];
+        assert!(!mesh.colors.is_empty(), "nature pine carries no COLOR_0");
+        let mut mb = MeshBuilder::new();
+        bake(&mut mb, &prepare(mesh, Mat4::IDENTITY), &inst, 100.0);
+        assert_eq!(
+            mb.vertices[0].color, mesh.colors[0],
+            "the pine's first vertex lost its authored colour"
+        );
+
+        let (j, fin) = resolve(&forest, &nature, "Tree_1_A_Color1").expect("tree resolves");
+        let fmesh = &fin.meshes[fin.nodes[j].mesh.expect("node carries a mesh")];
+        assert!(
+            fmesh.colors.is_empty(),
+            "forest tree unexpectedly carries COLOR_0"
+        );
+        let mut mb2 = MeshBuilder::new();
+        bake(&mut mb2, &prepare(fmesh, Mat4::IDENTITY), &inst, 100.0);
+        assert_eq!(
+            mb2.vertices[0].color,
+            [1.0, 1.0, 1.0, 1.0],
+            "a colourless mesh must bake white"
+        );
     }
 }

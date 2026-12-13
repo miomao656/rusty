@@ -7,6 +7,30 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **The landscape binds the packs' authored content and frames it at scale.**
+  The forest-tree material registers forest.glb's atlas image in the
+  `AssetServer` (`add_bytes_texture`) and uploads the same bytes as its
+  override albedo (`add_material_override`, native 1024² resolution), so the
+  forest trees render the tint/shade ramp the pack authors — the warm ramp
+  tones are the frame's only warm pixels, where the old `TexId`-tint path had
+  none. nature.glb's `COLOR_0` flows `GltfMesh.colors` → `Prepared.colors` →
+  `Vertex::colored` in the demo bake: the colours stay in the demo bake
+  structures rather than a `MeshData` field, because the demo parses the packs
+  and bakes world-space geometry directly and never touches the asset loader's
+  mesh path. Materials split per kind × pack: neutral tint where the pack
+  authors the kind's colour (the nature side of tree/rock/grass/bush), the W1
+  tint table kept as the fallback for the forest tufts whose atlas region is
+  not bound; rocks stay untinted `Rock` with their `COLOR_0` per vertex. The
+  landscape camera pose moves from eye (-1450, -1350, 560) / look-at
+  (300, 60, 40) to eye (-1190, 580, 300) / look-at (-1450, 250, 140) — 70 ups
+  above the terrain beside the west/mid tree cluster, where the instances read
+  at 40–150 px instead of horizon specks. Tests:
+  `bake_carries_authored_vertex_colors` (unit: nature's `COLOR_0` reaches the
+  built vertices, a colourless mesh bakes white),
+  `landscape_binds_authored_texture_and_colors` and
+  `landscape_pose_frames_models_at_scale` (pixel probes; the pre-change frame
+  scores zero warm pixels and 48 canopy rows against the 95 / 149 the new
+  frame measures).
 - **Renderer seams for imported content: per-material texture override and
   vertex colours.** `Material::override_textures` / `override_albedo` /
   `override_normal` + `Renderer::add_material_override` replace a material's

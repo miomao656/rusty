@@ -135,7 +135,7 @@ procedural-only (no file/png load); offscreen target + headless exist
 
 | # | task | lane | status | acceptance | notes |
 |---|------|------|--------|------------|-------|
-| W1 | Renderer seam: glb textures + vertex colors bind to imported meshes — material texture override (bytes/file per slot) + vertex-color attribute (default white ⇒ byte-identical); gltf COLOR_0 + images wired | impl-w1 | pending | red→green pixel tests both seams; white-default control byte-identical; coverage ≥95 both crates; verify 21/21 | mesh.rs Vertex layout change is mechanical across builders |
+| W1 | Renderer seam: glb textures + vertex colors bind to imported meshes — material texture override (bytes/file per slot) + vertex-color attribute (default white ⇒ byte-identical); gltf COLOR_0 + images wired | agent-26 | **done — committed `8d632d5`** | Lead re-ran: fmt ✓ clippy ✓ workspace **1020/0** ✓ verify **21/21** ✓ | Vertex 44→60 B (color@44); OverrideSpec + bindings 14/15; cube/wide/walk cmp byte-identical; landscape ±1–2/255 on 0.07% px = Metal codegen shift from any fs_main change (bisected; in-suite identity control governs) |
 | W2 | Demo landscape per-kind material tuning + closer camera pose (demo-only) | impl-w2 | pending | pose shows models at readable scale; evidence unchanged fields; tests green | after W1 (uses its seam for tints/texture) |
 | W3 | CC0 PBR terrain textures (Poly Haven/ambientCG grass/rock/dirt/snow albedo+normal 1k) wired into splat layers via W1 seam; vendored with credits | impl-w3 | pending | splat layers sample file textures; determinism; verify 21/21 | textures, not models; credits file |
 | W4 | Build + run + screenshot + show; docs/ledger sweep | lead | pending | verify 21/21; show image | |

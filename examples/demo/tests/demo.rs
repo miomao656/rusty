@@ -81,6 +81,32 @@ fn distinct_colours(bmp: &Bmp) -> usize {
     seen.len()
 }
 
+/// Pixels of a top-left-origin box that match `pred`, plus the number of
+/// those rows that contain at least one match (a model's vertical extent).
+/// BMP pixel data is bottom-up, so screen row `y` is `height - 1 - y`.
+fn box_probe(
+    bmp: &Bmp,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+    pred: impl Fn(u8, u8, u8) -> bool,
+) -> (usize, usize) {
+    let mut hits = 0;
+    let mut rows = HashSet::new();
+    for y in y0..y1 {
+        let row = (bmp.height - 1 - y) as usize;
+        for x in x0..x1 {
+            let i = (row * bmp.width as usize + x as usize) * 3;
+            if pred(bmp.pixels[i], bmp.pixels[i + 1], bmp.pixels[i + 2]) {
+                hits += 1;
+                rows.insert(y);
+            }
+        }
+    }
+    (hits, rows.len())
+}
+
 /// The per-second evidence lines, oldest first.
 fn evidence_lines(stdout: &str) -> Vec<&str> {
     stdout.lines().filter(|l| l.contains("demo: t=")).collect()
@@ -727,4 +753,89 @@ fn an_unknown_quality_fails_with_exit_two() {
         "stderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// 15. The landscape binds the packs' authored content through the renderer's
+///     material seams: forest.glb's atlas texture is on screen as the
+///     forest-tree material's override albedo — its warm ramp tones are the
+///     only warm pixels in the frame, and the old TexId-tint path produced
+///     none — while nature.glb's `COLOR_0` reaches the merged meshes through
+///     the bake (unit-tested in `models.rs`).
+#[test]
+fn landscape_binds_authored_texture_and_colors() {
+    let dir = scratch("landscape-texture");
+    let bmp_path = dir.join("land.bmp");
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "120",
+        "--width",
+        "960",
+        "--height",
+        "600",
+        "--preset",
+        "landscape",
+        "--screenshot",
+        bmp_path.to_str().unwrap(),
+    ]);
+    let bmp = read_bmp(&bmp_path);
+    assert_eq!((bmp.width, bmp.height), (960, 600));
+    // The forest atlas's warm ramp strip (orange tier + trunk tones). The
+    // terrain splat, the sky and nature's authored greens are all green- or
+    // blue-dominant, so warm pixels can only come from the override texture.
+    let warm = |r: u8, g: u8, _b: u8| (r as u32) > (g as u32) + 8 && r > 60 && g > 25;
+    let (warm_hits, _) = box_probe(&bmp, 350, 150, 680, 300, warm);
+    assert!(
+        warm_hits >= 40,
+        "the override albedo is not on screen: only {warm_hits} warm ramp pixels in the tree box (the TexId-tint path has none)"
+    );
+    let last = stdout
+        .lines()
+        .find(|l| l.contains("demo: final=landscape "))
+        .unwrap_or_else(|| panic!("no landscape final line in:\n{stdout}"));
+    assert_eq!(field(last, "water"), Some("on"), "water not on: {last}");
+}
+
+/// 16. The landscape camera pose frames the model field: the placed instance
+///     group at the west/mid cluster spans well over the 40 px the card asks
+///     for — the box probe counts the canopy rows and pixels the pose puts on
+///     screen (the old far pose leaves the same box almost empty).
+#[test]
+fn landscape_pose_frames_models_at_scale() {
+    let dir = scratch("landscape-scale");
+    let bmp_path = dir.join("land.bmp");
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "120",
+        "--width",
+        "960",
+        "--height",
+        "600",
+        "--preset",
+        "landscape",
+        "--screenshot",
+        bmp_path.to_str().unwrap(),
+    ]);
+    let bmp = read_bmp(&bmp_path);
+    assert_eq!((bmp.width, bmp.height), (960, 600));
+    // The box covers the placed tree group near (-876, 332) / (-768, 285) as
+    // projected by the landscape pose's eye (-1190, 580, 300).
+    let canopy = |r: u8, g: u8, _b: u8| (g as u32) > (r as u32) + 15 && (g as u32) > 40;
+    let (hits, rows) = box_probe(&bmp, 350, 150, 680, 300, canopy);
+    assert!(
+        rows >= 90,
+        "the models do not read at scale: canopy spans {rows} rows (a 40 px model needs ~40)"
+    );
+    assert!(
+        hits >= 6000,
+        "the models do not read at scale: only {hits} canopy pixels in the box"
+    );
+    let last = stdout
+        .lines()
+        .find(|l| l.contains("demo: final=landscape "))
+        .unwrap_or_else(|| panic!("no landscape final line in:\n{stdout}"));
+    let trees = slash_int(last, "trees").expect("no tree count");
+    assert!(trees >= 24, "only {trees} trees: {last}");
+    assert_eq!(field(last, "water"), Some("on"), "water not on: {last}");
 }
