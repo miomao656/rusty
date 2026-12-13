@@ -9,6 +9,7 @@ members = [
     "examples/animation",
     "examples/raytracing",
     "examples/walk",
+    "examples/plugin_demo",
 ]
 
 [workspace.package]

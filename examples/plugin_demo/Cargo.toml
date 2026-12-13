@@ -1,0 +1,13 @@
+[package]
+name = "plugin_demo"
+description = "Plugin seam demo: one plugin registers a render pass, an asset loader and a system through the App surface."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rusty = { workspace = true }
+winit = { workspace = true }
+[lints]
+workspace = true

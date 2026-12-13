@@ -9,7 +9,7 @@ than assumed.
 
 | seam | trait | what slots in | status |
 | --- | --- | --- | --- |
-| extension | `plugin::Plugin` | anything at all | **dispatches** — systems, components, loaders, formats and feature toggles all reach live subsystems; the engine ships no plugins of its own |
+| extension | `plugin::Plugin` | anything at all | **dispatches** — systems, components, loaders, formats and feature toggles all reach live subsystems; `examples/plugin_demo` exercises the seam end to end, and the editor's Plugins panel lists the live registry |
 | file format | `asset::loader::AssetLoader` | a new asset format | **dispatches** — `asset/server.rs` looks the loader up by extension |
 | scene format | `scene::format::SceneFormat` | a new scene container | **dispatches** — `scene/graph.rs` saves and loads through it; RON is the built-in |
 | rendering technique | `render::passes::RenderPass` | a new pass in the graph | **not wired** — `Renderer::run_passes` exists but the frame never calls it, and `PassContext` carries no device/queue/encoder, so a pass could not draw. The built-in shadow/sky/scene/post passes are hardcoded, not registered |
@@ -27,6 +27,20 @@ nothing else. That is the whole extension model: a plugin can add systems,
 components, asset loaders, scene formats and feature toggles, and it can turn
 features on and off. It cannot reach into the engine's internals, which is what
 keeps the core small.
+
+`examples/plugin_demo` is the seam's reference consumer: `TintPlugin` registers
+one render pass (`tint_overlay`, `PassStage::Overlay`), one `.txt` asset loader
+(`tint_txt`) and one counting system (`tint_tick`), and the binary's evidence
+line prints all three — the frame path does not consult registered passes
+(table above), so the demo drives `Renderer::run_passes` itself and the evidence
+counts real executions. The editor's Plugins dock panel lists the engine's live
+registry: every registered plugin's name and version, read from `Engine.plugins`
+directly. One behaviour is documented rather than graceful: the seam has no
+catch — a plugin that panics in `build` propagates the panic out of
+`Engine::build_plugins`. The engine object survives, but `build_plugins`'s
+`mem::take` leaves `engine.plugins` as the empty default: the taken registry,
+the panicking plugin included, is dropped during the unwind.
+`examples/plugin_demo/tests/plugin_effects.rs` pins all of it.
 
 ## Feature negotiation
 

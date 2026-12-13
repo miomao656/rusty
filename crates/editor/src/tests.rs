@@ -47,7 +47,7 @@ fn offscreen_app() -> EditorApp {
 }
 
 /// Test 1: the dock state starts with the four expected tabs in the expected
-/// order, and the full layout holds all six panels.
+/// order, and the full layout holds all seven panels.
 #[test]
 fn dock_state_starts_with_the_four_expected_tabs_in_order() {
     assert_eq!(
@@ -57,7 +57,7 @@ fn dock_state_starts_with_the_four_expected_tabs_in_order() {
     let dock = tab::build_dock_state();
     let mut present = tab::surface_tabs(&dock);
     present.sort_by_key(|t| t.order());
-    assert_eq!(present, tab::all_tabs(), "all six panels are docked");
+    assert_eq!(present, tab::all_tabs(), "all seven panels are docked");
     // The four seed tabs are all present in the built dock.
     for seed in tab::seed_tabs() {
         assert!(present.contains(&seed), "{seed:?} is docked");

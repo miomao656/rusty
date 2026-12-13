@@ -92,6 +92,8 @@ step "animation" capture animation \
     ./target/release/animation --offscreen --frames 200 --screenshot "$ART/animation.bmp"
 step "raytracing" capture raytracing \
     ./target/release/raytracing --offscreen --frames 200 --screenshot "$ART/raytracing.bmp"
+step "plugin_demo" capture plugin_demo \
+    ./target/release/plugin_demo --offscreen --frames 60 --screenshot "$ART/plugin_demo.bmp"
 
 for preset in wide pool colonnade overlay landscape; do
     step "demo-$preset" capture "demo-$preset" \

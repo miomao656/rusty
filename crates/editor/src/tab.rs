@@ -4,8 +4,8 @@
 //! with the four primary panels — [Tab::Hierarchy], [Tab::Viewport],
 //! [Tab::Inspector] and [Tab::Content] — in that order, then split into the
 //! two-row grid the spec draws: hierarchy / viewport / inspector on top,
-//! content / console / profiler on the bottom. Every tab can be dragged,
-//! closed and re-docked like any other `egui_dock` tab.
+//! content / console / profiler / plugins on the bottom. Every tab can be
+//! dragged, closed and re-docked like any other `egui_dock` tab.
 
 use egui_dock::{DockState, NodeIndex, Split, Tree};
 
@@ -24,6 +24,8 @@ pub enum Tab {
     Console,
     /// Profiler timeline.
     Profiler,
+    /// The engine's live plugin registry, with versions.
+    Plugins,
 }
 
 impl Tab {
@@ -37,6 +39,7 @@ impl Tab {
             Self::Content => "Content",
             Self::Console => "Console",
             Self::Profiler => "Profiler",
+            Self::Plugins => "Plugins",
         }
     }
 
@@ -50,14 +53,16 @@ impl Tab {
             Self::Content => 3,
             Self::Console => 4,
             Self::Profiler => 5,
+            Self::Plugins => 6,
         }
     }
 }
 
 /// The four tabs that seed the main dock area, in their expected order.
 ///
-/// The bottom strip (Console and Profiler) is split off from this seed by
-/// [`build_dock_state`], so the main area starts with exactly these four.
+/// The bottom strip (Console, Profiler and Plugins) is split off from this
+/// seed by [`build_dock_state`], so the main area starts with exactly these
+/// four.
 #[must_use]
 pub fn seed_tabs() -> Vec<Tab> {
     vec![Tab::Hierarchy, Tab::Viewport, Tab::Inspector, Tab::Content]
@@ -73,11 +78,13 @@ pub fn all_tabs() -> Vec<Tab> {
         Tab::Content,
         Tab::Console,
         Tab::Profiler,
+        Tab::Plugins,
     ]
 }
 
 /// Build the editor's dock state: the four seed tabs arranged into the
-/// two-row grid, with Console and Profiler split into the bottom strip.
+/// two-row grid, with Console, Profiler and Plugins split into the bottom
+/// strip.
 ///
 /// The dock is seeded with a single Hierarchy leaf and then split, so every
 /// panel lands in its own leaf exactly once. The resulting layout is
@@ -85,8 +92,8 @@ pub fn all_tabs() -> Vec<Tab> {
 /// ┌───────────┬──────────────────────┬───────────┐
 /// │ Hierarchy │       Viewport       │ Inspector │
 /// ├───────────┼──────────────────────┼───────────┤
-/// │  Content  │       Console        │ Profiler  │
-/// └───────────┴──────────────────────┴───────────┘
+/// │  Content  │  Console   │ Profiler │  Plugins  │
+/// └───────────┴───────────┴──────────┴───────────┘
 /// ```
 #[must_use]
 pub fn build_dock_state() -> DockState<Tab> {
@@ -113,7 +120,10 @@ fn layout(dock: &mut DockState<Tab>) {
     let [_top, bottom] = tree.split_tabs(root, Split::Below, 0.72, vec![Tab::Content]);
     // bottom = [Content]. Split Console out to its right, then Profiler.
     let [_content, console] = tree.split_tabs(bottom, Split::Right, 0.34, vec![Tab::Console]);
-    let [_console, _profiler] = tree.split_tabs(console, Split::Right, 0.5, vec![Tab::Profiler]);
+    let [_console, profiler] = tree.split_tabs(console, Split::Right, 0.5, vec![Tab::Profiler]);
+    // Split Plugins out to Profiler's right: the plugin registry gets a home
+    // without moving the six existing panels.
+    let [_profiler, _plugins] = tree.split_tabs(profiler, Split::Right, 0.5, vec![Tab::Plugins]);
 }
 
 /// Collect every tab in the main surface, in tree traversal order.

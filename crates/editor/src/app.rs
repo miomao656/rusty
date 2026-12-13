@@ -33,7 +33,7 @@ use crate::watcher::ContentWatcher;
 /// The dock tabs and the docking-area layout (`src/tab.rs`).
 #[path = "tab.rs"]
 pub mod tab;
-/// The menu bar, the docking area and the six panels (`src/ui.rs`).
+/// The menu bar, the docking area and the seven panels (`src/ui.rs`).
 #[path = "ui.rs"]
 pub mod ui;
 

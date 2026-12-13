@@ -1,4 +1,4 @@
-//! The editor's user interface: the menu bar, the docking area and the six
+//! The editor's user interface: the menu bar, the docking area and the seven
 //! panels.
 //!
 //! [`run_ui`] draws the menu bar across the top and the [`DockArea`] below it.
@@ -84,6 +84,7 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::Content => content_ui(self.app, ui),
             Tab::Console => console_ui(self.app, ui),
             Tab::Profiler => profiler_ui(self.app, ui),
+            Tab::Plugins => plugins_ui(self.app, ui),
         }
     }
 }
@@ -1305,5 +1306,33 @@ pub fn profiler_ui(app: &mut EditorApp, ui: &mut egui::Ui) {
             egui::CornerRadius::ZERO,
             color,
         );
+    }
+}
+
+/// The Plugins panel: every plugin in the engine's live registry, with its
+/// version. The registry is the engine's own — the panel reads it, it does not
+/// keep a copy — so what is listed is exactly what `Engine::build_plugins`
+/// will build.
+pub fn plugins_ui(app: &EditorApp, ui: &mut egui::Ui) {
+    ui.heading("Plugins");
+    ui.separator();
+    let registry = &app.engine.plugins;
+    let names = registry.names();
+    if names.is_empty() {
+        ui.label("no plugins registered");
+        return;
+    }
+    for name in names {
+        // The name came from the registry, so the lookup cannot miss.
+        let version = registry
+            .get(name)
+            .map(|p| p.version())
+            .map(|v| format!("v{}.{}.{}", v.0, v.1, v.2));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(name).strong());
+            if let Some(v) = version {
+                ui.label(v);
+            }
+        });
     }
 }

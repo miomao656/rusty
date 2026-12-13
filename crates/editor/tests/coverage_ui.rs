@@ -461,3 +461,69 @@ fn panels_survive_a_selection_of_a_despawned_node() {
     });
     output.textures_delta.clear();
 }
+
+/// Every string the panel painted, in shape order — how the headless tests
+/// assert on panel content. egui 0.38 carries shapes in `ClippedShape`
+/// wrappers, so the clip is unwrapped and the inner shape read.
+fn panel_text(shapes: &[egui::epaint::ClippedShape]) -> String {
+    let mut out = String::new();
+    for clipped in shapes {
+        push_shape_text(&clipped.shape, &mut out);
+    }
+    out
+}
+
+fn push_shape_text(shape: &egui::epaint::Shape, out: &mut String) {
+    match shape {
+        egui::epaint::Shape::Text(t) => {
+            out.push_str(t.galley.text());
+            out.push('\n');
+        }
+        egui::epaint::Shape::Vec(inner) => {
+            for s in inner {
+                push_shape_text(s, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The Plugins panel lists the engine's live plugin registry: name + version
+/// for every registered plugin, asserted against the example plugin from
+/// `examples/plugin_demo` — the panel must show a real plugin, not a
+/// look-alike. An empty registry says so.
+#[test]
+fn plugins_panel_lists_registered_plugins_with_versions() {
+    let mut a = app();
+    let ctx = a.ctx.clone();
+
+    // Empty registry: the panel says so.
+    let mut output = ctx.run_ui(raw_input(640.0, 480.0), |ui| {
+        ui::plugins_ui(&a, ui);
+    });
+    output.textures_delta.clear();
+    let text = panel_text(&output.shapes);
+    assert!(
+        text.contains("no plugins registered"),
+        "empty registry not reported:\n{text}"
+    );
+
+    // With the example plugin registered, the panel lists name + version.
+    a.engine.plugins.add(plugin_demo::TintPlugin::new());
+    let mut output = ctx.run_ui(raw_input(640.0, 480.0), |ui| {
+        ui::plugins_ui(&a, ui);
+    });
+    output.textures_delta.clear();
+    let text = panel_text(&output.shapes);
+    assert!(
+        text.contains(plugin_demo::PLUGIN_NAME),
+        "plugin name missing:\n{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "v{}",
+            plugin_demo::version_string(plugin_demo::PLUGIN_VERSION)
+        )),
+        "plugin version missing:\n{text}"
+    );
+}

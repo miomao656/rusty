@@ -35,6 +35,7 @@ engine/
     animation/          skeletal animation with cross-fade
     raytracing/         CPU ray-traced shadows and reflections
     demo/               the showcase: every technology at once
+    plugin_demo/        the plugin seam, end to end (pass + loader + system)
   assets/               logo, sample scenes and imported content
   scenes/               RON scene files
   docs/                 architecture, ADRs, subsystems and the surface specs
@@ -48,6 +49,7 @@ engine/
 cargo run -p editor --release                 # the editor, windowed
 cargo run -p cube --release                   # the lit cube example
 cargo run -p editor --release -- --offscreen --frames 300 --screenshot art/editor.bmp
+./target/release/plugin_demo --offscreen --frames 60 --screenshot art/plugin_demo.bmp
 ```
 
 Every binary accepts the same headless contract:

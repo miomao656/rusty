@@ -20,5 +20,9 @@ ron = { workspace = true }
 serde = { workspace = true }
 image = { workspace = true }
 notify = { workspace = true }
+[dev-dependencies]
+# The example plugin the Plugins-panel tests register: the panel must list a
+# real plugin's name and version, not a look-alike.
+plugin_demo = { path = "../../examples/plugin_demo" }
 [lints]
 workspace = true

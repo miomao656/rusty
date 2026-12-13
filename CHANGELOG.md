@@ -7,6 +7,26 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **`examples/plugin_demo` — the plugin seam, end to end.** A seventh workspace
+  member whose `TintPlugin` registers three things through the `App` surface and
+  nothing else: a render pass (`tint_overlay`, `PassStage::Overlay`), a `.txt`
+  asset loader (`tint_txt`, a trivial blob report) and a counting system
+  (`tint_tick`). The offscreen binary drives `Renderer::run_passes` itself (the
+  frame path does not consult registered passes — documented seam status) and
+  prints an evidence line per simulated second — `plugin=tint_demo v1.0.0
+  pass=tint_overlay runs=N loader=txt ticks=N` — plus a totals line whose
+  `pass_runs`/`ticks` equal the frame count, so the log proves all three
+  registrations executed. Tests: `tests/example.rs` (2 — evidence line,
+  non-black BMP) and `tests/plugin_effects.rs` (2 — registry/pass/loader/system
+  effects in-process, and the degrade behaviour: a plugin that panics in `build`
+  propagates the panic — the seam has no catch — the engine object survives and
+  `Engine::build_plugins`'s `mem::take` leaves `engine.plugins` empty; the test
+  pins that, `docs/architecture.md` documents it). The editor gains a seventh
+  dock panel, **Plugins** (`Tab::Plugins`, bottom strip right of Profiler),
+  listing the live `Engine.plugins` registry — names + versions, read directly,
+  no copy — tested headlessly against the real example plugin (editor
+  dev-dependency on `plugin_demo`). `verify.sh` and the CI headless job gain
+  the binary (20 → 21 gates).
 - **`rusty::vegetation` — engine-level procedural vegetation.** A seeded
   scatter of trees, grass clumps and rocks over a `terrain::Heightfield`:
   `VegetationPlan::generate(hf, cfg)` is pure (same seed → bit-equal

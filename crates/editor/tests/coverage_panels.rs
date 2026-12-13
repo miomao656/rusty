@@ -2103,7 +2103,7 @@ fn inspector_add_default_attaches_a_component_through_the_app() {
 #[test]
 fn every_tab_has_a_title_and_a_distinct_sort_key() {
     let all = tab::all_tabs();
-    assert_eq!(all.len(), 6, "six panels");
+    assert_eq!(all.len(), 7, "seven panels");
 
     // Every variant maps to a non-empty, distinct title.
     let mut titles: Vec<&str> = Vec::new();
@@ -2121,14 +2121,15 @@ fn every_tab_has_a_title_and_a_distinct_sort_key() {
             "Inspector",
             "Content",
             "Console",
-            "Profiler"
+            "Profiler",
+            "Plugins"
         ]
     );
 
-    // Every variant maps to a distinct sort key, and the keys run 0..6.
+    // Every variant maps to a distinct sort key, and the keys run 0..7.
     let mut keys: Vec<u8> = all.iter().map(|t| t.order()).collect();
     keys.sort_unstable();
-    assert_eq!(keys, (0..6).collect::<Vec<u8>>(), "sort keys are 0..6");
+    assert_eq!(keys, (0..7).collect::<Vec<u8>>(), "sort keys are 0..7");
 }
 
 #[test]
@@ -2141,13 +2142,13 @@ fn the_seed_is_the_four_primary_panels_in_order() {
 }
 
 #[test]
-fn build_dock_state_lays_out_all_six_panels_in_one_leaf_each() {
+fn build_dock_state_lays_out_all_seven_panels_in_one_leaf_each() {
     use editor::app::tab::Tab;
 
     let dock = tab::build_dock_state();
     let mut present = tab::surface_tabs(&dock);
     present.sort_by_key(|t| t.order());
-    assert_eq!(present, tab::all_tabs(), "all six panels are docked");
+    assert_eq!(present, tab::all_tabs(), "all seven panels are docked");
 
     // No panel appears twice: the layout splits each one into its own leaf.
     let mut seen: Vec<Tab> = Vec::new();
@@ -2155,5 +2156,5 @@ fn build_dock_state_lays_out_all_six_panels_in_one_leaf_each() {
         assert!(!seen.contains(&t), "{t:?} is docked twice");
         seen.push(t);
     }
-    assert_eq!(seen.len(), 6);
+    assert_eq!(seen.len(), 7);
 }
