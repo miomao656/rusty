@@ -1,10 +1,15 @@
 # Subsystems — generated content, verified against the code
 
-Everything the engine ships is generated in code at startup: no image files, no
-audio files, no font files, no downloads, no licensing. This page documents the
-four generated-content subsystems against their **current** paths and signatures.
-The lane specs that originally prescribed them are in
-[`archive/lane-specs/`](archive/lane-specs/README.md).
+The engine's default content is generated in code at startup: no image files,
+no audio files, no font files, no downloads for anything the core ships. The
+demo's landscape additionally **vendors open-source content with credits** —
+CC0 glb packs in `assets/models/` (KayKit Forest Nature Pack, Kenney Nature
+Kit) and CC0 PBR terrain textures in `assets/textures/` (Poly Haven) — each
+directory carrying its own `CREDITS.md`; those files are content, not engine
+defaults, and every renderer seam that consumes them degrades to the
+procedural path when absent. This page documents the generated-content
+subsystems against their **current** paths and signatures. The lane specs that
+originally prescribed them are in [`archive/lane-specs/`](archive/lane-specs/README.md).
 
 ## Textures — `crates/rusty/src/asset/texture.rs`
 

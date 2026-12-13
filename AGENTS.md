@@ -8,20 +8,25 @@ verified against the tree on **2026-12-12** at branch `perf/frame-assembly`
 
 A Rust 3D game engine workspace: `rusty` (the engine library, wgpu 31),
 `editor` (egui scene editor, dual wgpu 30/31 tree), and six example binaries
-(`cube`, `particles`, `animation`, `raytracing`, `demo`, `walk`). Edition 2024,
-toolchain pinned to **1.100.1** (`rust-toolchain.toml`). No downloads, no
-committed binary assets — every texture, font glyph and sound clip is
-generated in code at startup (`docs/subsystems.md`).
+(`cube`, `particles`, `animation`, `raytracing`, `demo`, `walk`,
+`plugin_demo`). Edition 2024, toolchain pinned to **1.100.1**
+(`rust-toolchain.toml`). The engine's default content is generated in code at
+startup (no downloads for the core); the demo landscape additionally vendors
+CC0 content with credits — `assets/models/` (glb packs) and `assets/textures/`
+(PBR terrain) — each with its own `CREDITS.md`, and every seam degrades to the
+procedural path without them (`docs/subsystems.md`).
 
-**Current state (verified):** branch `perf/frame-assembly`, 41 commits ahead
+**Current state (verified):** branch `perf/frame-assembly`, 44 commits ahead
 of `main` (`989b295`), tree clean, `./verify.sh` → **21/21 PASS** (rusty line
-coverage 98.78%, editor 95.10%, 1011 tests, fmt + clippy `-D warnings` clean).
+coverage 98.87%, editor 95.52%, 1026 tests, fmt + clippy `-D warnings` clean).
 Not merged, not pushed — both await the user's explicit approval.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
 offscreen render + PNG capture, `rusty::vegetation` with wind sway, and the
 plugin seam exercised end-to-end (`examples/plugin_demo` + editor Plugins
-panel).
+panel). Campaign 4 (photoreal push) landed: renderer seams for glb textures
++ vertex colors, demo landscape on CC0 glb models + CC0 PBR terrain textures
+(vendored with credits in `assets/`).
 
 **Read before any lane:** `HANDOFF.md` (state snapshot + open decisions) and
 `docs/deferred-work.md` (the authoritative backlog). This file does not repeat
@@ -198,8 +203,8 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1011 workspace total, verified per-crate):** rusty — 755;
-  editor — 188; examples — 68 (walk 28 + demo 14 + plugin_demo 4 + the rest).
+- **Test layout (1026 workspace total, verified per-crate):** rusty — 763;
+  editor — 189; examples — 74 (walk 28 + demo 17 + plugin_demo 4 + the rest).
   Coverage files: 9 in rusty `tests/` + `coverage_compute/cull/lighting/
   scaling/asset/gltf/offscreen/vegetation.rs`. Gate tests assert the
   implemented/unimplemented feature lists (`tests/coverage_core.rs:3656+`,
@@ -314,7 +319,7 @@ through agent harness subagents or directly, under the same review gate.
 
 ## Open decisions for the user
 
-1. Merge `perf/frame-assembly` to `main`? (41 commits, clean, 21/21.)
+1. Merge `perf/frame-assembly` to `main`? (44 commits, clean, 21/21.)
 2. Push `main` / the branch to `origin`? (Not done; needs approval.)
 3. Android lane on the Android test device (extension, user-chosen 2026-12-12):
    **done on device** — `sh tools/make_android_apk.sh` builds the signed
