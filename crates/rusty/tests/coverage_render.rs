@@ -16,7 +16,9 @@ use rusty::asset::texture::TexId;
 use rusty::math::{Mat4, Vec3};
 use rusty::render::backend::{Camera, Gpu};
 use rusty::render::overlay::{Overlay, OverlayCmds};
-use rusty::render::renderer::{Draw, Material, PointLightGpu, Renderer, SceneView, SplatSpec};
+use rusty::render::renderer::{
+    Draw, Material, PointLightGpu, Renderer, SceneView, SplatLayerTextures, SplatSpec,
+};
 use rusty::terrain::{Heightfield, TerrainConfig};
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
@@ -1998,6 +2000,112 @@ fn splat_texture_binding_layout_is_valid() {
     assert!(
         brightness(&renderer.readback_offscreen().expect("offscreen")) > 0,
         "the splat frame is black"
+    );
+}
+
+/// The splat layer-override seam replaces the layers: the same splat def
+/// registered with uploaded albedo/normal pixels renders a different frame
+/// than the procedural [`Renderer::add_splat_material`] path, the slot
+/// carries the uploads, and the solid-red albedo under neutral tints turns
+/// the terrain red-dominant where the procedural tint path stays
+/// earth-toned.
+#[test]
+fn splat_layer_overrides_replace_procedural_layers() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let (mesh, splat_rgba, size) = terrain_fixture(&mut renderer, 7, 512.0, 65);
+    // Neutral layer tints: the uploads' own colour reaches the frame.
+    let def = || {
+        Material::new(TexId::Rock).splat(SplatSpec {
+            tints: [[1.0; 4]; 4],
+            ..SplatSpec::terrain(8.0)
+        })
+    };
+    let albedo_px: Vec<u8> = (0..4 * 4 * 4).map(|i| [255u8, 0, 0, 255][i % 4]).collect();
+    let normal_px: Vec<u8> = (0..4 * 4 * 4)
+        .map(|i| [128u8, 128, 255, 255][i % 4])
+        .collect();
+    let layers = SplatLayerTextures {
+        albedo: core::array::from_fn(|_| Some((albedo_px.as_slice(), 4, 4))),
+        normal: core::array::from_fn(|_| Some((normal_px.as_slice(), 4, 4))),
+    };
+    let proc_mat = renderer.add_splat_material(def(), &splat_rgba, size);
+    let over_mat = renderer.add_splat_material_layers(def(), &splat_rgba, size, layers);
+    let slot = &renderer.materials[over_mat as usize];
+    assert!(
+        slot.splat_albedo_overrides.iter().all(Option::is_some),
+        "the albedo uploads did not register"
+    );
+    assert!(
+        slot.splat_normal_overrides.iter().all(Option::is_some),
+        "the normal uploads did not register"
+    );
+
+    let render = |renderer: &mut Renderer, material: u32| {
+        let view = terrain_view(renderer, w, h, mesh, material);
+        let target = renderer.offscreen_view();
+        renderer.render(&view, Some(&target));
+        renderer.readback_offscreen().expect("offscreen target")
+    };
+    let proc_frame = render(&mut renderer, proc_mat);
+    let over_frame = render(&mut renderer, over_mat);
+    assert!(brightness(&proc_frame) > 0, "the procedural frame is black");
+    assert!(brightness(&over_frame) > 0, "the override frame is black");
+    assert_ne!(proc_frame, over_frame, "the layer uploads changed nothing");
+    // BGRA readback: solid red albedo under neutral tints and flat normals
+    // makes the terrain red-dominant (the procedural Sand/Rock/Concrete
+    // tints are earth-toned, never red-dominant).
+    let red = over_frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| {
+            (px[2] as u32) > (px[1] as u32) + 24
+                && (px[2] as u32) > (px[0] as u32) + 24
+                && px[2] > 60
+        })
+        .count();
+    let total = over_frame.len() / 4;
+    assert!(
+        red * 4 > total,
+        "the override frame is not red-dominant: {red} of {total} pixels"
+    );
+}
+
+/// Control identity: the layer seam with the default (all-`None`) layers
+/// registers exactly the procedural splat material — the slot carries no
+/// uploads and the frame is byte-identical to plain
+/// [`Renderer::add_splat_material`].
+#[test]
+fn splat_default_layer_textures_match_the_procedural_path() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let (mesh, splat_rgba, size) = terrain_fixture(&mut renderer, 11, 512.0, 65);
+    let def = || Material::new(TexId::Rock).splat(SplatSpec::terrain(8.0));
+    let proc_mat = renderer.add_splat_material(def(), &splat_rgba, size);
+    let default_mat =
+        renderer.add_splat_material_layers(def(), &splat_rgba, size, SplatLayerTextures::default());
+    let slot = &renderer.materials[default_mat as usize];
+    assert!(
+        slot.splat_albedo_overrides.iter().all(Option::is_none),
+        "the default layers uploaded an albedo"
+    );
+    assert!(
+        slot.splat_normal_overrides.iter().all(Option::is_none),
+        "the default layers uploaded a normal"
+    );
+
+    let render = |renderer: &mut Renderer, material: u32| {
+        let view = terrain_view(renderer, w, h, mesh, material);
+        let target = renderer.offscreen_view();
+        renderer.render(&view, Some(&target));
+        renderer.readback_offscreen().expect("offscreen target")
+    };
+    let proc_frame = render(&mut renderer, proc_mat);
+    let default_frame = render(&mut renderer, default_mat);
+    assert_eq!(
+        proc_frame, default_frame,
+        "the default layer textures perturbed the procedural path"
     );
 }
 

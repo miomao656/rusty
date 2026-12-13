@@ -107,6 +107,26 @@ fn box_probe(
     (hits, rows.len())
 }
 
+/// Luminance mean and standard deviation of a top-left-origin box — the
+/// terrain-variance probe: file textures carry the per-texel grain the
+/// procedural splat layers lack.
+fn box_luma_stats(bmp: &Bmp, x0: u32, y0: u32, x1: u32, y1: u32) -> (f64, f64) {
+    let mut vals = Vec::new();
+    for y in y0..y1 {
+        let row = (bmp.height - 1 - y) as usize;
+        for x in x0..x1 {
+            let i = (row * bmp.width as usize + x as usize) * 3;
+            let r = bmp.pixels[i] as f64;
+            let g = bmp.pixels[i + 1] as f64;
+            let b = bmp.pixels[i + 2] as f64;
+            vals.push(0.2126 * r + 0.7152 * g + 0.0722 * b);
+        }
+    }
+    let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+    let var = vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / vals.len() as f64;
+    (mean, var.sqrt())
+}
+
 /// The per-second evidence lines, oldest first.
 fn evidence_lines(stdout: &str) -> Vec<&str> {
     stdout.lines().filter(|l| l.contains("demo: t=")).collect()
@@ -837,5 +857,44 @@ fn landscape_pose_frames_models_at_scale() {
         .unwrap_or_else(|| panic!("no landscape final line in:\n{stdout}"));
     let trees = slash_int(last, "trees").expect("no tree count");
     assert!(trees >= 24, "only {trees} trees: {last}");
+    assert_eq!(field(last, "water"), Some("on"), "water not on: {last}");
+}
+
+/// 17. The landscape terrain samples the vendored CC0 file textures through
+///     the splat layer seam: the open foreground box carries the per-texel
+///     grain of the 1k jpgs — luminance std-dev 29.4 — where the procedural
+///     Sand-dune splat measured 16.8 (the red run of this test: the pre-
+///     change frame scores below the 24 threshold).
+#[test]
+fn landscape_terrain_uses_file_textures() {
+    let dir = scratch("landscape-file-textures");
+    let bmp_path = dir.join("land.bmp");
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "120",
+        "--width",
+        "960",
+        "--height",
+        "600",
+        "--preset",
+        "landscape",
+        "--screenshot",
+        bmp_path.to_str().unwrap(),
+    ]);
+    let bmp = read_bmp(&bmp_path);
+    assert_eq!((bmp.width, bmp.height), (960, 600));
+    // The lower-centre box is open foreground terrain: no sky, no water, no
+    // model field.
+    let (mean, std) = box_luma_stats(&bmp, 280, 400, 680, 560);
+    assert!(mean > 8.0, "the terrain box is black: mean luma {mean:.1}");
+    assert!(
+        std > 24.0,
+        "the terrain is still the procedural dunes: luma std-dev {std:.1} in the box (file textures measure 29.4, procedural 16.8)"
+    );
+    let last = stdout
+        .lines()
+        .find(|l| l.contains("demo: final=landscape "))
+        .unwrap_or_else(|| panic!("no landscape final line in:\n{stdout}"));
     assert_eq!(field(last, "water"), Some("on"), "water not on: {last}");
 }

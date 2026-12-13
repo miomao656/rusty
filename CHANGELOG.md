@@ -7,6 +7,27 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **The landscape terrain samples vendored CC0 PBR textures.** The four splat
+  layers (grass, rock, dirt, snow) are no longer procedural `TexId` tints:
+  `assets/textures/` ships eight 1k JPGs — an albedo plus an OpenGL-convention
+  normal per layer, from Poly Haven (CC0; per-file credits, authors and
+  download URLs in `assets/textures/CREDITS.md`, MD5s verified against
+  `api.polyhaven.com` at download time) — and the renderer gains the
+  per-layer splat seam: `SplatLayerTextures` +
+  `Renderer::add_splat_material_layers` replace any layer's `TexId`
+  albedo/normal slot with uploaded RGBA8 bytes (the splat analogue of
+  `add_material_override`; no shader change — the uploaded views bind the
+  existing splat slots). `add_splat_material` delegates with the default
+  all-`None` layers, so the procedural path stays byte-identical. The demo
+  registers the eight file textures with neutral tints so the textures' own
+  colours show. The `image` crate gains the `jpeg` feature (content, not a
+  new crate) for the JPG sources. Tests:
+  `splat_layer_overrides_replace_procedural_layers` and
+  `splat_default_layer_textures_match_the_procedural_path` (engine; the
+  first does not compile without the seam),
+  `landscape_terrain_uses_file_textures` (demo pixel probe: terrain
+  luminance std-dev 29.4 in the foreground box against the procedural
+  dunes' 16.8, threshold 24).
 - **The landscape binds the packs' authored content and frames it at scale.**
   The forest-tree material registers forest.glb's atlas image in the
   `AssetServer` (`add_bytes_texture`) and uploads the same bytes as its

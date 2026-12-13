@@ -66,6 +66,21 @@ impl SplatSpec {
     }
 }
 
+/// The per-layer uploaded texture pixels of a splat material: the four
+/// albedo and the four normal `(rgba, width, height)` uploads, in
+/// grass/rock/dirt/snow order. A `None` entry keeps that layer's [`TexId`]
+/// texture, so the default — every entry `None` — registers exactly the
+/// procedural splat material. The bytes travel to the renderer at
+/// registration through [`Renderer::add_splat_material_layers`]; the def
+/// itself carries only the [`SplatSpec`], like [`OverrideSpec`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SplatLayerTextures<'a> {
+    /// The four albedo uploads, grass/rock/dirt/snow order.
+    pub albedo: [Option<(&'a [u8], u32, u32)>; 4],
+    /// The four normal uploads, same order.
+    pub normal: [Option<(&'a [u8], u32, u32)>; 4],
+}
+
 /// One material slot: textures plus the scalar shading parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
@@ -149,7 +164,9 @@ impl Material {
     /// texture is uploaded separately by
     /// [`Renderer::add_splat_material`]; registering the material through
     /// plain [`Renderer::add_material`] ignores the hookup (the flag stays
-    /// off and the material renders plain).
+    /// off and the material renders plain). Per-layer file textures replace
+    /// the layers' [`TexId`] slots through
+    /// [`Renderer::add_splat_material_layers`].
     #[must_use]
     pub fn splat(mut self, spec: SplatSpec) -> Material {
         self.splat = Some(spec);
@@ -218,6 +235,15 @@ pub struct MaterialGpu {
     pub splat_view: Option<wgpu::TextureView>,
     /// The splat layer tints and uv scale; zeroed for plain materials.
     pub splat_params: wgpu::Buffer,
+    /// The uploaded per-layer albedo views; a `None` entry binds the
+    /// layer's [`TexId`] albedo through the splat slots. All `None` for
+    /// plain materials (their splat slots bind dummies) and for splat
+    /// materials registered without layer uploads.
+    pub splat_albedo_overrides: [Option<wgpu::TextureView>; 4],
+    /// The uploaded per-layer normal views; a `None` entry binds the
+    /// layer's [`TexId`] normal. All `None` for plain materials and for
+    /// splat materials registered without layer uploads.
+    pub splat_normal_overrides: [Option<wgpu::TextureView>; 4],
     /// The overridden albedo texture view; `None` for plain materials, whose
     /// bind group binds the [`TexId`] albedo view in its place (never sampled
     /// while the flag is off).
@@ -1116,6 +1142,8 @@ impl Renderer {
                 def: Material::new(*id),
                 splat_view: None,
                 splat_params: empty_splat.clone(),
+                splat_albedo_overrides: core::array::from_fn(|_| None),
+                splat_normal_overrides: core::array::from_fn(|_| None),
                 override_albedo_view: None,
                 override_normal_view: None,
             });
@@ -2849,6 +2877,8 @@ impl Renderer {
             def,
             splat_view: None,
             splat_params,
+            splat_albedo_overrides: core::array::from_fn(|_| None),
+            splat_normal_overrides: core::array::from_fn(|_| None),
             override_albedo_view: None,
             override_normal_view: None,
         });
@@ -2892,6 +2922,24 @@ impl Renderer {
     /// `def.splat`'s four layers. A def without a splat hookup degrades to
     /// [`Self::add_material`].
     pub fn add_splat_material(&mut self, def: Material, splat_rgba: &[u8], splat_size: u32) -> u32 {
+        self.add_splat_material_layers(def, splat_rgba, splat_size, SplatLayerTextures::default())
+    }
+
+    /// Register a terrain splat material whose layers sample uploaded file
+    /// textures: every `Some` entry of `layers` replaces that layer's
+    /// [`TexId`] albedo/normal slot with the uploaded RGBA8 bytes — the
+    /// per-layer override seam, the splat analogue of
+    /// [`Self::add_material_override`]. The tints in `def.splat` still
+    /// multiply the layer albedo, so a file-texture registration normally
+    /// pairs with neutral tints. The default — every entry `None` —
+    /// registers exactly the procedural splat material, byte-identically.
+    pub fn add_splat_material_layers(
+        &mut self,
+        def: Material,
+        splat_rgba: &[u8],
+        splat_size: u32,
+        layers: SplatLayerTextures,
+    ) -> u32 {
         let Some(spec) = def.splat else {
             return self.add_material(def);
         };
@@ -2899,6 +2947,24 @@ impl Renderer {
         let (_, _, weights_view) =
             self.gpu
                 .upload_texture(splat_size, splat_size, splat_rgba, "terrain splat");
+        let mut splat_albedo_overrides: [Option<wgpu::TextureView>; 4] =
+            core::array::from_fn(|_| None);
+        let mut splat_normal_overrides: [Option<wgpu::TextureView>; 4] =
+            core::array::from_fn(|_| None);
+        for i in 0..4 {
+            if let Some((rgba, w, h)) = layers.albedo[i] {
+                let (_, _, view) =
+                    self.gpu
+                        .upload_texture(w, h, rgba, &format!("splat layer {i} albedo"));
+                splat_albedo_overrides[i] = Some(view);
+            }
+            if let Some((rgba, w, h)) = layers.normal[i] {
+                let (_, _, view) =
+                    self.gpu
+                        .upload_texture(w, h, rgba, &format!("splat layer {i} normal"));
+                splat_normal_overrides[i] = Some(view);
+            }
+        }
         let params = MaterialUniform {
             tint: def.tint,
             params: [def.roughness, def.metallic, def.emissive, def.alpha],
@@ -2934,6 +3000,8 @@ impl Renderer {
             def,
             splat_view: Some(weights_view),
             splat_params,
+            splat_albedo_overrides,
+            splat_normal_overrides,
             override_albedo_view: None,
             override_normal_view: None,
         });
@@ -3004,6 +3072,8 @@ impl Renderer {
             def,
             splat_view: None,
             splat_params,
+            splat_albedo_overrides: core::array::from_fn(|_| None),
+            splat_normal_overrides: core::array::from_fn(|_| None),
             override_albedo_view,
             override_normal_view,
         });
@@ -3038,8 +3108,14 @@ impl Renderer {
         if let Some(spec) = m.def.splat {
             for (i, layer) in spec.layers.iter().enumerate() {
                 let views = self.materials[layer.index()].clone_views();
-                albedos[i] = views.albedo;
-                normals[i] = views.normal;
+                // A registered layer upload wins over the `TexId` slot; a
+                // `None` entry keeps it, so the procedural path is unchanged.
+                albedos[i] = m.splat_albedo_overrides[i]
+                    .clone()
+                    .unwrap_or_else(|| views.albedo.clone());
+                normals[i] = m.splat_normal_overrides[i]
+                    .clone()
+                    .unwrap_or_else(|| views.normal.clone());
             }
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -21,7 +21,10 @@
 //! `--preset landscape` swaps the courtyard for the photorealistic showcase:
 //! a [`rusty::terrain::Heightfield`] (extent 2000, amplitude 300, six octaves,
 //! ridge weight 0.6, a flattened spawn plaza) drawn as one splat-material mesh
-//! through the renderer's `add_splat_material`, a static mirror-still lake at
+//! through the renderer's `add_splat_material_layers` — the four layers sample
+//! the vendored CC0 PBR set (`assets/textures/`, credits in its `CREDITS.md`:
+//! leafy grass, aerial rocks, dirt and snow, an albedo plus an OpenGL normal
+//! each), a static mirror-still lake at
 //! 0.15·amplitude for the SSR to reflect, open-source CC0 glb models
 //! (`assets/models/`, credits in the packs' own `CREDITS.md`) placed by the
 //! seeded scatter of [`models`] — trees, rocks, grass tufts and bushes from
@@ -128,7 +131,7 @@ use rusty::render::particles::{ParticleSettings, ParticleSim};
 use rusty::render::post::{PostSettings, Tonemap};
 use rusty::render::profiler::{ProfileScope, Profiler};
 use rusty::render::raytrace::{self, TlasData};
-use rusty::render::renderer::{QualityPreset, Renderer, SplatSpec};
+use rusty::render::renderer::{QualityPreset, Renderer, SplatLayerTextures, SplatSpec};
 use rusty::render::sky::{self, SkySettings};
 use rusty::render::{Camera, Draw, Material, PointLightGpu, SceneView};
 use rusty::settings::{Control, SettingValue, Settings};
@@ -214,6 +217,11 @@ const LAND_AMPLITUDE: f32 = 300.0;
 /// Splat uv scale: ~200 ups per layer tile across the 4000-up map, matching
 /// the Sand layer's 192-up world tile.
 const LAND_SPLAT_UV_SCALE: f32 = 20.0;
+/// The vendored CC0 splat layers, in `[grass, rock, dirt, snow]` order: the
+/// `assets/textures/` file stems — each contributes a `_diff_1k.jpg` albedo
+/// and a `_nor_gl_1k.jpg` OpenGL normal (credits in that directory's
+/// `CREDITS.md`).
+const LAND_LAYER_FILES: [&str; 4] = ["leafy_grass", "aerial_rocks_01", "dirt", "snow_01"];
 /// The lake's surface height: 0.15 of the amplitude, the shore band.
 pub(crate) const LAND_WATER_Z: f32 = LAND_AMPLITUDE * 0.15;
 /// Lake centre: the flatten basin *is* the lake — the flat plaza disk is what
@@ -501,6 +509,24 @@ fn lake_builder() -> MeshBuilder {
     mb
 }
 
+/// Load one vendored terrain texture (`assets/textures/<file>`) through the
+/// asset server's file-texture seam and hand back its RGBA8 pixels for the
+/// splat-layer upload. Exits 2 when the file is missing or undecodable — the
+/// vendored set ships with the repo, like the model packs.
+fn terrain_layer_pixels(engine: &mut Engine, file: &str) -> (Vec<u8>, u32, u32) {
+    let path = format!(
+        "{}/../../assets/textures/{file}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let handle = engine.assets.load_png(&path).unwrap_or_else(|e| fail(&e));
+    let data = engine
+        .assets
+        .texture(handle)
+        .unwrap_or_else(|| fail(&format!("{path} did not resolve")))
+        .clone();
+    (data.rgba, data.width, data.height)
+}
+
 impl Demo {
     /// Build the landscape preset's scene: the heightfield terrain with its
     /// splat material, the static lake, the seeded scatter, the day sky with
@@ -530,10 +556,35 @@ impl Demo {
         let terrain_mesh = engine
             .renderer
             .add_mesh(GpuMesh::new(&device, &hf.build_mesh()));
-        let terrain_mat = engine.renderer.add_splat_material(
-            Material::new(TexId::Sand).splat(SplatSpec::terrain(LAND_SPLAT_UV_SCALE)),
+        // The four splat layers sample the vendored CC0 PBR set through the
+        // per-layer override seam; the neutral tints let the textures' own
+        // colours through (the procedural tints were colour stand-ins for
+        // TexIds that have no grass or snow variant).
+        let mut albedo_px: Vec<(Vec<u8>, u32, u32)> = Vec::with_capacity(4);
+        let mut normal_px: Vec<(Vec<u8>, u32, u32)> = Vec::with_capacity(4);
+        for slug in LAND_LAYER_FILES {
+            albedo_px.push(terrain_layer_pixels(engine, &format!("{slug}_diff_1k.jpg")));
+            normal_px.push(terrain_layer_pixels(
+                engine,
+                &format!("{slug}_nor_gl_1k.jpg"),
+            ));
+        }
+        let layers = SplatLayerTextures {
+            albedo: core::array::from_fn(|i| {
+                Some((albedo_px[i].0.as_slice(), albedo_px[i].1, albedo_px[i].2))
+            }),
+            normal: core::array::from_fn(|i| {
+                Some((normal_px[i].0.as_slice(), normal_px[i].1, normal_px[i].2))
+            }),
+        };
+        let terrain_mat = engine.renderer.add_splat_material_layers(
+            Material::new(TexId::Sand).splat(SplatSpec {
+                tints: [[1.0, 1.0, 1.0, 1.0]; 4],
+                ..SplatSpec::terrain(LAND_SPLAT_UV_SCALE)
+            }),
             &hf.splat_rgba(),
             hf.config().grid as u32,
+            layers,
         );
 
         // ---- water --------------------------------------------------------

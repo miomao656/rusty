@@ -52,7 +52,10 @@
 //!   splat-weight queries over a PCG32-seeded fbm/ridged field, plus a
 //!   shared-vertex mesh output for the renderer. The renderer's splat path
 //!   (`Material::splat` + `Renderer::add_splat_material`) draws it with four
-//!   blended, normal-mapped layers from a CPU-generated weights texture.
+//!   blended, normal-mapped layers from a CPU-generated weights texture;
+//!   `Renderer::add_splat_material_layers` replaces any layer's `TexId`
+//!   slot with uploaded file-texture bytes (the default `None` layers keep
+//!   the procedural path byte-identical).
 //! - [`vegetation`] seeded procedural scatter over a [`terrain::Heightfield`]:
 //!   tree/grass/rock instance plans honouring height, slope and water-line
 //!   rules, merged world-space meshes per kind for the renderer (no

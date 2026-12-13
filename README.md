@@ -36,7 +36,7 @@ engine/
     raytracing/         CPU ray-traced shadows and reflections
     demo/               the showcase: every technology at once
     plugin_demo/        the plugin seam, end to end (pass + loader + system)
-  assets/               logo, sample scenes and imported content
+  assets/               logo, sample scenes, vendored models + terrain textures (credits per pack)
   scenes/               RON scene files
   docs/                 architecture, ADRs, subsystems and the surface specs
   tools/                logo generator
