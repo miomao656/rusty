@@ -33,13 +33,14 @@
 //! SSR, TAA, DoF, bloom, FXAA. The water is a static quad, not walk's
 //! animated sine grid: SSR needs a stable reflector, and the showcase reads
 //! as a still frame. The models merge into one draw per (kind × node name);
-//! the packs' authored content is bound through the renderer's material
-//! seams — forest.glb's atlas texture as the forest-tree material's override
-//! albedo, nature.glb's `COLOR_0` as per-vertex colours multiplied into the
-//! albedo (see [`models`]) — with engine TexId materials tinted per kind as
-//! the fallback where a pack authors nothing; the tree, grass and bush
-//! materials carry the flag-gated wind sway the scene shader's vertex stage
-//! reads, so the foliage drifts with the sim clock while the rocks stay put.
+//! nature.glb's `COLOR_0` is bound as per-vertex colours multiplied into the
+//! albedo (see [`models`]); forest.glb's atlas image is a tint/shade ramp,
+//! not picture art, and stays unbound — its kinds take the engine TexId
+//! tints; the tree, grass and bush materials carry the flag-gated wind sway
+//! the scene shader's vertex stage reads, so the foliage drifts with the sim
+//! clock while the rocks stay put. The pose sits at mid-distance to the
+//! model cluster — close enough that canopies read as canopies, far enough
+//! that they are not close-up shards.
 //! No colliders are added, since the demo has no player to collide with.
 //!
 //! # What each technology is doing here
@@ -294,7 +295,13 @@ impl Preset {
                 Vec3::new(360.0, 140.0, 190.0),
             ),
             Self::Landscape => (
-                Vec3::new(-1190.0, 580.0, 300.0),
+                // Mid-distance: eye→target 1450 ups ≈ 2.6x the old
+                // beside-the-cluster eye→cluster distance, so the canopies
+                // project at 40–120 px rows in the probe box
+                // (`landscape_renders_nature_colors_and_canopy_range`) and
+                // the eye stays ≥150 ups clear of any instance (tree tops
+                // reach ≤450 ups; the eye is at 656).
+                Vec3::new(-611.0, 1314.0, 656.0),
                 Vec3::new(-1450.0, 250.0, 140.0),
             ),
         }

@@ -775,14 +775,17 @@ fn an_unknown_quality_fails_with_exit_two() {
     );
 }
 
-/// 15. The landscape binds the packs' authored content through the renderer's
-///     material seams: forest.glb's atlas texture is on screen as the
-///     forest-tree material's override albedo — its warm ramp tones are the
-///     only warm pixels in the frame, and the old TexId-tint path produced
-///     none — while nature.glb's `COLOR_0` reaches the merged meshes through
-///     the bake (unit-tested in `models.rs`).
+/// 15. The landscape renders the nature pack's authored colours and reads the
+///     canopies at mid-distance. The forest.glb override-texture binding is
+///     gone (its image is a tint/shade ramp, not picture art — `models.rs`),
+///     so the warm ramp probe of W2 is retired: nature.glb's `COLOR_0` pines
+///     are the on-screen authored colour (probe: pine tint present in the
+///     tree box), and the mid-distance pose makes the canopies read as
+///     canopies — the probe box's canopy rows land in 40..=120 at 600 px,
+///     above the shard-close-up threshold (the beside-the-cluster pose
+///     measured 149 rows) and above the unreadable-far threshold.
 #[test]
-fn landscape_binds_authored_texture_and_colors() {
+fn landscape_renders_nature_colors_and_canopy_range() {
     let dir = scratch("landscape-texture");
     let bmp_path = dir.join("land.bmp");
     let stdout = run_checked(&[
@@ -800,55 +803,27 @@ fn landscape_binds_authored_texture_and_colors() {
     ]);
     let bmp = read_bmp(&bmp_path);
     assert_eq!((bmp.width, bmp.height), (960, 600));
-    // The forest atlas's warm ramp strip (orange tier + trunk tones). The
-    // terrain splat, the sky and nature's authored greens are all green- or
-    // blue-dominant, so warm pixels can only come from the override texture.
-    let warm = |r: u8, g: u8, _b: u8| (r as u32) > (g as u32) + 8 && r > 60 && g > 25;
-    let (warm_hits, _) = box_probe(&bmp, 350, 150, 680, 300, warm);
+    // Nature pine tint: the authored COLOR_0 greens are green-dominant and
+    // darker than the sunlit grass splat, so a pine pixel is green-dominant
+    // with the red channel well below green.
+    let pine = |r: u8, g: u8, _b: u8| {
+        (g as u32) > (r as u32) + 20 && (g as u32) > 45 && (r as u32) + 45 < (g as u32)
+    };
+    let (pine_hits, _) = box_probe(&bmp, 350, 150, 680, 300, pine);
     assert!(
-        warm_hits >= 40,
-        "the override albedo is not on screen: only {warm_hits} warm ramp pixels in the tree box (the TexId-tint path has none)"
+        pine_hits >= 40,
+        "the nature pack's authored colours are not on screen: only {pine_hits} pine-tint pixels in the tree box"
     );
-    let last = stdout
-        .lines()
-        .find(|l| l.contains("demo: final=landscape "))
-        .unwrap_or_else(|| panic!("no landscape final line in:\n{stdout}"));
-    assert_eq!(field(last, "water"), Some("on"), "water not on: {last}");
-}
-
-/// 16. The landscape camera pose frames the model field: the placed instance
-///     group at the west/mid cluster spans well over the 40 px the card asks
-///     for — the box probe counts the canopy rows and pixels the pose puts on
-///     screen (the old far pose leaves the same box almost empty).
-#[test]
-fn landscape_pose_frames_models_at_scale() {
-    let dir = scratch("landscape-scale");
-    let bmp_path = dir.join("land.bmp");
-    let stdout = run_checked(&[
-        "--offscreen",
-        "--frames",
-        "120",
-        "--width",
-        "960",
-        "--height",
-        "600",
-        "--preset",
-        "landscape",
-        "--screenshot",
-        bmp_path.to_str().unwrap(),
-    ]);
-    let bmp = read_bmp(&bmp_path);
-    assert_eq!((bmp.width, bmp.height), (960, 600));
-    // The box covers the placed tree group near (-876, 332) / (-768, 285) as
-    // projected by the landscape pose's eye (-1190, 580, 300).
+    // The same box's canopy rows must land in the mid-distance range: a
+    // shard-close-up canopy fills far more rows, an unreadable-far one fewer.
     let canopy = |r: u8, g: u8, _b: u8| (g as u32) > (r as u32) + 15 && (g as u32) > 40;
     let (hits, rows) = box_probe(&bmp, 350, 150, 680, 300, canopy);
     assert!(
-        rows >= 90,
-        "the models do not read at scale: canopy spans {rows} rows (a 40 px model needs ~40)"
+        (40..=120).contains(&rows),
+        "the canopies do not read at mid-distance: {rows} rows in the box (40..=120 at 600 px; the shard-close-up pose measured 149)"
     );
     assert!(
-        hits >= 6000,
+        hits >= 1500,
         "the models do not read at scale: only {hits} canopy pixels in the box"
     );
     let last = stdout

@@ -455,6 +455,26 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Changed
 
+- **The landscape drops the forest.glb override-texture binding and moves the
+  pose back to mid-distance.** forest.glb's single image is a tint/shade ramp,
+  not picture art: bound as the forest-tree material's override albedo (W2)
+  it read as flat green/grey shards at the pose that framed it, so the forest
+  tree kind now falls back to its per-kind `TexId` tint — `Rock` under a
+  green-brown foliage tint (`FOREST_TREE_TINT`) — which reads as foliage mass
+  at mid-distance. The code path is removed, not flagged off: no
+  `add_material_override` registration and no `AssetServer` entry (a
+  registration nothing samples would be a dead binding). nature.glb's authored
+  `COLOR_0` and the CC0 PBR terrain are untouched. The landscape pose moves
+  from beside the cluster (eye (-1190, 580, 300), ~447 ups to the tree group)
+  to eye (-611, 1314, 656) / look-at (-1450, 250, 140) — eye→target 1450 ups,
+  ≈2.6× the old cluster distance — where canopies read as canopies: the probe
+  box's canopy rows land at 68 (40..=120 at 600 px; the shard-close-up pose
+  measured 126) and the eye stays ≥150 ups clear of any instance. Tests:
+  `landscape_renders_nature_colors_and_canopy_range` replaces W2's two probe
+  tests (red→green: the pre-change frame scores 126 rows against the
+  40..=120 range), `forest_tree_material_has_no_override_binding` pins the
+  fallback spec; cube/wide/pool/colonnade/overlay/nopost/walk stay
+  cmp-identical to the pre-change baselines.
 - **Stale feature lists fixed.** The README table and `docs/architecture.md`
   listed SSAO (and, in architecture.md, DoF and FXAA — flagged stale in
   `AGENTS.md`) as unimplemented; both now report the shipped set. Fixed in

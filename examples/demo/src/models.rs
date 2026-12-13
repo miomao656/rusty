@@ -31,19 +31,22 @@
 //!
 //! Both plans are pure and seeded, so two runs place bit-equal instances.
 //!
-//! # Materials — authored content wins
+//! # Materials — authored content wins where it is art
 //!
 //! Each pack's authored content is bound through the engine's material seams
 //! instead of being approximated by a tint:
 //!
-//! - **forest.glb** carries one atlas image (`forest_texture`); every mesh's
-//!   `TEXCOORD_0` indexes a region of it. The image is registered in the
-//!   [`rusty::asset::AssetServer`] (the V2 seam, so the pack's texture is a
-//!   first-class engine asset) and the same bytes are uploaded as the
-//!   override albedo of the forest-tree material through
-//!   [`rusty::render::renderer::Renderer::add_material_override`] — native
-//!   resolution, no upscale: the atlas is 1024² and the trees bake at 90–150
-//!   ups, so the texel density stays at what the pack authors.
+//! - **forest.glb** carries one atlas image, but it is a tint/shade ramp, not
+//!   picture art: bound as the forest-tree material's override albedo (as W2
+//!   did) it reads as flat green/grey shards at any distance the camera can
+//!   frame. The binding is **removed** — the code path is gone, not flagged
+//!   off, and the image is no longer registered in the
+//!   [`rusty::asset::AssetServer`] either (a registration nothing samples
+//!   would be a dead binding) — and the forest tree kind falls back to its
+//!   per-kind `TexId` tint like the tufts: [`TexId::Rock`] under a green-brown
+//!   foliage tint ([`FOREST_TREE_TINT`]), which reads as foliage mass at
+//!   mid-distance. The mesh's own `TEXCOORD_0` atlas regions then sample the
+//!   Rock texture as generic grain.
 //! - **nature.glb** carries no image; its `COLOR_0` arrives per vertex. The
 //!   colours ride the demo bake: [`prepare`] copies [`GltfMesh::colors`] into
 //!   the [`Prepared`] record and [`bake`] writes them through
@@ -52,14 +55,14 @@
 //!   because the demo never goes through the asset loader's mesh path — it
 //!   parses the packs and bakes world-space geometry directly.
 //!
-//! Where a pack authors content for a kind, the material tint goes neutral so
-//! the authored colour or texture is the colour; the W1 tint table is the
-//! fallback for the instances that have no authored content of their own
-//! (the forest grass and bush tufts, whose atlas region we do not bind):
+//! Where a pack authors art for a kind, the material tint goes neutral so the
+//! authored colour is the colour; the W1 tint table is the fallback for the
+//! kinds whose pack authors nothing usable (nature's `COLOR_0` is the only
+//! authored content bound — the forest ramp is not):
 //!
 //! | kind  | pack   | texture                  | tint           | rough | wind    |
 //! |-------|--------|--------------------------|----------------|-------|---------|
-//! | tree  | forest | override: `forest_texture`| neutral        | 0.95  | 2.5/1.1 |
+//! | tree  | forest | Rock                     | green-brown    | 0.95  | 2.5/1.1 |
 //! | tree  | nature | Rock                     | neutral (COLOR_0) | 0.95  | 2.5/1.1 |
 //! | rock  | both   | Rock                     | neutral        | 0.90  | —       |
 //! | grass | forest | Sand                     | green tint     | 0.95  | 5.0/1.7 |
@@ -103,7 +106,6 @@
 //! pack fails that test, not the frame.
 
 use rusty::Engine;
-use rusty::asset::TextureData;
 use rusty::asset::texture::TexId;
 use rusty::math::{Mat4, Vec3, Vec4, lerp};
 use rusty::render::Material;
@@ -142,6 +144,12 @@ const ROCK_TARGET: usize = 20;
 const GRASS_TARGET: usize = 320;
 /// Bushes taken from plan B's grass scatter.
 const BUSH_TARGET: usize = 12;
+
+/// The forest tree kind's foliage tint: green-brown Rock, the W1 fallback
+/// shape. forest.glb's atlas image is a tint/shade ramp, not picture art (the
+/// module doc records the removal), so the kind takes the tint like the tufts
+/// and reads as foliage mass at mid-distance.
+const FOREST_TREE_TINT: [f32; 4] = [0.32, 0.42, 0.24, 1.0];
 
 /// Tree node names, in placement-cycling order: forest pack first, then
 /// nature's pines (both variants) and palms. 25 names.
@@ -396,6 +404,17 @@ fn target_height(range: (f32, f32), inst: &Instance) -> f32 {
     lerp(range.0, range.1, t)
 }
 
+/// The forest tree kind's material: the W1 fallback shape — Rock under the
+/// green-brown foliage tint, no override hookup. forest.glb's atlas image is
+/// a tint/shade ramp, not picture art (module doc), so the kind never binds
+/// it; the unit test pins the spec.
+fn forest_tree_material() -> Material {
+    Material::new(TexId::Rock)
+        .tinted(FOREST_TREE_TINT)
+        .rough(0.95)
+        .wind(2.5, 1.1)
+}
+
 /// Bake one instance of one prepared mesh into `mb`: yaw about +Z, uniform
 /// scale `target / prepared.height`, seat point on `inst.pos`. The glTF
 /// winding is kept as-is — CCW-outward, the engine's front-face convention.
@@ -460,39 +479,10 @@ pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
     let bushes = &plan_b.grass[..BUSH_TARGET.min(plan_b.grass.len())];
     let tufts = &plan_b.grass[bushes.len()..];
 
-    // ---- materials: authored content wins (see module doc) ---------------
-    // forest.glb's one atlas image: registered in the asset server so the
-    // pack's texture is a first-class engine asset, and the same bytes are
-    // uploaded as the forest-tree material's override albedo — the forest
-    // trees' UVs index the atlas, so they render as authored. nature.glb
-    // carries no image; its COLOR_0 rides the bake's vertex colours.
-    let forest_img = forest.images.first().unwrap_or_else(|| {
-        crate::fail(&format!(
-            "{FOREST_GLB}: no image for the authored-texture binding"
-        ))
-    });
-    engine.assets.add_bytes_texture(
-        &forest_img.name,
-        TextureData {
-            width: forest_img.width,
-            height: forest_img.height,
-            rgba: forest_img.rgba.clone(),
-            has_alpha: forest_img.rgba.chunks(4).any(|px| px[3] != 255),
-            // PNG is sRGB by specification.
-            srgb: true,
-        },
-    );
-    // The tint goes neutral wherever the pack authors the kind's colour
-    // (vertex colours) or texture (the override); the W1 tint table stays as
-    // the fallback for the forest tufts, whose atlas region we do not bind.
-    let tree_forest_mat = engine.renderer.add_material_override(
-        Material::new(TexId::Rock)
-            .override_albedo()
-            .rough(0.95)
-            .wind(2.5, 1.1),
-        Some((&forest_img.rgba, forest_img.width, forest_img.height)),
-        None,
-    );
+    // ---- materials: authored content wins where it is art (see module doc) -
+    // nature.glb's COLOR_0 rides the bake's vertex colours; forest.glb's
+    // image is a ramp and stays unbound, so its kinds take the tint table.
+    let tree_forest_mat = engine.renderer.add_material(forest_tree_material());
     let tree_nature_mat = engine
         .renderer
         .add_material(Material::new(TexId::Rock).rough(0.95).wind(2.5, 1.1));
@@ -677,6 +667,27 @@ mod tests {
             mb2.vertices[0].color,
             [1.0, 1.0, 1.0, 1.0],
             "a colourless mesh must bake white"
+        );
+    }
+
+    /// The forest tree kind falls back to the per-kind tint with no override
+    /// hookup: forest.glb's image is a ramp (module doc), so the kind is plain
+    /// Rock under the foliage tint — the W2 override binding is removed, not
+    /// flagged off, and nothing registers the pack's image.
+    #[test]
+    fn forest_tree_material_has_no_override_binding() {
+        let mat = forest_tree_material();
+        assert_eq!(
+            mat,
+            Material::new(TexId::Rock)
+                .tinted(FOREST_TREE_TINT)
+                .rough(0.95)
+                .wind(2.5, 1.1),
+            "the forest tree material is not the tint fallback"
+        );
+        assert_eq!(
+            mat.overrides, None,
+            "the ramp-texture override is still bound"
         );
     }
 }
