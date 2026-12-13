@@ -1,20 +1,25 @@
-//! The renderer: shadow pass, sky, lit scene, post-processing.
+//! The renderer: shadow pass, sky, lit scene, velocity buffer, post-processing.
 //!
 //! One frame is a fixed sequence of GPU passes:
 //! 1. directional shadow map (depth only, 2048²),
 //! 2. the single-sample depth pre-pass (only when DoF, SSAO or SSR runs),
-//! 3. the procedural sky and the lit scene in one MSAA pass,
+//! 3. the procedural sky and the lit scene in one MSAA pass — the pass also
+//!    resolves a velocity buffer (screen-space motion vectors) the TAA
+//!    resolve reprojects with,
 //! 4. the DoF gather, the SSAO occlusion multiply and the SSR ray march
-//!    when enabled,
+//!    when enabled, then the TAA resolve when [`Renderer::taa_enabled`] is
+//!    on (per-frame sub-pixel jitter on the view-projection, velocity
+//!    reprojection with a neighborhood clamp and history accumulation),
 //! 5. bloom extract + blur + ACES composite (+ FXAA resolve) into the
 //!    swapchain.
 //!
 //! The HUD is drawn afterwards by [`crate::render::overlay`].
 
 use crate::asset::texture::{TexId, TextureData};
-use crate::math::{Mat4, Vec3};
+use crate::math::{Mat4, Vec2, Vec3};
 use crate::render::backend::{Camera, Gpu};
 use crate::render::mesh::{GpuMesh, Vertex, vertex_layout};
+use crate::render::post::taa_jitter_offset;
 use crate::render::sky::{SkySettings, build_irradiance, build_prefiltered};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -183,6 +188,10 @@ pub struct CameraUniform {
     pub fog: [f32; 4],
     pub time_res: [f32; 4],
     pub light_count: [u32; 4],
+    /// The previous frame's (jittered) view-projection; the velocity
+    /// output reprojects through it, so the motion vector carries camera
+    /// motion and the per-draw translation delta alike.
+    pub prev_view_proj: [f32; 16],
 }
 
 /// Slots in the light array. `scene.wgsl` loops `light_count` over exactly
@@ -344,6 +353,84 @@ pub struct SsrParams {
     pub far: f32,
 }
 
+/// TAA uniform block, mirrored in WGSL (`taa.wgsl`). The field order must
+/// match exactly; the block is 16 bytes, 16-aligned.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct TaaParams {
+    pub resolution: [f32; 2],
+    /// Weight of the current frame in the history blend: `1 / min(frame,
+    /// TAA_ACCUM_RAMP)`, so frame one is the untouched current image.
+    pub accumulation: f32,
+    pub _pad0: f32,
+}
+
+/// Per-draw velocity block, mirrored in WGSL (`DrawVelocity` in
+/// `scene.wgsl`), bound through a dynamic offset in the scene pass.
+/// `velocity.xyz` is the draw's world-space translation velocity in units
+/// per second (zero for static draws), `velocity.w` the frame's dt. The
+/// 256-byte stride keeps every dynamic offset aligned on every backend.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct DrawVelocity {
+    pub velocity: [f32; 4],
+}
+
+/// The velocity buffer's per-draw stride in bytes (256 keeps the dynamic
+/// offsets aligned wherever the adapter asks) and the draw capacity.
+const VELOCITY_STRIDE: u64 = 256;
+const VELOCITY_MAX_DRAWS: usize = 2048;
+
+/// The TAA accumulation ramp: the history weight settles at
+/// `1 / TAA_ACCUM_RAMP` and holds. Eight frames is the decision record's
+/// default.
+const TAA_ACCUM_RAMP: u64 = 8;
+
+/// Per-draw world velocity clamp, units per second: a degenerate dt would
+/// otherwise divide a sub-unit delta into an unbounded velocity.
+const MAX_DRAW_VELOCITY: f32 = 100_000.0;
+
+/// Apply a sub-pixel NDC translation to a view-projection, the TAA jitter.
+///
+/// The offset lands in clip space as `clip.xy += ndc * clip.w`, which is
+/// exactly an NDC translation: every consumer of the returned matrix (the
+/// camera uniform, the inverse, the shadow fit's inputs, the velocity
+/// reprojection) sees the same jittered projection, consistent by
+/// construction. Pure so a test can assert the NDC shift directly.
+#[must_use]
+pub fn jitter_view_proj(vp: Mat4, ndc_x: f32, ndc_y: f32) -> Mat4 {
+    let mut m = vp.m;
+    for c in 0..4 {
+        let w = m[c * 4 + 3];
+        m[c * 4] += ndc_x * w;
+        m[c * 4 + 1] += ndc_y * w;
+    }
+    Mat4 { m }
+}
+
+/// Decode one half-float (IEEE 754 binary16) bit pattern, the velocity
+/// buffer's `Rg16Float` channels. Subnormals decode through their exact
+/// value (`man * 2^-24`); normals and infinities through the exponent
+/// rebias; a half NaN stays a (widened) NaN.
+fn half_to_f32(bits: u16) -> f32 {
+    let b = u32::from(bits);
+    let sign = (b & 0x8000) << 16;
+    let exp = (b >> 10) & 0x1f;
+    let man = b & 0x3ff;
+    if exp == 0 {
+        if man == 0 {
+            return f32::from_bits(sign);
+        }
+        let mag = (man as f32) * (2.0f32).powi(-24);
+        return if sign != 0 { -mag } else { mag };
+    }
+    if exp == 31 {
+        return f32::from_bits(sign | 0x7f80_0000 | (man << 13));
+    }
+    let e = exp + 127 - 15;
+    f32::from_bits(sign | (e << 23) | (man << 13))
+}
+
 /// Shadow uniform block, mirrored in WGSL.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -437,9 +524,59 @@ pub struct Renderer {
     pub ssr_layout: wgpu::BindGroupLayout,
     pub ssr_buffer: wgpu::Buffer,
     pub ssr_bind_group: wgpu::BindGroup,
+    pub taa_layout: wgpu::BindGroupLayout,
     /// Whether the post chain currently reads the SSR output; like
     /// `post_dof_state`, the bind groups are rebuilt once per flip.
     post_ssr_state: bool,
+    /// The velocity buffer: screen-space motion vectors (Rg16Float — the
+    /// 16-bit format the MSAA pass can resolve; the motion values are small
+    /// UV offsets, so half precision is ample) the scene pass writes and the
+    /// TAA resolve reprojects with. Always written — the colour path never
+    /// reads it, so a TAA-off frame is pixel-identical to the pre-TAA path.
+    pub velocity_texture: wgpu::Texture,
+    pub velocity_view: wgpu::TextureView,
+    pub msaa_velocity_texture: wgpu::Texture,
+    pub msaa_velocity_view: wgpu::TextureView,
+    /// Per-draw velocity uniforms, uploaded each frame and bound through a
+    /// dynamic offset in the scene pass.
+    velocity_buffer: wgpu::Buffer,
+    velocity_bind_group: wgpu::BindGroup,
+    /// CPU scratch for the per-frame velocity upload.
+    velocity_scratch: Vec<DrawVelocity>,
+    /// The previous frame's draw list, for matching draws to compute the
+    /// per-draw translation delta.
+    prev_draws: Vec<Draw>,
+    /// The previous frame's (jittered) view-projection; `None` before the
+    /// first frame, where the velocity is zero by construction.
+    last_vp: Option<Mat4>,
+    /// The previous frame's `SceneView::time`, for the velocity dt.
+    last_time: f32,
+    /// Whether the temporal resolve runs. Mirrors `PostSettings::taa_enabled`;
+    /// off by default, so the pre-TAA frame stays the baseline.
+    pub taa_enabled: bool,
+    /// Jitter amplitude scale in texels; mirrors `PostSettings::taa_jitter`.
+    /// 0 disables the sub-pixel motion (the resolve still runs).
+    pub taa_jitter: f32,
+    /// The frame counter the jitter sequence and the accumulation ramp read;
+    /// advances only while TAA runs, so an off frame is bit-identical to the
+    /// pre-TAA path.
+    taa_frame: u64,
+    /// The TAA output the bloom/composite read when the resolve runs.
+    pub taa_texture: wgpu::Texture,
+    pub taa_view: wgpu::TextureView,
+    /// The history ping-pong: the resolve reads one and writes the other
+    /// (beside the `taa_view` output), swapping every frame.
+    taa_history: [wgpu::Texture; 2],
+    taa_history_views: [wgpu::TextureView; 2],
+    taa_phase: usize,
+    pub taa_pipeline: wgpu::RenderPipeline,
+    taa_buffer: wgpu::Buffer,
+    /// One bind group per history phase (the group binds the textures the
+    /// pass reads); rebuilt on every post-chain flip and on resize.
+    taa_bind_groups: Vec<wgpu::BindGroup>,
+    /// Whether the post chain currently reads the TAA output; like
+    /// `post_dof_state`, the bind groups are rebuilt once per flip.
+    post_taa_state: bool,
     pub depth_view: wgpu::TextureView,
     pub font_view: wgpu::TextureView,
     pub font_sampler: wgpu::Sampler,
@@ -847,6 +984,24 @@ impl Renderer {
             entries: &material_entries,
         });
 
+        // The per-draw velocity group: one dynamic-offset uniform slot,
+        // bound in the scene pass at a 256-byte stride (the alignment every
+        // backend's `min_uniform_buffer_offset_alignment` allows). Created
+        // here because the scene pipeline below references it.
+        let velocity_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("velocity layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: Some(std::num::NonZeroU64::new(16).unwrap()),
+                },
+                count: None,
+            }],
+        });
+
         // ---- shadow map ---------------------------------------------------
         let shadow_texture = gpu.depth_texture(shadow_size, shadow_size, 1);
         let shadow_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1167,7 +1322,11 @@ impl Renderer {
             layout: Some(
                 &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("scene layout"),
-                    bind_group_layouts: &[Some(&global_layout), Some(&material_layout)],
+                    bind_group_layouts: &[
+                        Some(&global_layout),
+                        Some(&material_layout),
+                        Some(&velocity_layout),
+                    ],
                     immediate_size: 0,
                 }),
             ),
@@ -1181,22 +1340,31 @@ impl Renderer {
                 module: &scene_module,
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::SrcAlpha,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
                     }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                    Some(wgpu::ColorTargetState {
+                        // The velocity attachment: written unblended, resolved
+                        // to the single-sample velocity buffer.
+                        format: wgpu::TextureFormat::Rg16Float,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                ],
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
@@ -1330,11 +1498,21 @@ impl Renderer {
                 module: &sky_module,
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        // The sky shares the scene pass, whose attachments now
+                        // include the velocity buffer; the sky writes a zero
+                        // motion vector to match the pass layout.
+                        format: wgpu::TextureFormat::Rg16Float,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                ],
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
@@ -1800,6 +1978,168 @@ impl Renderer {
             ],
         });
 
+        // ---- TAA + velocity resources ------------------------------------
+        // The velocity buffer: screen-space motion vectors, written by the
+        // scene pass's MSAA attachment and resolved here (single sample,
+        // sampleable by the TAA resolve and copyable for the tests).
+        let velocity_texture =
+            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rg16Float, 1);
+        let velocity_view = velocity_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let msaa_velocity_texture = gpu.color_texture(
+            size.width,
+            size.height,
+            wgpu::TextureFormat::Rg16Float,
+            gpu.msaa_samples,
+        );
+        let msaa_velocity_view =
+            msaa_velocity_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // The TAA output the bloom/composite read, and the history
+        // ping-pong the resolve alternates between.
+        let taa_texture =
+            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
+        let taa_view = taa_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let taa_history = [
+            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1),
+            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1),
+        ];
+        let taa_history_views = [
+            taa_history[0].create_view(&wgpu::TextureViewDescriptor::default()),
+            taa_history[1].create_view(&wgpu::TextureViewDescriptor::default()),
+        ];
+        // The per-draw velocity uniforms: one 256-byte slot per draw, bound
+        // through a dynamic offset (the layout is created above, beside the
+        // scene pipeline that references it).
+        let velocity_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("velocity"),
+            size: VELOCITY_STRIDE * VELOCITY_MAX_DRAWS as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let velocity_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("velocity"),
+            layout: &velocity_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                // A dynamic-offset uniform binds a `min_binding_size` window,
+                // not the whole buffer (the whole 512 KiB would exceed the
+                // `max_uniform_buffer_binding_size` limit). The per-draw
+                // offset is supplied at `set_bind_group`.
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &velocity_buffer,
+                    offset: 0,
+                    size: Some(std::num::NonZeroU64::new(16).unwrap()),
+                }),
+            }],
+        });
+        let velocity_scratch = vec![DrawVelocity { velocity: [0.0; 4] }; VELOCITY_MAX_DRAWS];
+        // The TAA group: params, the flip-chain input, the velocity buffer,
+        // the history the pass reads, and the sampler. One group per phase.
+        let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("taa layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let taa_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("taa params"),
+            size: std::mem::size_of::<TaaParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let taa_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("taa shaders"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "shaders/taa.wgsl"
+            ))),
+        });
+        let taa_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("taa"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("taa layout"),
+                    bind_group_layouts: &[Some(&taa_layout)],
+                    immediate_size: 0,
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &taa_module,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &taa_module,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                ],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: pipeline_cache.as_ref(),
+        });
+
         let mut renderer = Renderer {
             gpu,
             scene_pipeline,
@@ -1866,6 +2206,29 @@ impl Renderer {
             ssr_buffer,
             ssr_bind_group,
             post_ssr_state: false,
+            taa_layout,
+            velocity_texture,
+            velocity_view,
+            msaa_velocity_texture,
+            msaa_velocity_view,
+            velocity_buffer,
+            velocity_bind_group,
+            velocity_scratch,
+            prev_draws: Vec::new(),
+            last_vp: None,
+            last_time: 0.0,
+            taa_enabled: false,
+            taa_jitter: 1.0,
+            taa_frame: 0,
+            taa_texture,
+            taa_view,
+            taa_history,
+            taa_history_views,
+            taa_phase: 0,
+            taa_pipeline,
+            taa_buffer,
+            taa_bind_groups: Vec::new(),
+            post_taa_state: false,
             depth_view,
             font_view,
             font_sampler,
@@ -1906,6 +2269,10 @@ impl Renderer {
             let bind_group = renderer.material_bind_group(&renderer.materials[i]);
             renderer.materials[i].bind_group = Some(bind_group);
         }
+
+        // Every post bind group — including the two TAA phase groups — is
+        // rebuilt once here, so they all exist before the first frame.
+        renderer.rebuild_post_bind_group();
 
         renderer
     }
@@ -2169,6 +2536,56 @@ impl Renderer {
         self.ssr_view = self
             .ssr_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        // The velocity buffer and the TAA targets follow the swapchain; the
+        // history ping-pong is recreated with them, and the accumulation
+        // ramp restarts so the first frame after a resize is the untouched
+        // current image (the old history is gone with the old size).
+        self.velocity_texture = self.gpu.color_texture(
+            self.size.width,
+            self.size.height,
+            wgpu::TextureFormat::Rg16Float,
+            1,
+        );
+        self.velocity_view = self
+            .velocity_texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        self.msaa_velocity_texture = self.gpu.color_texture(
+            self.size.width,
+            self.size.height,
+            wgpu::TextureFormat::Rg16Float,
+            self.gpu.msaa_samples,
+        );
+        self.msaa_velocity_view = self
+            .msaa_velocity_texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        self.taa_texture = self.gpu.color_texture(
+            self.size.width,
+            self.size.height,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+        );
+        self.taa_view = self
+            .taa_texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        self.taa_history = [
+            self.gpu.color_texture(
+                self.size.width,
+                self.size.height,
+                wgpu::TextureFormat::Rgba16Float,
+                1,
+            ),
+            self.gpu.color_texture(
+                self.size.width,
+                self.size.height,
+                wgpu::TextureFormat::Rgba16Float,
+                1,
+            ),
+        ];
+        self.taa_history_views = [
+            self.taa_history[0].create_view(&wgpu::TextureViewDescriptor::default()),
+            self.taa_history[1].create_view(&wgpu::TextureViewDescriptor::default()),
+        ];
+        self.taa_frame = 0;
         self.msaa_texture = self.gpu.color_texture(
             self.size.width,
             self.size.height,
@@ -2243,7 +2660,10 @@ impl Renderer {
         let device = self.gpu.device.clone();
         let buffer = self.post_buffer.clone();
         let sampler = self.materials[0].sampler.clone();
-        let scene = if self.ssr_enabled {
+        let scene = if self.taa_enabled {
+            // The post chain reads the TAA resolve's output when it runs.
+            self.taa_view.clone()
+        } else if self.ssr_enabled {
             // The post chain reads the SSR output when SSR runs.
             self.ssr_view.clone()
         } else if self.ssao_enabled {
@@ -2290,6 +2710,55 @@ impl Renderer {
         self.post_bind_bloom_a = make("post bloom a", &bloom_a, &bloom_a);
         self.post_bind_bloom_b = make("post bloom b", &bloom_b, &bloom_b);
         self.fxaa_bind_group = make("post fxaa", &fxaa, &bloom_a);
+        // The TAA resolve reads the same flip chain the post chain reads
+        // with TAA off, plus the velocity buffer and one history slot per
+        // phase (the group binds what the pass reads; the pass writes the
+        // other slot beside the `taa_view` output).
+        let taa_current = if self.ssr_enabled {
+            self.ssr_view.clone()
+        } else if self.ssao_enabled {
+            self.ssao_view.clone()
+        } else if self.dof_enabled {
+            self.dof_view.clone()
+        } else {
+            self.scene_view.clone()
+        };
+        let taa_layout = self.taa_layout.clone();
+        let taa_buffer = self.taa_buffer.clone();
+        let velocity_view = self.velocity_view.clone();
+        self.taa_bind_groups = [0usize, 1]
+            .into_iter()
+            .map(|phase| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("taa"),
+                    layout: &taa_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: taa_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&taa_current),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&velocity_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(
+                                &self.taa_history_views[phase],
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(&sampler),
+                        },
+                    ],
+                })
+            })
+            .collect();
         // DoF reads the raw scene — not the post chain's input — and the
         // pre-pass depth.
         let raw_scene = self.scene_view.clone();
@@ -2593,6 +3062,76 @@ impl Renderer {
         Some(self.readback(&texture, self.size.width, self.size.height))
     }
 
+    /// Read the velocity buffer back as flat `x, y` pairs in UV units, one
+    /// pair per texel, row-major. The buffer is `Rg16Float`, so each channel
+    /// is decoded from its half-float bits. The velocity-content tests use
+    /// it.
+    pub fn readback_velocity(&mut self) -> Option<Vec<f32>> {
+        let texture = self.velocity_texture.clone();
+        let width = self.size.width;
+        let height = self.size.height;
+        // Rg16Float is four bytes a texel; the row stride pads to 256 as the
+        // copy requires.
+        let bytes_per_row = (width * 4).div_ceil(256) * 256;
+        let size = (bytes_per_row * height) as u64;
+        let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("velocity readback"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("velocity readback encoder"),
+            });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.gpu.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let _ = receiver.recv();
+        let mapped = slice.get_mapped_range().expect("mapped velocity buffer");
+        let mut out = Vec::with_capacity((width * height * 2) as usize);
+        for row in 0..height as usize {
+            let start = row * bytes_per_row as usize;
+            let row_bytes = &mapped[start..start + width as usize * 4];
+            let mut i = 0;
+            while i + 4 <= row_bytes.len() {
+                let x = u16::from_le_bytes([row_bytes[i], row_bytes[i + 1]]);
+                let y = u16::from_le_bytes([row_bytes[i + 2], row_bytes[i + 3]]);
+                out.push(half_to_f32(x));
+                out.push(half_to_f32(y));
+                i += 4;
+            }
+        }
+        Some(out)
+    }
+
     /// Present an acquired swapchain texture.
     pub fn present(&self, texture: wgpu::SurfaceTexture) {
         self.gpu.queue.present(texture);
@@ -2647,7 +3186,32 @@ impl Renderer {
         let cam = view.camera;
         // One projection build per frame; the old code computed view_proj
         // twice (once for the inverse, once for the uniform).
-        let vp = cam.view_proj();
+        //
+        // With TAA on, the deterministic per-frame sub-pixel jitter
+        // translates the projection in NDC before any consumer sees it:
+        // the camera uniform, its inverse and the velocity reprojection all
+        // read the same jittered matrix, consistent by construction. With
+        // TAA off the projection is exactly the pre-TAA one.
+        let vp_raw = cam.view_proj();
+        let vp = if self.taa_enabled {
+            let jitter = taa_jitter_offset(
+                self.taa_frame,
+                Vec2::new(self.size.width as f32, self.size.height as f32),
+            );
+            jitter_view_proj(
+                vp_raw,
+                jitter.x * self.taa_jitter,
+                jitter.y * self.taa_jitter,
+            )
+        } else {
+            vp_raw
+        };
+        // The previous frame's jittered projection: the velocity output
+        // reprojects through it, so motion vectors carry camera motion and
+        // the per-draw translation delta alike. The first frame reprojects
+        // through itself — zero velocity, and the resolve's first frame is
+        // the untouched current image anyway.
+        let prev_vp = self.last_vp.unwrap_or(vp);
         let inv_vp = vp.inverse();
         let camera_uniform = CameraUniform {
             view_proj: vp.m,
@@ -2668,6 +3232,7 @@ impl Renderer {
                 0.0,
             ],
             light_count: [view.lights.len().min(MAX_LIGHTS) as u32, 0, 0, 0],
+            prev_view_proj: prev_vp.m,
         };
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera_uniform));
 
@@ -2836,31 +3401,86 @@ impl Renderer {
             }
         }
 
+        // ---- velocity upload ---------------------------------------------
+        // Per-draw translation velocity: the delta between this frame's and
+        // the previous frame's model transforms, divided by the frame dt,
+        // clamped to [`MAX_DRAW_VELOCITY`]. Draws match by index and
+        // (mesh, material); a draw whose slot moved contributes zero.
+        // Vertex-level animation is out of scope — water, animals and
+        // skinning contribute their draw-delta velocity only.
+        let dt = view.time - self.last_time;
+        for slot in self.velocity_scratch.iter_mut() {
+            *slot = DrawVelocity { velocity: [0.0; 4] };
+        }
+        if dt > 0.0 && dt.is_finite() {
+            for (i, draw) in view.draws.iter().enumerate().take(VELOCITY_MAX_DRAWS) {
+                let Some(prev) = self.prev_draws.get(i) else {
+                    continue;
+                };
+                if prev.mesh != draw.mesh || prev.material != draw.material {
+                    continue;
+                }
+                let delta = Vec3::new(
+                    draw.model.m[12] - prev.model.m[12],
+                    draw.model.m[13] - prev.model.m[13],
+                    draw.model.m[14] - prev.model.m[14],
+                );
+                let mut vel = delta / dt;
+                let len = vel.length();
+                if len > MAX_DRAW_VELOCITY {
+                    vel = vel * (MAX_DRAW_VELOCITY / len);
+                }
+                self.velocity_scratch[i].velocity = [vel.x, vel.y, vel.z, dt];
+            }
+        }
+        queue.write_buffer(
+            &self.velocity_buffer,
+            0,
+            bytemuck::cast_slice(&self.velocity_scratch),
+        );
+
         // ---- pass 2: sky then scene into the MSAA target, one pass ----------
         {
             // The sky writes no depth and draws first, so sky and scene share
             // one pass: the MSAA attachment is cleared once instead of being
             // stored and reloaded between two passes. The depth attachment is
-            // discarded at the end — nothing reads it (no SSAO/SSR/TAA in the
-            // renderer yet); revisit the store when one of those lands.
+            // discarded at the end — the post chain reads the single-sample
+            // depth resolve instead, and TAA reprojects through the velocity
+            // buffer, so nothing reads the MSAA depth.
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.msaa_view,
-                    depth_slice: None,
-                    // Resolving here is what turns the multisampled scene into
-                    // the HDR target the post chain reads.
-                    resolve_target: Some(&self.scene_view),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.0,
-                            g: 0.0,
-                            b: 0.0,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &self.msaa_view,
+                        depth_slice: None,
+                        // Resolving here is what turns the multisampled scene into
+                        // the HDR target the post chain reads.
+                        resolve_target: Some(&self.scene_view),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0.0,
+                                g: 0.0,
+                                b: 0.0,
+                                a: 1.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &self.msaa_velocity_view,
+                        depth_slice: None,
+                        // The velocity buffer resolves alongside the colour:
+                        // the clear zeroes it, and every covered pixel writes
+                        // its screen-space motion vector (the sky writes
+                        // zero). Always written — the colour path never reads
+                        // it, so a TAA-off frame is pixel-identical either way.
+                        resolve_target: Some(&self.velocity_view),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations {
@@ -2878,7 +3498,7 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.scene_pipeline);
             pass.set_bind_group(0, &self.global_bind_group, &[]);
-            for draw in view.draws.iter() {
+            for (i, draw) in view.draws.iter().enumerate() {
                 let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
                     continue;
                 };
@@ -2890,22 +3510,32 @@ impl Renderer {
                     material.bind_group.as_ref().expect("material bind group"),
                     &[],
                 );
+                // The per-draw velocity slot, at its 256-byte stride.
+                pass.set_bind_group(
+                    2,
+                    &self.velocity_bind_group,
+                    &[i as u32 * VELOCITY_STRIDE as u32],
+                );
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
         }
 
-        // The post chain's input flips with the SSR/SSAO/DoF toggles; rebuild
-        // the bind groups once per flip, before any pass this frame reads them.
+        // The post chain's input flips with the SSR/SSAO/DoF/TAA toggles;
+        // rebuild the bind groups once per flip, before any pass this frame
+        // reads them.
         if self.ssr_enabled != self.post_ssr_state
             || self.ssao_enabled != self.post_ssao_state
             || self.dof_enabled != self.post_dof_state
+            || self.taa_enabled != self.post_taa_state
+            || self.taa_bind_groups.len() != 2
         {
             self.rebuild_post_bind_group();
             self.post_ssr_state = self.ssr_enabled;
             self.post_dof_state = self.dof_enabled;
             self.post_ssao_state = self.ssao_enabled;
+            self.post_taa_state = self.taa_enabled;
         }
 
         // ---- pass 2b: depth of field ----------------------------------------
@@ -3011,6 +3641,61 @@ impl Renderer {
             pass.set_bind_group(0, &self.ssr_bind_group, &[]);
             pass.set_bind_group(1, &self.global_bind_group, &[]);
             pass.draw(0..3, 0..1);
+        }
+
+        // ---- pass 2e: TAA resolve -----------------------------------------
+        // Reprojects the history through the velocity buffer's motion
+        // vectors (camera motion and per-draw translation alike), clamps it
+        // to the current frame's 3x3 neighbourhood and accumulates with the
+        // ramp weight `1 / min(frame, TAA_ACCUM_RAMP)`. Runs after the
+        // DoF/SSAO/SSR flips and before the bloom bright extract, so the
+        // bloom sees the resolved image. The resolve writes the `taa_view`
+        // output the post chain reads and, beside it, the other history
+        // slot — the ping-pong swaps every frame.
+        if self.taa_enabled {
+            let accumulation = 1.0 / (self.taa_frame.min(TAA_ACCUM_RAMP - 1) + 1) as f32;
+            queue.write_buffer(
+                &self.taa_buffer,
+                0,
+                bytemuck::bytes_of(&TaaParams {
+                    resolution: [self.size.width as f32, self.size.height as f32],
+                    accumulation,
+                    _pad0: 0.0,
+                }),
+            );
+            let phase = self.taa_phase;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("taa"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &self.taa_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &self.taa_history_views[1 - phase],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.taa_pipeline);
+            pass.set_bind_group(0, &self.taa_bind_groups[phase], &[]);
+            pass.draw(0..3, 0..1);
+            self.taa_phase = 1 - phase;
+            self.taa_frame += 1;
         }
 
         // ---- pass 3: bloom + composite -------------------------------------
@@ -3158,6 +3843,14 @@ impl Renderer {
             }
             queue.submit([encoder.finish()]);
         }
+
+        // State the next frame's velocity and jitter read: the jittered
+        // projection the velocity reprojection reprojects through, the frame
+        // time the next dt measures against, and the draw list the next
+        // per-draw delta matches.
+        self.last_vp = Some(vp);
+        self.last_time = view.time;
+        self.prev_draws = view.draws.clone();
     }
 }
 
@@ -3335,7 +4028,8 @@ mod tests {
     #[test]
     fn uniform_blocks_match_their_wgsl_layout() {
         // Each block must be a multiple of 16 bytes and match the field count.
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 272);
+        // Three mat4s + camera/sun/fog/time_res + light_count + prev_view_proj.
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 336);
         assert_eq!(std::mem::size_of::<LightBlockUniform>(), 64 + 16 * 32);
         // tint vec4 + roughness/metallic/emissive/alpha + splat_flag + 3 pads.
         assert_eq!(std::mem::size_of::<MaterialUniform>(), 48);
@@ -3350,6 +4044,11 @@ mod tests {
         assert_eq!(std::mem::size_of::<SsaoParams>(), 16);
         // steps + intensity + near + far.
         assert_eq!(std::mem::size_of::<SsrParams>(), 16);
+        // resolution vec2 + accumulation + pad.
+        assert_eq!(std::mem::size_of::<TaaParams>(), 16);
+        // The per-draw velocity block is one vec4 (the 256-byte stride is
+        // the dynamic-offset alignment, not the block size).
+        assert_eq!(std::mem::size_of::<DrawVelocity>(), 16);
         assert_eq!(std::mem::size_of::<ShadowUniform>(), 64);
         for size in [
             std::mem::size_of::<CameraUniform>(),
@@ -3361,10 +4060,69 @@ mod tests {
             std::mem::size_of::<PostUniform>(),
             std::mem::size_of::<SsaoParams>(),
             std::mem::size_of::<SsrParams>(),
+            std::mem::size_of::<TaaParams>(),
+            std::mem::size_of::<DrawVelocity>(),
             std::mem::size_of::<ShadowUniform>(),
         ] {
             assert_eq!(size % 16, 0, "size {size} is not 16-byte aligned");
         }
+    }
+
+    /// The TAA jitter translates the projection exactly in NDC: every point
+    /// moves by the offset, whatever its depth — the offset is a clip-space
+    /// translation scaled by `w`, not a world-space one.
+    #[test]
+    fn jitter_view_proj_shifts_ndc_exactly() {
+        let vp = Mat4::perspective(90.0f32.to_radians(), 1.5, 0.5, 8192.0)
+            * Mat4::look_at(Vec3::new(60.0, 0.0, 0.0), Vec3::ZERO, Vec3::Z);
+        let (ox, oy) = (0.1, -0.05);
+        let jittered = jitter_view_proj(vp, ox, oy);
+        for p in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(10.0, 20.0, 30.0),
+            Vec3::new(-5.0, 1.0, -2.0),
+            Vec3::new(100.0, -40.0, 5.0),
+        ] {
+            let a = vp.transform_point4(p);
+            let b = jittered.transform_point4(p);
+            assert!(
+                a.w.abs() > 1e-6,
+                "test point must be in front of the camera"
+            );
+            let dx = b.x / b.w - (a.x / a.w + ox);
+            let dy = b.y / b.w - (a.y / a.w + oy);
+            assert!(dx.abs() < 1e-5, "x shift {dx} at {p:?}");
+            assert!(dy.abs() < 1e-5, "y shift {dy} at {p:?}");
+        }
+        // A zero offset is the identity on every NDC position.
+        let same = jitter_view_proj(vp, 0.0, 0.0);
+        for p in [Vec3::ZERO, Vec3::new(3.0, -7.0, 11.0)] {
+            let a = vp.transform_point4(p);
+            let b = same.transform_point4(p);
+            assert!((b.x / b.w - a.x / a.w).abs() < 1e-6);
+            assert!((b.y / b.w - a.y / a.w).abs() < 1e-6);
+        }
+    }
+
+    /// The velocity readback's half-float decoder: the known bit patterns,
+    /// the subnormal range, and the sign.
+    #[test]
+    fn half_to_f32_decodes_known_patterns() {
+        assert_eq!(half_to_f32(0x0000), 0.0);
+        assert!(half_to_f32(0x8000).is_sign_negative());
+        assert_eq!(half_to_f32(0x3c00), 1.0);
+        assert_eq!(half_to_f32(0xbc00), -1.0);
+        assert_eq!(half_to_f32(0x3800), 0.5);
+        assert_eq!(half_to_f32(0x4000), 2.0);
+        assert_eq!(half_to_f32(0x6400), 1024.0);
+        // The smallest subnormal and the largest: man * 2^-24.
+        assert!((half_to_f32(0x0001) - 2.0f32.powi(-24)).abs() < 1e-15);
+        let largest_sub = 1023.0 * 2.0f32.powi(-24);
+        assert!((half_to_f32(0x03ff) - largest_sub).abs() < 1e-9);
+        assert!(half_to_f32(0x7c00).is_infinite());
+        assert!(half_to_f32(0x7e00).is_nan());
+        // A velocity-sized value, exactly representable: 2^-6.
+        assert_eq!(half_to_f32(0x2400), 0.015625);
     }
 
     /// The terrain splat mapping is fixed: grass→Sand (green), rock→Rock,

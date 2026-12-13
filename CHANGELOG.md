@@ -7,6 +7,23 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Temporal antialiasing (TAA).** The scene pass writes a velocity buffer
+  (screen-space motion vectors, `Rg16Float`, MSAA-resolved): every draw
+  carries a CPU-computed translation delta (world units/s + dt) through a
+  dynamic-offset uniform, and `scene.wgsl` reprojects current and previous
+  world positions through the current and previous (jittered)
+  view-projections — motion vectors carry camera motion and per-draw
+  translation alike. The new `taa.wgsl` resolve reprojects history, clamps
+  it to the current frame's 3×3 per-channel neighbourhood and accumulates
+  with a `1/min(frame, 8)` ramp; it runs after the DoF/SSAO/SSR flips and
+  before the bloom bright extract. Per-frame sub-pixel jitter comes from the
+  existing splitmix64 `taa_jitter_offset` sequence applied to `view_proj`
+  in NDC before any consumer. `PostSettings::taa_enabled`/`taa_jitter` are
+  wired (`Renderer::taa_enabled`/`taa_jitter`, off by default so the
+  pre-TAA frame stays the baseline); `Feature::Taa` is implemented and the
+  gate lists moved. **Every pixel baseline changed** — statistics/non-black
+  checks only from here. Vertex-level animation contributes draw-delta
+  velocity only (no per-vertex previous positions exist).
 - **Terrain.** `rusty::terrain`: a seeded procedural heightfield —
   PCG32-seeded fbm/ridged noise (reusing the texture noise toolkit),
   bilinear height queries, central-difference normals, slope and

@@ -3676,6 +3676,7 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
         Feature::Dof,
         Feature::Ssao,
         Feature::Ssr,
+        Feature::Taa,
         Feature::HotReload,
         Feature::Physics,
         Feature::Audio,
@@ -3686,7 +3687,6 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
         assert!(gate.active(f), "{f:?} is implemented and should be on");
     }
     for f in [
-        Feature::Taa,
         Feature::GpuCulling,
         Feature::ClusteredLighting,
         Feature::GpuParticles,

@@ -5,10 +5,12 @@
 //! is on and the SSAO occlusion multiply when [`PostSettings::ssao_enabled`]
 //! is on and the SSR ray march when [`PostSettings::ssr_enabled`] is on (all
 //! reading a single-sample depth pre-pass, SSAO composing over the DoF output
-//! and SSR over the SSAO output when they run), bright extract, the configured
-//! number of blur pairs, the composite, and the FXAA resolve when
-//! [`PostSettings::fxaa_enabled`] is on — and does not consume
-//! [`PostChain`]. Targets follow the convention in
+//! and SSR over the SSAO output when they run), the temporal resolve when
+//! [`PostSettings::taa_enabled`] is on (velocity reprojection with a
+//! neighborhood clamp and history accumulation — the bloom sees the resolved
+//! image), bright extract, the configured number of blur pairs, the
+//! composite, and the FXAA resolve when [`PostSettings::fxaa_enabled`] is on
+//! — and does not consume [`PostChain`]. Targets follow the convention in
 //! `render/renderer.rs`: the bright extract writes the half-resolution `A`
 //! target, every blur pair reads `A`, writes `B` horizontally and back to `A`
 //! vertically, and the composite writes the swapchain — or the
@@ -342,6 +344,33 @@ mod tests {
         // A degenerate scale does not produce NaN or infinity.
         let degenerate = taa_jitter_offset(7, Vec2::ZERO);
         assert!(degenerate.x.is_finite() && degenerate.y.is_finite());
+    }
+
+    /// The jitter sequence is deterministic (the same frame index always
+    /// gives the same offset), sub-texel (within half a pixel of the target
+    /// at any resolution) and distinct between consecutive frames — the
+    /// properties the renderer's per-frame jitter and the TAA accumulation
+    /// rely on.
+    #[test]
+    fn jitter_sequence_is_deterministic() {
+        let scale = Vec2::new(96.0, 64.0);
+        for frame in 0..64u64 {
+            let a = taa_jitter_offset(frame, scale);
+            assert_eq!(a, taa_jitter_offset(frame, scale), "frame {frame} repeats");
+            // Pixel units: one NDC unit spans `scale / 2` pixels, so the
+            // offset in pixels is `|j| * scale / 2` — within half a texel.
+            let px_x = a.x * scale.x / 2.0;
+            let px_y = a.y * scale.y / 2.0;
+            assert!(px_x.abs() <= 0.5, "frame {frame} x is {px_x} px");
+            assert!(px_y.abs() <= 0.5, "frame {frame} y is {px_y} px");
+            if frame > 0 {
+                assert_ne!(
+                    a,
+                    taa_jitter_offset(frame - 1, scale),
+                    "consecutive frames repeat the jitter"
+                );
+            }
+        }
     }
 
     #[test]

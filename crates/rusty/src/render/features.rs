@@ -154,27 +154,28 @@ impl Feature {
             // exposure, the FXAA resolve antialiases edges, the DoF gather
             // blurs out-of-focus depth, the SSAO pass multiplies hemisphere-
             // kernel occlusion into the scene, the SSR pass ray-marches the
-            // depth resolve for screen-space reflections, and these are real
-            // CPU-side subsystems.
+            // depth resolve for screen-space reflections, the TAA resolve
+            // reprojects jittered history through the velocity buffer, and
+            // these are real CPU-side subsystems.
             Feature::Bloom
             | Feature::Exposure
             | Feature::Fxaa
             | Feature::Dof
             | Feature::Ssao
-            | Feature::Ssr => true,
+            | Feature::Ssr
+            | Feature::Taa => true,
             Feature::HotReload | Feature::Physics | Feature::Audio => true,
             Feature::GltfImport | Feature::Overlay => true,
             // Hardware paths the renderer does not implement: no compute
-            // pipeline, no RT pipeline, no mesh/task shaders, and no TAA
-            // shaders. The CPU references (cluster grid, meshlet clustering,
-            // CPU ray traces) exist and are tested, but they are diagnostics,
-            // not the rendering path.
+            // pipeline, no RT pipeline, no mesh/task shaders. The CPU
+            // references (cluster grid, meshlet clustering, CPU ray traces)
+            // exist and are tested, but they are diagnostics, not the
+            // rendering path.
             Feature::RayTracing
             | Feature::RayQuery
             | Feature::MeshShaders
             | Feature::GpuCulling
             | Feature::ClusteredLighting
-            | Feature::Taa
             | Feature::GpuParticles
             | Feature::GpuSkinning => false,
         }
@@ -319,6 +320,7 @@ mod tests {
         assert!(gate.active(Feature::Dof));
         assert!(gate.active(Feature::Ssao));
         assert!(gate.active(Feature::Ssr));
+        assert!(gate.active(Feature::Taa));
 
         let poor = caps(false, false, false);
         let gate2 = FeatureGate::new(poor);
@@ -330,7 +332,9 @@ mod tests {
         assert!(gate2.active(Feature::HotReload));
         // Unimplemented GPU features are inactive even where compute exists.
         assert!(!gate2.active(Feature::GpuParticles));
-        assert!(!gate2.active(Feature::Taa));
+        // TAA ships: it needs nothing from the hardware, so even the poor
+        // gate reports it active.
+        assert!(gate2.active(Feature::Taa));
         // SSR ships: it needs nothing from the hardware, so even the poor
         // gate reports it active.
         assert!(gate2.active(Feature::Ssr));

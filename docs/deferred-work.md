@@ -66,20 +66,25 @@ SSAO (ray marching, reflection fading, occlusion rejection). Rough size:
 350+ lines. `Feature::Ssr` exists; `PostSettings` has no SSR knobs yet — they
 would be added.
 
-### 3. TAA — blocked on a motion decision
+### 3. TAA — SHIPPED (velocity-buffer decision recorded)
 
-**Blocker:** this engine has no velocity buffer. Unclamped TAA ghosts the
-demo's moving particles and banner badly — the showcase would get *worse*.
-Two ways forward, both decisions, not code:
-
-- add a **velocity pass** (every material outputs view-space velocity; the
-  resolve reprojects with it) — the correct fix, touches all shaders;
-- or aggressive **neighborhood clamping** — cheaper, still ghosts fast motion.
-
-Also: per-frame jitter must be integrated with the shadow-map fit, the
-cluster grid and the overlay projection (all consume `view_proj`), and **every
-pixel baseline changes**, so byte-diff validation stops applying — statistics
-and non-black checks only. Rough size: 350 lines + the decision.
+SHIPPED 2026-12-13: the **velocity pass** decision (the Lead's recorded
+choice — clamping alone ghosts the demo's moving particles/banners badly).
+The scene pass writes a velocity buffer (screen-space motion vectors,
+`Rg16Float`, MSAA-resolved): each draw carries a CPU-computed translation
+delta (world units/s + dt) through a dynamic-offset uniform, and the fragment
+reprojects current and previous world positions through the current and
+previous (jittered) view-projections — so motion vectors carry camera motion
+and per-draw translation alike. Vertex-level animation (water, animals,
+skinning) contributes draw-delta velocity only; there are no per-vertex
+previous positions. The resolve (`shaders/taa.wgsl`) reprojects history,
+clamps it to the current frame's 3×3 per-channel neighbourhood, and
+accumulates with a `1/min(frame, 8)` ramp; it runs after the DoF/SSAO/SSR
+flips and before the bloom bright extract. Jitter is the existing
+splitmix64 `taa_jitter_offset` sequence applied to `view_proj` in NDC before
+any consumer (shadow fit, inverse, velocity reprojection all see it).
+`Feature::Taa` implemented; `taa_enabled`/`taa_jitter` wired. **Every pixel
+baseline changed** — statistics/non-black checks only from here.
 
 ### 4. Compute foundation → the GPU quadfecta
 
@@ -158,7 +163,8 @@ Slots in anywhere — it is mechanical, not creative.
   /255 mean byte shift on the demo presets. Accepted, documented, baselines
   refreshed.
 - **`PostChain` stays a description.** The renderer runs its own fixed
-  sequence (DoF → bright → blur×N → composite → FXAA); `PostChain` is not
+  sequence (DoF → SSAO → SSR → TAA → bright → blur×N → composite → FXAA);
+  `PostChain` is not
   consumed. `post.rs` module docs say so plainly.
 - **FXAA is the console-quality family** (5-tap, adaptive weights), not the
   full FXAA 3.11 quality path (13-tap direction search + subpixel blending).
@@ -173,12 +179,11 @@ Slots in anywhere — it is mechanical, not creative.
 
 ## Recommended order
 
-1. **SSAO** — depth pre-pass exists; no decision blocks it. Cheapest next win.
-2. **SSR** — reuses SSAO's depth groundwork.
-3. **TAA** — after the velocity-buffer decision.
-4. **Compute foundation → particles → skinning → culling → clustered lighting.**
-5. **RT / mesh shaders** — verify wgpu 31 RT support first.
-6. **Seam refactor** — anywhere; mechanical.
+1. **Compute foundation → particles → skinning → culling → clustered lighting.**
+2. **RT / mesh shaders** — verify wgpu 31 RT support first.
+3. **Seam refactor** — anywhere; mechanical.
+
+(SSAO, SSR and TAA have all shipped — see the lanes above.)
 
 ## How a lane is picked up here
 

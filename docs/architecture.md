@@ -39,7 +39,8 @@ hardware cannot run reports `wants_but_unsupported`.
 
 `implemented()` is `false` for everything the renderer has not built: ray
 tracing, ray queries, mesh/task shaders, compute culling, clustered lighting,
-TAA, GPU particles and GPU skinning. The CPU references
+GPU particles and GPU skinning. TAA ships (velocity-buffer temporal resolve).
+The CPU references
 (cluster grid, meshlet clustering, CPU ray traces) exist and are tested, but
 they are diagnostics, not the render path. `fallback_for` is live: ray tracing
 names SSR, and SSR ships, so a gate without ray tracing resolves to the

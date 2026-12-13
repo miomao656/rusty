@@ -18,6 +18,10 @@ struct Camera {
   pad3 : u32,
   pad3b : u32,
   pad3c : u32,
+  // The previous frame's (jittered) view-projection: the velocity output
+  // reprojects each vertex through it, so the motion vector carries both
+  // the camera motion and the per-draw translation delta.
+  prev_view_proj : mat4x4<f32>,
 };
 
 struct PointLight {
@@ -95,6 +99,18 @@ struct IrradianceParams {
 @group(1) @binding(12) var splat_tex : texture_2d<f32>;
 @group(1) @binding(13) var<uniform> splat : SplatParams;
 
+// Per-draw velocity, bound through a dynamic-offset uniform in group 2:
+// `velocity.xyz` is the draw's world-space translation velocity in units
+// per second (zero for static draws), `velocity.w` is the frame's dt. The
+// fragment folds both into the screen-space motion vector below; vertex-
+// level animation (skin transforms, water) contributes draw-delta velocity
+// only — the renderer has no per-vertex previous positions.
+struct DrawVelocity {
+  velocity : vec4<f32>,
+};
+
+@group(2) @binding(0) var<uniform> draw_velocity : DrawVelocity;
+
 struct VertexInput {
   @location(0) pos : vec3<f32>,
   @location(1) normal : vec3<f32>,
@@ -109,6 +125,18 @@ struct VertexOutput {
   @location(2) uv : vec2<f32>,
   @location(3) tangent : vec3<f32>,
   @location(4) light_uv : vec4<f32>,
+};
+
+// The scene pass writes two attachments: the lit colour and the velocity
+// buffer. The velocity is a screen-space motion vector in UV units (the
+// convention the TAA resolve reprojects with): the current world position
+// through the current view-projection minus the previous world position —
+// current minus the per-draw translation delta — through the previous
+// view-projection. Both are jittered by the same TAA sample, so a static
+// draw under camera motion still gets its full motion vector.
+struct FragmentOutput {
+  @location(0) color : vec4<f32>,
+  @location(1) velocity : vec2<f32>,
 };
 
 @vertex
@@ -157,8 +185,13 @@ fn fog_amount(world : vec3<f32>) -> f32 {
   return 1.0 - exp(-d * camera.fog_density);
 }
 
+fn screen_uv(clip : vec4<f32>) -> vec2<f32> {
+  // Texture space: v = 0 is the top row, so the NDC y axis is flipped.
+  return vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+}
+
 @fragment
-fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
+fn fs_main(input : VertexOutput) -> FragmentOutput {
   var albedo = vec4<f32>(0.0);
   // Tangent-space normal before the TBN transform below.
   var nm = vec3<f32>(0.0);
@@ -249,5 +282,14 @@ fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
   let fog = clamp(fog_amount(input.world), 0.0, 1.0);
   let color = mix(radiance, camera.fog_color, fog);
 
-  return vec4<f32>(color, albedo.a * material.alpha);
+  var velocity = vec2<f32>(0.0);
+  let prev_world = input.world - draw_velocity.velocity.xyz * draw_velocity.velocity.w;
+  let cur_clip = camera.view_proj * vec4<f32>(input.world, 1.0);
+  let prev_clip = camera.prev_view_proj * vec4<f32>(prev_world, 1.0);
+  if (cur_clip.w > 0.0 && prev_clip.w > 0.0) {
+    velocity = screen_uv(cur_clip) - screen_uv(prev_clip);
+  }
+
+  // Positional constructor: field order is (color, velocity).
+  return FragmentOutput(vec4<f32>(color, albedo.a * material.alpha), velocity);
 }

@@ -1257,6 +1257,347 @@ fn ssr_and_ssao_together_chain_and_render() {
     );
 }
 
+// ---- TAA (velocity buffer + temporal resolve) ---------------------------
+
+/// Isolate the TAA resolve: bloom and vignette off, neutral exposure; the
+/// DoF/SSAO/SSR/FXAA flags are already off by default.
+fn taa_isolated(renderer: &mut Renderer) {
+    renderer.bloom_iterations = 0;
+    renderer.bloom_intensity = 0.0;
+    renderer.vignette = 0.0;
+    renderer.exposure = 1.0;
+    renderer.taa_enabled = true;
+    renderer.taa_jitter = 1.0;
+}
+
+/// Count horizontal high-contrast transitions (`|Δluma| > threshold`) — the
+/// staircase-edge aliasing metric. TAA's history averaging softens edges, so
+/// the count falls as the accumulation settles.
+fn edge_pixel_count(bytes: &[u8], w: u32, h: u32, threshold: u8) -> usize {
+    let luma = |x: usize, y: usize| -> u16 {
+        let i = (y * w as usize + x) * 4;
+        (bytes[i] as u16 + bytes[i + 1] as u16 + bytes[i + 2] as u16) / 3
+    };
+    let mut count = 0;
+    for y in 0..h as usize {
+        for x in 1..w as usize {
+            if luma(x, y).abs_diff(luma(x - 1, y)) > threshold as u16 {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// The same metric over a crop: rows `y0..y0+ch`, columns `x0..x0+cw`.
+fn edge_pixel_count_crop(
+    bytes: &[u8],
+    w: u32,
+    x0: u32,
+    y0: u32,
+    cw: u32,
+    ch: u32,
+    threshold: u8,
+) -> usize {
+    let luma = |x: usize, y: usize| -> u16 {
+        let i = (y * w as usize + x) * 4;
+        (bytes[i] as u16 + bytes[i + 1] as u16 + bytes[i + 2] as u16) / 3
+    };
+    let mut count = 0;
+    for y in y0..y0 + ch {
+        for x in (x0 + 1)..(x0 + cw) {
+            if luma(x as usize, y as usize).abs_diff(luma((x - 1) as usize, y as usize))
+                > threshold as u16
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// TAA accumulates jittered history: a static staircase edge loses
+/// high-contrast transitions from frame 1 (the untouched current image) to
+/// frame 8 (the settled resolve). Metric: horizontal `|Δluma| > 48`
+/// transitions over the whole frame.
+#[test]
+fn taa_reduces_edge_aliasing_over_frames() {
+    let (w, h) = (128u32, 96u32);
+    let mut renderer = offscreen_renderer(w, h);
+    taa_isolated(&mut renderer);
+    let (mesh, material) = cube_draw(&mut renderer);
+
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.push(Draw {
+        mesh,
+        material,
+        model: Mat4::IDENTITY,
+    });
+    view.lights.push(PointLightGpu {
+        position: Vec3::new(0.0, 0.0, 40.0),
+        radius: 200.0,
+        color: [1.0, 0.5, 0.2],
+        intensity: 4000.0,
+    });
+
+    let mut first = Vec::new();
+    let mut last = Vec::new();
+    for frame in 0..8u32 {
+        // The time stays put: the only per-frame changes are the jitter
+        // sample and the accumulating history.
+        view.time = 0.0;
+        let target = renderer.offscreen_view();
+        renderer.render(&view, Some(&target));
+        let px = renderer.readback_offscreen().expect("offscreen target");
+        last = px;
+        if frame == 0 {
+            first = last.clone();
+        }
+    }
+    assert!(brightness(&first) > 0, "the frame is entirely black");
+    let (e0, e7) = (
+        edge_pixel_count(&first, w, h, 48),
+        edge_pixel_count(&last, w, h, 48),
+    );
+    assert!(e0 > 0, "the frame has no edges to measure");
+    assert!(
+        e7 < e0,
+        "TAA did not soften the edge: {e0} -> {e7} high-contrast transitions"
+    );
+}
+
+/// A moving object keeps its silhouette: the velocity reprojection carries
+/// the motion, so after 8 frames of ~1 px/frame travel the cube's edge
+/// contrast in its final region stays high. Metric: `|Δluma| > 48`
+/// transitions inside the final-position crop ≥ 6 (an un-reprojected
+/// history smears the edge into a band below the threshold).
+#[test]
+fn taa_moving_object_keeps_its_silhouette_sharp() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    taa_isolated(&mut renderer);
+    let (mesh, material) = cube_draw(&mut renderer);
+
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.push(Draw {
+        mesh,
+        material,
+        model: Mat4::IDENTITY,
+    });
+    view.lights.push(PointLightGpu {
+        position: Vec3::new(0.0, 0.0, 40.0),
+        radius: 200.0,
+        color: [1.0, 0.5, 0.2],
+        intensity: 4000.0,
+    });
+
+    let mut first = Vec::new();
+    let mut last = Vec::new();
+    for frame in 0..8u32 {
+        // +Y two units a frame ≈ 1 px a frame on screen.
+        view.draws[0].model = Mat4::translation(Vec3::new(0.0, 2.0 * frame as f32, 0.0));
+        view.time = frame as f32 / 60.0;
+        let target = renderer.offscreen_view();
+        renderer.render(&view, Some(&target));
+        let px = renderer.readback_offscreen().expect("offscreen target");
+        last = px;
+        if frame == 0 {
+            first = last.clone();
+        }
+    }
+    assert!(brightness(&last) > 0, "the frame is entirely black");
+    assert_ne!(first, last, "the object did not move");
+    // The cube climbs ~8 px; screen right is world −Y, so it ends up left
+    // of centre. Measure its final silhouette region.
+    let sharp = edge_pixel_count_crop(&last, w, 26, 18, 28, 28, 48);
+    assert!(
+        sharp >= 6,
+        "the moving silhouette ghosted: {sharp} high-contrast transitions"
+    );
+}
+
+/// Control: TAA off is deterministic across calls, and the jitter knob
+/// changes nothing while it is off — the resolve gates both.
+#[test]
+fn taa_off_is_pixel_identical_across_calls_and_ignores_jitter() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    renderer.taa_enabled = false;
+    let (mesh, material) = cube_draw(&mut renderer);
+
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.push(Draw {
+        mesh,
+        material,
+        model: Mat4::IDENTITY,
+    });
+    view.lights.push(PointLightGpu {
+        position: Vec3::new(0.0, 0.0, 40.0),
+        radius: 200.0,
+        color: [1.0, 0.5, 0.2],
+        intensity: 4000.0,
+    });
+
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off1 = renderer.readback_offscreen().expect("offscreen target");
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off2 = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(off1, off2, "the disabled resolve is fully deterministic");
+    assert!(brightness(&off1) > 0, "the frame is entirely black");
+
+    renderer.taa_jitter = 3.7;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off3 = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(off1, off3, "the jitter knob must not touch an off frame");
+}
+
+/// Velocity content: one moving draw (a CPU-side transform delta between
+/// frames) makes the velocity target readback non-zero in the draw's region
+/// and ~zero elsewhere; the first frame (no previous to difference against)
+/// is all zero.
+#[test]
+fn velocity_target_records_moving_draw_and_is_zero_elsewhere() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    // TAA off: no jitter, so static pixels read exactly zero.
+    renderer.taa_enabled = false;
+    let (mesh, material) = cube_draw(&mut renderer);
+
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.push(Draw {
+        mesh,
+        material,
+        model: Mat4::IDENTITY,
+    });
+    view.lights.push(PointLightGpu {
+        position: Vec3::new(0.0, 0.0, 40.0),
+        radius: 200.0,
+        color: [1.0, 0.5, 0.2],
+        intensity: 4000.0,
+    });
+
+    view.time = 0.0;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let v1 = renderer.readback_velocity().expect("velocity target");
+    assert_eq!(v1.len(), (w * h * 2) as usize);
+    assert!(
+        v1.iter().all(|&v| v == 0.0),
+        "the first frame has no previous to difference against"
+    );
+
+    // The cube jumps +Z eight units in 1/60 s: ~4.3 px of on-screen motion,
+    // far above the half-float readback's resolution.
+    view.draws[0].model = Mat4::translation(Vec3::new(0.0, 0.0, 8.0));
+    view.time = 1.0 / 60.0;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let v2 = renderer.readback_velocity().expect("velocity target");
+
+    let max_abs_crop = |v: &[f32], x0: u32, y0: u32, cw: u32, ch: u32| -> f32 {
+        let mut m = 0.0f32;
+        for y in y0..y0 + ch {
+            for x in x0..x0 + cw {
+                let i = ((y * w + x) * 2) as usize;
+                m = m.max(v[i].abs()).max(v[i + 1].abs());
+            }
+        }
+        m
+    };
+    // The cube sits at screen centre and climbs ~4 px; its region carries
+    // the motion.
+    let centre = max_abs_crop(&v2, 38, 20, 20, 24);
+    assert!(
+        centre > 0.005,
+        "the moving draw's region is flat: {centre} UV"
+    );
+    // The sky corners stay at rest.
+    let corner = max_abs_crop(&v2, 0, 0, 8, 8);
+    assert!(corner < 1e-6, "static sky moved: {corner} UV");
+}
+
+/// The TAA/velocity uniform blocks and target formats: the Rg16Float
+/// velocity buffer (the 16-bit format the MSAA pass can resolve), the
+/// Rgba16Float TAA targets, and the mirrored block sizes.
+#[test]
+fn taa_uniform_and_target_formats_match_the_contracts() {
+    let renderer = offscreen_renderer(96, 64);
+    assert_eq!(
+        format!("{:?}", renderer.velocity_texture.format()),
+        "Rg16Float"
+    );
+    assert_eq!(
+        format!("{:?}", renderer.taa_texture.format()),
+        "Rgba16Float"
+    );
+    assert_eq!(
+        std::mem::size_of::<rusty::render::renderer::TaaParams>(),
+        16
+    );
+    assert_eq!(
+        std::mem::size_of::<rusty::render::renderer::DrawVelocity>(),
+        16
+    );
+    assert_eq!(
+        std::mem::size_of::<rusty::render::renderer::CameraUniform>(),
+        336
+    );
+}
+
+/// Resize with TAA on: the velocity and history targets are recreated at
+/// the new size and the next frame renders (the accumulation ramp restarts,
+/// so the post-resize frame is the untouched current image).
+#[test]
+fn taa_survives_resize_with_fresh_history() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    taa_isolated(&mut renderer);
+    let (mesh, material) = cube_draw(&mut renderer);
+
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    view.draws.push(Draw {
+        mesh,
+        material,
+        model: Mat4::IDENTITY,
+    });
+    view.lights.push(PointLightGpu {
+        position: Vec3::new(0.0, 0.0, 40.0),
+        radius: 200.0,
+        color: [1.0, 0.5, 0.2],
+        intensity: 4000.0,
+    });
+
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let before = renderer.readback_offscreen().expect("offscreen target");
+    assert!(brightness(&before) > 0, "the pre-resize frame is black");
+
+    renderer.resize(128, 96);
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let after = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(after.len(), (128 * 96 * 4) as usize);
+    assert!(
+        brightness(&after) > 0,
+        "the post-resize frame is entirely black"
+    );
+    let v = renderer.readback_velocity().expect("velocity target");
+    assert_eq!(v.len(), (128 * 96 * 2) as usize);
+}
+
 /// The sky shader reads its colours from `SkySettings`: a different zenith
 /// renders a different sky, and the default sky is not black.
 #[test]

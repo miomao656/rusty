@@ -83,8 +83,17 @@ fn fbm2(p : vec2<f32>) -> f32 {
   return sum;
 }
 
+// The sky draws in the scene pass, which carries a second (velocity)
+// attachment; the sky writes a zero motion vector. The sky sits at
+// infinity, so its camera-rotation motion is not in the velocity buffer —
+// the TAA resolve's neighborhood clamp bounds the residual ghosting.
+struct FragmentOutput {
+  @location(0) color : vec4<f32>,
+  @location(1) velocity : vec2<f32>,
+};
+
 @fragment
-fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
+fn fs_main(input : VertexOutput) -> FragmentOutput {
   // Reconstruct the world-space ray from the inverse view-projection.
   let far = sky.inv_view_proj * vec4<f32>(input.ndc, 1.0, 1.0);
   let world = far.xyz / far.w;
@@ -123,5 +132,6 @@ fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
     color = mix(color, sky.ground, clamp(-dir.z * 4.0, 0.0, 1.0));
   }
 
-  return vec4<f32>(color * sky.exposure, 1.0);
+  // Positional constructor: field order is (color, velocity).
+  return FragmentOutput(vec4<f32>(color * sky.exposure, 1.0), vec2<f32>(0.0));
 }
