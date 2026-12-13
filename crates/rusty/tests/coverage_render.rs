@@ -1002,6 +1002,228 @@ fn ssr_steps_changes_reflection_extent() {
     assert_ne!(few, many, "the step count must change the reflection");
 }
 
+// ---- depth decode (P5b): the resolve stores NDC z straight in -------------
+//
+// The `Depth32Float` depth resolve holds the projection's NDC z directly (no
+// [0, 1] remap — measured by the P4b lane, reference decode in ssao.wgsl).
+// dof.wgsl and ssr.wgsl decoded it as `2z - 1`, compressing every distance
+// toward the camera (~2x at the test scales); these three tests are the
+// regression for that fix.
+
+/// The fixed formula (`z` straight into the perspective formula, as
+/// ssao.wgsl's `linearize`) applied to a resolve texel.
+fn decode_z(z: f32, near: f32, far: f32) -> f32 {
+    (2.0 * near * far) / (far + near - z * (far - near))
+}
+
+/// The pre-fix formula (`zn = 2z - 1`), kept only to pin the contract from
+/// the wrong side: it must reconstruct the known distance poorly.
+fn decode_z_old(z: f32, near: f32, far: f32) -> f32 {
+    decode_z(2.0 * z - 1.0, near, far)
+}
+
+/// Device-level contract of the depth resolve: render a cube whose
+/// camera-facing face is perpendicular to the view axis at a known view
+/// distance, read the resolve back (R32Float — the same seam the prepass
+/// tests use; the ssao/ssr/dof colour targets are not readable), and
+/// unproject every geometry texel with the fixed formula: the reconstruction
+/// must match the known distance within 1%. The old `2z - 1` decode is
+/// asserted to miss the same distance, pinning the contract from both sides
+/// (a future remap to [0, 1] storage flips the fixed side; a return to the
+/// old decode flips the wrong side). Red rebreak recorded: with the old
+/// decode in the unproject line the 1% assertion fails at ~half the distance.
+#[test]
+fn depth_resolve_decode_reconstructs_known_distance() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    // Cube at the origin; camera on +X looking at it: the front face (x=+8)
+    // is perpendicular to the view axis, so every texel of it shares one
+    // view distance D = eye.x - 8 = 22; the other faces are edge-on. DoF on
+    // activates the depth pre-pass (the resolve is its input).
+    let (mesh, material) = cube_draw(&mut renderer);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let cam = Camera::new(
+        Vec3::new(30.0, 0.0, 0.0),
+        std::f32::consts::PI,
+        0.0,
+        w as f32 / h as f32,
+    );
+    let mut view = renderer.scene_view(&mut world, &scene, &cam);
+    view.draws.push(Draw {
+        mesh,
+        material,
+        model: Mat4::IDENTITY,
+    });
+
+    renderer.dof_enabled = true;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+
+    let depth_texture = renderer.depth_resolve_texture.clone();
+    let depth = renderer.readback(&depth_texture, w, h);
+    assert_eq!(depth.len(), (w * h * 4) as usize);
+    let texels: Vec<f32> = depth
+        .chunks(4)
+        .map(|c| f32::from_bits(u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+        .collect();
+    let known = 30.0 - 8.0; // eye.x - front face
+    let mut geometry = 0usize;
+    for z in texels.iter().filter(|z| **z < 1.0) {
+        geometry += 1;
+        let d = decode_z(*z, cam.near, cam.far);
+        assert!(
+            (d - known).abs() <= 0.01 * known,
+            "fixed decode must reconstruct the known distance: {d:.3} vs {known}"
+        );
+        let d_old = decode_z_old(*z, cam.near, cam.far);
+        assert!(
+            (d_old - known).abs() > 0.01 * known,
+            "the old 2z-1 decode must not reconstruct the distance: {d_old:.3}"
+        );
+    }
+    assert!(
+        geometry >= 100,
+        "only {geometry} geometry texels — the face did not render"
+    );
+}
+
+/// DoF's CoC distances come from the same decode, and the cleanest observable
+/// of them is the pass-through itself: focused exactly at the subject's known
+/// distance the CoC is 0, so the pass writes the scene texel through and the
+/// frame is byte-identical to DoF-off. Focused at twice the distance the
+/// subject blurs (frame differs). With the old `2z - 1` decode the subject's
+/// distance reads back at ~half the truth, so focus-at-D still blurs the
+/// subject and the identity fails (red recorded before the fix). The existing
+/// DoF tests only exercise the default 600-unit focus against a near subject
+/// — never the focus-at-subject pass-through.
+#[test]
+fn dof_focus_at_the_known_distance_is_a_passthrough() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let device = renderer.gpu.device.clone();
+    let mut cube_builder = rusty::render::mesh::MeshBuilder::new();
+    cube_builder.cube(Vec3::ZERO, Vec3::new(16.0, 16.0, 16.0));
+    let cube = renderer.add_mesh(rusty::render::mesh::GpuMesh::new(&device, &cube_builder));
+    let material = renderer.add_material(
+        Material::new(TexId::Rock)
+            .tinted([0.8, 0.8, 0.8, 1.0])
+            .rough(0.9),
+    );
+    // Camera on +X at 30 units: the cube's camera-facing face sits at a
+    // known view distance of 22, perpendicular to the view axis.
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let cam = Camera::new(
+        Vec3::new(30.0, 0.0, 0.0),
+        std::f32::consts::PI,
+        0.0,
+        w as f32 / h as f32,
+    );
+    let mut view = renderer.scene_view(&mut world, &scene, &cam);
+    view.draws.push(Draw {
+        mesh: cube,
+        material,
+        model: Mat4::IDENTITY,
+    });
+
+    renderer.dof_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let control = renderer.readback_offscreen().expect("offscreen target");
+    assert!(
+        brightness(&control) > 0,
+        "the control frame is entirely black"
+    );
+
+    // Focus at the subject's distance (eye.x - half-extent = 22): CoC 0,
+    // exact pass-through — every texel, the cube's and the sky's alike.
+    renderer.dof_enabled = true;
+    renderer.dof_focus = 22.0;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let focused = renderer.readback_offscreen().expect("offscreen target");
+    assert_eq!(
+        control, focused,
+        "focus at the subject's distance must be a pixel-identical pass-through"
+    );
+
+    // Focus at twice the distance: the subject blurs, the frame changes.
+    renderer.dof_focus = 44.0;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let defocused = renderer.readback_offscreen().expect("offscreen target");
+    assert!(
+        brightness(&defocused) > 0,
+        "the defocused frame is entirely black"
+    );
+    assert_ne!(
+        control, defocused,
+        "focus at twice the distance must blur the subject"
+    );
+}
+
+/// SSR's depth comparisons and world reconstruction come from the same
+/// decode. Pixel-relational form (the card's sanctioned fallback — the ssr
+/// texture is Rgba16Float and the renderer exposes no hit-distance seam):
+/// the reflected subject is the warm bright cube (tint [1.0, 0.85, 0.5],
+/// glow), and SSR adds `refl * weight` — a positive scalar — so each changed
+/// pixel keeps the source's hue: a majority of changed pixels must be warm
+/// (r ≥ b). The aggregate sum is mixed by the cross-blur's sky taps; the
+/// per-pixel majority is the robust form. With the old `2z - 1` decode the
+/// world-space ray origin reconstructs at ~half the true distance, the march
+/// accepts a self-consistent hit on the compressed sheet, and the reflection
+/// samples sky: the delta is cool and the warm fraction collapses (red
+/// recorded before the fix). The frame must also change at all.
+#[test]
+fn ssr_reflection_lands_on_the_mirrored_geometry() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut view = renderer.scene_view(&mut world, &scene, &mirror_camera(w as f32, h as f32));
+    view.draws.extend(mirror_floor_draws(&mut renderer));
+
+    renderer.dof_enabled = false;
+    renderer.ssao_enabled = false;
+    renderer.ssr_enabled = false;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let off = renderer.readback_offscreen().expect("offscreen target");
+
+    renderer.ssr_enabled = true;
+    let target = renderer.offscreen_view();
+    renderer.render(&view, Some(&target));
+    let on = renderer.readback_offscreen().expect("offscreen target");
+
+    assert!(brightness(&on) > 0, "the SSR frame is entirely black");
+    assert_ne!(off, on, "SSR must change the mirror frame");
+
+    // Per-pixel chromaticity of the delta: warm (r ≥ b) fraction over the
+    // changed pixels.
+    let mut count = 0usize;
+    let mut warm = 0usize;
+    for i in (0..off.len()).step_by(4) {
+        let r = on[i] as f64 - off[i] as f64;
+        let b = on[i + 2] as f64 - off[i + 2] as f64;
+        if r.abs() + b.abs() > 0.0 {
+            count += 1;
+            if r >= b {
+                warm += 1;
+            }
+        }
+    }
+    assert!(
+        count > 8,
+        "only {count} changed pixels — no real reflection"
+    );
+    let fraction = warm as f64 / count as f64;
+    assert!(
+        fraction > 0.6,
+        "the reflection must match the warm source chromaticity: {warm}/{count} warm pixels"
+    );
+}
+
 /// SSR and SSAO together: the chain composes DoF → SSAO → SSR (the SSR pass
 /// reads the SSAO output; the post chain reads the SSR output) and the frame
 /// renders, stays lit, and differs from the SSAO-only frame.

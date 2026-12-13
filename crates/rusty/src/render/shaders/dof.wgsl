@@ -49,12 +49,14 @@ fn vs_main(@builtin(vertex_index) index : u32) -> VertexOutput {
   return out;
 }
 
-// The depth buffer stores NDC z remapped to [0, 1]; undo the perspective
-// divide to get the view distance.
+// Depth decode: the resolve's `Depth32Float` attachment holds the NDC z
+// value directly (no [0, 1] remap — measured on the stored depth: a
+// surface at view distance d reads back as the projection's NDC z, not
+// (NDC z + 1) / 2), so `z` feeds the perspective formula straight in.
+// Mirrors ssao.wgsl's `linearize` exactly (the P4b reference decode).
 fn linearize(z : f32) -> f32 {
-  let zn = 2.0 * z - 1.0;
   return (2.0 * params.near * params.far)
-    / (params.far + params.near - zn * (params.far - params.near));
+    / (params.far + params.near - z * (params.far - params.near));
 }
 
 @fragment

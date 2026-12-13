@@ -119,17 +119,22 @@ fn vs_main(@builtin(vertex_index) index : u32) -> VertexOutput {
   return out;
 }
 
-// Same linearisation as dof.wgsl: NDC z remapped to [0, 1] → view distance.
+// Depth decode: the resolve's `Depth32Float` attachment holds the NDC z
+// value directly (no [0, 1] remap — measured on the stored depth: a
+// surface at view distance d reads back as the projection's NDC z, not
+// (NDC z + 1) / 2), so `z` feeds the perspective formula straight in.
+// Mirrors ssao.wgsl's `linearize` exactly (the P4b reference decode).
 fn linearize(z : f32) -> f32 {
-  let zn = 2.0 * z - 1.0;
   return (2.0 * params.near * params.far)
-    / (params.far + params.near - zn * (params.far - params.near));
+    / (params.far + params.near - z * (params.far - params.near));
 }
 
 // World-space position of a depth sample: undo the perspective divide through
-// the inverse view-projection. `uv` is the post-chain (y-flipped) uv.
+// the inverse view-projection. The stored depth is the NDC z (see
+// `linearize`); `uv` is the post-chain (y-flipped) uv. Mirrors ssao.wgsl's
+// `world_pos` exactly.
 fn world_pos(uv : vec2<f32>, z : f32) -> vec3<f32> {
-  let ndc = vec3<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z * 2.0 - 1.0);
+  let ndc = vec3<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z);
   let p = camera.inv_view_proj * vec4<f32>(ndc, 1.0);
   return p.xyz / p.w;
 }

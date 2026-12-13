@@ -187,6 +187,13 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **Depth decode in `dof.wgsl` and `ssr.wgsl`.** The `Depth32Float` resolve
+  stores NDC z directly; both shaders applied a `[0,1]` remap the format does
+  not use, compressing DoF's CoC distances and SSR's depth comparisons toward
+  the camera (SSR's "hits" were self-consistent artifacts on a sheet about
+  half-way to the camera). Both now mirror `ssao.wgsl`'s decode exactly;
+  regression tests pin the stored convention on both sides and the DoF
+  focus passthrough is byte-identical at the subject's distance.
 - **SSAO reconstruction was world/view-confused.** `ssao.wgsl` unprojected
   through `inv_view_proj` (clip→world) but flipped the hemisphere toward the
   world origin, decoded the depth resolve with a `[0,1]` remap the
