@@ -16,10 +16,10 @@ CC0 content with credits — `assets/models/` (glb packs) and `assets/textures/`
 (PBR terrain) — each with its own `CREDITS.md`, and every seam degrades to the
 procedural path without them (`docs/subsystems.md`).
 
-**Current state (verified):** branch `perf/frame-assembly`, 44 commits ahead
-of `main` (`989b295`), tree clean, `./verify.sh` → **21/21 PASS** (rusty line
+**Current state (verified):** `main` == `origin/main` == `627ad19` (the
+campaign branch `perf/frame-assembly` merged fast-forward and pushed on user
+approval, 2026-12-13), tree clean, `./verify.sh` → **21/21 PASS** (rusty line
 coverage 98.87%, editor 95.52%, 1026 tests, fmt + clippy `-D warnings` clean).
-Not merged, not pushed — both await the user's explicit approval.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
 offscreen render + PNG capture, `rusty::vegetation` with wind sway, and the
@@ -319,8 +319,9 @@ through agent harness subagents or directly, under the same review gate.
 
 ## Open decisions for the user
 
-1. Merge `perf/frame-assembly` to `main`? (44 commits, clean, 21/21.)
-2. Push `main` / the branch to `origin`? (Not done; needs approval.)
+1. ~~Merge to `main`?~~ **DONE 2026-12-13** (user approval; fast-forward to
+   `627ad19`).
+2. ~~Push?~~ **DONE 2026-12-13** (`origin/main` == `627ad19`).
 3. Android lane on the Android test device (extension, user-chosen 2026-12-12):
    **done on device** — `sh tools/make_android_apk.sh` builds the signed
    APK from `examples/walk/android/AndroidManifest.xml`; installed and
