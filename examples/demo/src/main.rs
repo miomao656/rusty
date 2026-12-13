@@ -1661,7 +1661,12 @@ impl Demo {
     }
 
     /// Rebuild every particle age bucket from the live particles and upload.
+    /// The landscape Demo never creates particle meshes, so the call is a
+    /// no-op there — the windowed frame path runs these uploads unconditionally.
     fn upload_particles(&mut self, engine: &mut Engine) {
+        if self.particle_meshes.is_empty() {
+            return;
+        }
         let right = engine.camera.right();
         let up = engine.camera.up();
         for v in &mut self.particle_verts {
@@ -3721,5 +3726,39 @@ fn main() {
         run_offscreen(&args);
     } else {
         run_windowed(&args);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression: the windowed frame path ran the courtyard-only uploads
+    /// (particles included) on a landscape Demo, whose particle buckets are
+    /// empty — `upload_particles` indexed an empty Vec and panicked on the
+    /// first windowed frame. `run_frame` guards these uploads with
+    /// `landscape.is_none()`; the windowed path must guard identically.
+    #[test]
+    fn landscape_demo_survives_the_courtyard_uploads() {
+        let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+        let args = Args {
+            offscreen: true,
+            frames: 1,
+            width: 320,
+            height: 240,
+            screenshot: None,
+            seed: 0,
+            preset: Preset::Landscape,
+            no_post: false,
+            save_scene: None,
+            load_scene: None,
+            quality: None,
+        };
+        let mut demo = Demo::new(&mut engine, &args);
+        demo.upload_particles(&mut engine);
+        demo.upload_columns(&mut engine);
+        demo.upload_banners(&mut engine);
+        demo.upload_props(&mut engine);
+        demo.cull_and_measure(&mut engine);
     }
 }
