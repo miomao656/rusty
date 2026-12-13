@@ -543,6 +543,12 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **ssao.wgsl derivatives hoisted above the sky branch.** Same UB class as the
+  SSR fix: `dpdx`/`dpdy` after a non-uniform early return are undefined where a
+  2x2 quad's helper lanes straddle the sky/geometry boundary. Latent on this
+  Metal device (no reproducer), hardened on the SSR precedent; the horizon-band
+  boundary pixels change ≤15/255 (previously-undefined values becoming
+  defined), interior pixels bit-identical, three independent processes agree.
 - **The rapier character controller stalled on thin/sloped colliders.** A
   capsule walking a slope built from thin boxes (or resting against any thin
   edge) came to a dead stop partway: its bottom cap settles exactly one

@@ -258,8 +258,10 @@ GPU particles/skinning/culling/clustered lighting); what remains:
 2. **RT / mesh shaders** — upstream-blocked on wgpu 31 here (verified in
    source: RT experimental + Vulkan-only; mesh shaders absent); re-verify on
    a Vulkan driver before ever flipping the gate.
-3. **ssao.wgsl:131 latent derivative pattern** — same UB class as the SSR
-   fix; no reproducer yet; hoist when one appears.
+3. ~~ssao.wgsl latent derivative pattern~~ **hoisted** (same UB class as the
+   SSR fix; derivatives now in uniform control flow; the horizon-band boundary
+   pixels change ≤15/255 as the SSR fix's did — interior bit-identical,
+   deterministic across processes).
 4. **Editor binary cross-process nondeterminism** (pre-existing; verify
    checks BMP sanity only) and **GPU-driven draw compaction** (fixed-slot
    records today) — both recorded, neither blocking.

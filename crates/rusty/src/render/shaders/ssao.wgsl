@@ -21,6 +21,14 @@
 // tangent-plane test rotation-invariant, so no world-space kernel
 // rotation is needed.
 //
+// The world position and its screen-space derivatives are computed in uniform
+// control flow, above the sky and intensity early returns: dpdx/dpdy are
+// undefined in non-uniform control flow, where a 2x2 quad's helper lanes
+// straddle the sky/geometry boundary. The pattern is latent on this Metal
+// device — the hemisphere test is orientation-stable for the authored scenes,
+// so no artifact reproduces — and is hardened on the SSR fix's precedent
+// (ef2eb6a); sky pixels reconstruct a far-plane position and discard it.
+//
 // No blur pass: reusing the bloom blur pipelines would mean re-pointing
 // half-resolution targets at a full-resolution intermediate, and at the
 // engine's test-frame resolutions the 16-tap spiral with per-pixel rotation
@@ -114,6 +122,16 @@ fn fs_ssao(input : VertexOutput) -> @location(0) vec4<f32> {
   let dims = vec2<f32>(textureDimensions(depth_tex));
   let coord = vec2<i32>(clamp(input.uv * dims, vec2<f32>(0.0), dims - vec2<f32>(1.0)));
   let zc = textureLoad(depth_tex, coord, 0);
+  // The world position and its screen-space derivatives are taken in uniform
+  // control flow — above every per-pixel branch — because dpdx/dpdy are
+  // undefined once a 2x2 quad's helper lanes straddle a branch (here, the
+  // sky/geometry boundary). Latent on this Metal device (the hemisphere test
+  // is orientation-stable for the authored scenes — no reproducer); hardened
+  // on the SSR fix's precedent (ef2eb6a). Sky pixels reconstruct a far-plane
+  // position and discard it with the early return below.
+  let pw = world_pos(input.uv, zc);
+  let dpx = dpdx(pw);
+  let dpy = dpdy(pw);
   // Sky / cleared depth: nothing to occlude.
   if (zc >= 1.0) {
     return scene;
@@ -124,11 +142,10 @@ fn fs_ssao(input : VertexOutput) -> @location(0) vec4<f32> {
   }
 
   let dc = linearize(zc);
-  let pw = world_pos(input.uv, zc);
   // Normal from the screen-space depth derivatives; the flip is against the
   // camera position (the reconstruction is world-space, and the hemisphere
   // must face the camera wherever it sits — as in ssr.wgsl).
-  var n = normalize(cross(dpdx(pw), dpdy(pw)));
+  var n = normalize(cross(dpx, dpy));
   if (dot(n, camera.camera_pos - pw) < 0.0) {
     n = -n;
   }
