@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="docs/architecture.md"><img src="https://img.shields.io/badge/docs-architecture-C1440E" alt="docs"/></a>
-  <img src="https://img.shields.io/badge/tests-837%20passing-C1440E" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-979%20passing-C1440E" alt="tests"/>
   <img src="https://img.shields.io/badge/coverage-95%25%20gated-C1440E" alt="coverage"/>
   <img src="https://img.shields.io/badge/wgpu-31-C1440E" alt="wgpu"/>
 </p>
@@ -31,7 +31,7 @@ engine/
     editor/             the scene editor, as a binary
   examples/
     cube/               lit rotating cube
-    particles/          GPU particle plume
+    particles/          CPU particle plume (GPU sim lives in rusty)
     animation/          skeletal animation with cross-fade
     raytracing/         CPU ray-traced shadows and reflections
     demo/               the showcase: every technology at once

@@ -13,9 +13,9 @@ toolchain pinned to **1.100.1** (`rust-toolchain.toml`). No downloads, no
 committed binary assets — every texture, font glyph and sound clip is
 generated in code at startup (`docs/subsystems.md`).
 
-**Current state (verified):** branch `perf/frame-assembly`, 15 commits ahead
-of `main` (`989b295`), tree clean, `./verify.sh` → **19/19 PASS** (rusty line
-coverage 98.66%, editor 95.06%, 888 tests, fmt + clippy `-D warnings` clean).
+**Current state (verified):** branch `perf/frame-assembly`, 34 commits ahead
+of `main` (`989b295`), tree clean, `./verify.sh` → **20/20 PASS** (rusty line
+coverage 98.78%, editor 95.09%, 979 tests, fmt + clippy `-D warnings` clean).
 Not merged, not pushed — both await the user's explicit approval.
 
 **Read before any lane:** `HANDOFF.md` (state snapshot + open decisions) and
@@ -57,10 +57,10 @@ export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 | Tests | `RUST_TEST_THREADS=1 cargo test --workspace` (serial is required: lavapipe faults on concurrent device use) |
 | Coverage engine | `cargo llvm-cov -p rusty --lib --tests --fail-under-lines 95 --summary-only` |
 | Coverage editor | `cargo llvm-cov -p editor --all-targets --fail-under-lines 95 --summary-only` (`--all-targets` mandatory — the integration tests cover the lib) |
-| **Everything** | `./verify.sh` — 19 gates; captured gates log to `art/*.log`, BMPs land in `art/*.bmp` |
+| **Everything** | `./verify.sh` — 20 gates; captured gates log to `art/*.log`, BMPs land in `art/*.bmp` |
 | Everything, quick | `./verify.sh --fast` — skips the **coverage block** (clean + both 95% gates); release build + headless binaries still run (`verify.sh`'s own usage comment claiming it also skips headless is stale) |
 | Smoke test | `./target/release/cube --offscreen --frames 200 --screenshot art/cube.bmp` |
-| Demo | `./target/release/demo --offscreen --frames 240 --preset wide\|pool\|colonnade\|overlay --screenshot art/demo-*.bmp` (also `--no-post`, `--save-scene`, `--load-scene`) |
+| Demo | `./target/release/demo --offscreen --frames 240 --preset wide\|pool\|colonnade\|overlay\|landscape --screenshot art/demo-*.bmp` (also `--no-post`, `--quality low\|medium\|high\|ultra`, `--save-scene`, `--load-scene`) |
 | Editor | `./target/release/editor --offscreen --frames N --screenshot PATH [--scene PATH] [--width N] [--height N]` (unknown flags silently ignored; defaults 1600×900, 1 frame) |
 | Walk (FPS) | `./target/release/walk --offscreen --frames 300 --screenshot art/walk.bmp` — FPS walkthrough of the generated world (forest, animated stream, walk-in house, mountains, wandering animals): deterministic scripted walk with movement/jump/grounded/scene evidence; windowed: click grabs cursor, mouse-look, WASD, Space jump, ESC releases |
 
@@ -160,23 +160,26 @@ submit). `Renderer::render` (`renderer.rs:1664+`), in order:
    consumers: SSAO, SSR.
 4. **Sky + scene, one MSAA pass** — sky fullscreen triangle (no depth write),
    then lit scene; color resolves to `scene_view`; MSAA depth **discarded**.
-5. **DoF** (when enabled) — depth-aware gather blur → `dof_view`; post-chain
-   input flips DoF↔scene on toggle.
-6. **Bloom + composite** — bright extract → separable blur ×N (h/v ping-pong)
-   → composite into target **or** an `Rgba16Float` intermediate when FXAA is
-   on → **FXAA resolve** (console-quality family, 5-tap adaptive — *not*
-   FXAA 3.11) into the swapchain target.
+5. **Post chain, in order** — DoF (gather blur from the depth resolve),
+   SSAO (hemisphere kernel → `scene*occlusion`), SSR (view-space march →
+   reflections), TAA (jittered accumulation over the velocity buffer), then
+   bloom (bright extract + separable blur ×N) → composite → FXAA resolve
+   (console-quality family, 5-tap adaptive — *not* FXAA 3.11). Each stage is
+   knob-gated; the post input flips ssr→ssao→dof→scene→taa priority and
+   rebuilds before any pass reads stale groups.
+6. **Resolution scaling** — internal targets at surface × `resolution_scale`
+   (dynamic-res controller optional), quality presets, only the last resolve
+   writes full size.
 
-Shaders: 6 files in `render/shaders/`, one `ShaderModule` per file
-(`scene`, `shadow`, `sky`, `post`, `dof`, `overlay`), `include_str!`'d, no
-WGSL imports. `post.wgsl` backs six pipelines (composite, composite-fxaa,
-bright, blur, blur-v, fxaa) through one shared layout.
+Shaders: 13 files in `render/shaders/` (`scene`, `shadow`, `sky`, `post`,
+`dof`, `overlay`, `ssao`, `ssr`, `taa`, `particles`, `skin`, `cull`,
+`lightgrid`), one `ShaderModule` per file, `include_str!`'d, no WGSL
+imports. `post.wgsl` backs six pipelines through one shared layout.
 
 **`PostChain` (`post.rs`) and `RenderGraph` (`render_graph.rs`) are
 descriptions, not code paths** — the renderer runs its own fixed sequence;
-both are documented as such and are decision-record #4. `PostSettings`
-carries `taa_*`/`ssao_*` knobs that **nothing reads yet** (SSAO's wiring is
-the next lane's job).
+both are documented as such and are decision-record #4. Every `PostSettings`
+knob (`taa_*`, `ssao_*`, `ssr_*`, `dof_*`) is read by the renderer.
 
 **Pipeline cache:** every pipeline is created through
 `Renderer::pipeline_cache` (feature-gated on `Features::PIPELINE_CACHE`,
@@ -188,10 +191,10 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (888 workspace total, verified per-crate):** rusty — 650
-  (309 unit + 323 integration in 9 `coverage_*.rs` files + 13 player + 3 ico
-  + 2 doctests); editor — 12 unit + 171 integration (6 files); examples — 55
-  (walk's 28: 15 unit + 13 binary-driven). Gate tests assert the
+- **Test layout (979 workspace total, verified per-crate):** rusty — 728;
+  editor — 183; examples — 68 (walk 28 + demo 14 + the rest). Coverage
+  files: 9 in rusty `tests/` + `coverage_compute/cull/lighting/scaling.rs`.
+  Gate tests assert the
   implemented/unimplemented feature lists (`tests/coverage_core.rs:3656+`,
   `features.rs:299+`) — they move with every feature change.
 - **Coverage ground truth:** `art/coverage-rusty.log` /
@@ -234,23 +237,20 @@ degrades to empty on a bad/foreign blob). Serialize with
 
 ## Backlog — where work comes from
 
-`docs/deferred-work.md` is authoritative and kept current. Recommended order
-(reproduced there exactly):
+`docs/deferred-work.md` is authoritative and kept current. As of
+2026-12-13 the GPU lane is shipped (SSAO, SSR, TAA, compute foundation,
+GPU particles/skinning/culling/clustered lighting); what remains:
 
-1. **SSAO** — unblocked by the DoF depth pre-pass; decision (a) recorded
-   (post-chain reads a new full-res `scene*occlusion` texture);
-   `PostSettings` already carries the knobs. ~250–300 lines + tests.
-2. **SSR** — reuses the depth groundwork; ray-march + history/blur. 350+.
-3. **TAA** — **blocked on a velocity-buffer decision** (pass vs
-   neighborhood clamping); jitter must integrate with shadow fit/overlay;
-   every pixel baseline changes.
-4. **Compute foundation → GPU particles → skinning → culling → clustered
-   lighting** — zero compute pipelines exist today; the foundation is shared
-   infrastructure, do it once deliberately.
-5. **RT / mesh shaders** — verify wgpu 31 RT support first; may be
-   upstream-blocked.
-6. **Seam refactor** (RenderPass/Physics/Audio dispatch) — anywhere;
-   mechanical, not creative.
+1. **Seam refactor** (RenderPass/Physics/Audio dispatch) — mechanical, not
+   creative; the three dead seams stay dead until wired.
+2. **RT / mesh shaders** — upstream-blocked on wgpu 31 here (verified in
+   source: RT experimental + Vulkan-only; mesh shaders absent); re-verify on
+   a Vulkan driver before ever flipping the gate.
+3. **ssao.wgsl:131 latent derivative pattern** — same UB class as the SSR
+   fix; no reproducer yet; hoist when one appears.
+4. **Editor binary cross-process nondeterminism** (pre-existing; verify
+   checks BMP sanity only) and **GPU-driven draw compaction** (fixed-slot
+   records today) — both recorded, neither blocking.
 
 **Closed decisions — do not reopen** (all six recorded in
 `docs/deferred-work.md`): resolve-target load ops N/A; MSAA depth → Discard;
@@ -260,25 +260,17 @@ cache is feature-gated and degradable.
 
 ## Known stale docs — do not trust these without checking
 
-The doc set overclaims in one direction. Verified stale as of 2026-12-12:
+Swept 2026-12-13 (campaign-2 lanes fixed what they touched). Still stale:
 
-- `docs/architecture.md:40-42` lists DoF/FXAA as unimplemented — **wrong**,
-  both are implemented; its "Testing" section says four test files @ 100% —
-  actually nine @ 95% gates (98.62/95.09 actual).
 - `docs/adr/README.md` ADR-0009 says 100% coverage — gates are 95%. ADR-0005
   ("engine never names rapier") is contradicted by `Engine.physics:
   RapierWorld` — that's the seam debt, not a doc bug to patch silently.
 - `docs/editor-spec.md`, `docs/demo-spec.md`, `docs/examples-spec.md` are
-  **unretired lane work orders**, not reference: they describe cascaded
-  shadows, GPU particles, GPU skinning, clustered lighting, TAA/SSAO/SSR and
-  IBL — none of which exist. The indexes present them as specs; treat the
-  code and `art/*.log` evidence lines as truth.
-- `README.md`: badge says 837 tests (actual 888); "GPU particle plume" in the
-  table contradicts its own unimplemented note; `scenes/` is empty,
-  `assets/` holds only the logo.
-- `deferred-work.md:22` says "6 commits ahead" (git says 8);
-  `CHANGELOG.md` "seven commits" campaign (actually ten) and "13 → 4" shader
-  modules (now 6).
+  **unretired lane work orders**, not reference (they predate the whole
+  campaign; some technologies they demand now exist, others don't). Treat
+  the code and `art/*.log` evidence lines as truth.
+- `README.md`: badge test count and the `scenes/`/`assets/` lines drift —
+  check the tree before quoting them.
 - Code comments pointing at `docs/font-spec.md` / `docs/texture-spec.md` —
   those now live in `docs/archive/lane-specs/`.
 - `HANDOFF.md` and `tasks.md` are **untracked** — they exist only in the
@@ -315,7 +307,7 @@ through agent harness subagents or directly, under the same review gate.
 
 ## Open decisions for the user
 
-1. Merge `perf/frame-assembly` to `main`? (15 commits, clean, 19/19.)
+1. Merge `perf/frame-assembly` to `main`? (34 commits, clean, 20/20.)
 2. Push `main` / the branch to `origin`? (Not done; needs approval.)
 3. Android lane on the Android test device (extension, user-chosen 2026-12-12):
    **done on device** — `sh tools/make_android_apk.sh` builds the signed
