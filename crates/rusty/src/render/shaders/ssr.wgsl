@@ -185,6 +185,15 @@ fn fs_ssr(input : VertexOutput) -> @location(0) vec4<f32> {
   let dims = vec2<f32>(textureDimensions(depth_tex));
   let coord = vec2<i32>(clamp(input.uv * dims, vec2<f32>(0.0), dims - vec2<f32>(1.0)));
   let zc = textureLoad(depth_tex, coord, 0);
+  // The world position and its screen-space derivatives are taken in uniform
+  // control flow — above every per-pixel branch — because dpdx/dpdy are
+  // undefined once a 2x2 quad's helper lanes straddle a branch (here, the
+  // sky/geometry boundary): read there they returned garbage on Metal and
+  // made the reflection nondeterministic. Sky pixels reconstruct a far-plane
+  // position and discard it with the early return below.
+  let pw = world_pos(input.uv, zc);
+  let dpx = dpdx(pw);
+  let dpy = dpdy(pw);
   // Sky / cleared depth: nothing to reflect off.
   if (zc >= 1.0) {
     return scene;
@@ -195,10 +204,9 @@ fn fs_ssr(input : VertexOutput) -> @location(0) vec4<f32> {
   }
 
   let dc = linearize(zc);
-  let pw = world_pos(input.uv, zc);
   // Normal from the screen-space depth derivatives; the camera flip is done
   // against the camera position (the reconstruction is world-space).
-  var n = normalize(cross(dpdx(pw), dpdy(pw)));
+  var n = normalize(cross(dpx, dpy));
   if (dot(n, camera.camera_pos - pw) < 0.0) {
     n = -n;
   }

@@ -1257,6 +1257,45 @@ fn ssr_and_ssao_together_chain_and_render() {
     );
 }
 
+/// SSR is deterministic across fresh renderers: two renderers that each build
+/// the same static mirror-floor scene and run it with SSR on must produce
+/// byte-identical frames. Regression for the nondeterministic reflection —
+/// `fs_ssr` took its `dpdx`/`dpdy` normal derivatives after the non-uniform
+/// sky early-return, so a 2x2 quad straddling the sky/geometry boundary read
+/// its derivatives from garbage helper lanes (undefined in non-uniform
+/// control flow) and the reflected colour differed run to run.
+#[test]
+fn ssr_frames_are_byte_identical_across_fresh_renderers() {
+    let (w, h) = (96u32, 64u32);
+    let mut a = offscreen_renderer(w, h);
+    let mut b = offscreen_renderer(w, h);
+    let mut world_a = rusty::ecs::World::new();
+    let scene_a = rusty::scene::SceneGraph::new();
+    let mut view_a = a.scene_view(&mut world_a, &scene_a, &mirror_camera(w as f32, h as f32));
+    view_a.draws.extend(mirror_floor_draws(&mut a));
+    let mut world_b = rusty::ecs::World::new();
+    let scene_b = rusty::scene::SceneGraph::new();
+    let mut view_b = b.scene_view(&mut world_b, &scene_b, &mirror_camera(w as f32, h as f32));
+    view_b.draws.extend(mirror_floor_draws(&mut b));
+
+    a.ssr_enabled = true;
+    b.ssr_enabled = true;
+    // Several frames: the defect was persistent across frames, not a
+    // first-frame artefact.
+    for _ in 0..4 {
+        let target = a.offscreen_view();
+        a.render(&view_a, Some(&target));
+        let target = b.offscreen_view();
+        b.render(&view_b, Some(&target));
+    }
+    let frame_a = a.readback_offscreen().expect("offscreen target");
+    let frame_b = b.readback_offscreen().expect("offscreen target");
+    assert_eq!(
+        frame_a, frame_b,
+        "two fresh SSR renderers must agree byte-for-byte"
+    );
+}
+
 // ---- TAA (velocity buffer + temporal resolve) ---------------------------
 
 /// Isolate the TAA resolve: bloom and vignette off, neutral exposure; the

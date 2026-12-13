@@ -7,6 +7,22 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Landscape demo preset.** `--preset landscape` swaps the courtyard for the
+  photorealistic showcase: a `rusty::terrain::Heightfield` (extent 2000,
+  amplitude 300, six octaves, ridge weight 0.6, flatten 1.0) drawn as one
+  splat-material mesh (`SplatSpec::terrain`, uv scale 20) with world-space
+  vertices and an identity model, a static mirror-still lake quad at
+  0.15·amplitude (Tile, rough 0.05, metal 1.0) for the SSR to reflect, a
+  seeded PCG32 scatter of trees and rocks merged into two draws and kept clear
+  of the flatten basin, a late-afternoon day sky with IBL on, and the full
+  post chain — SSAO, SSR, TAA, DoF, bloom, FXAA — wired through the renderer's
+  knobs for this preset only, so the courtyard presets stay on the
+  off-by-default baseline. `flatten` 1.0 makes the plaza a flat basin the lake
+  fills: the engine's flatten scales heights by (1 − flatten), so a smaller
+  value would leave the whole map above the water plane and no lake. New
+  evidence line (`demo: …=landscape trees=N rocks=N water=on …`) and two tests
+  (non-black frame + evidence fields; run-to-run determinism). verify.sh and
+  the CI headless job gain the preset (19 → 20 gates).
 - **Clustered forward lighting.** `render/shaders/lightgrid.wgsl` +
   `lightgrid::GpuLightGrid` build the per-cluster light lists in a compute
   pass: one invocation per cluster (16×16 screen tiles × 16 logarithmic depth
@@ -268,6 +284,16 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **SSR reflections were nondeterministic.** `fs_ssr` reconstructed the world
+  position and took its `dpdx`/`dpdy` normal derivatives *after* the non-uniform
+  sky early-return, so a 2×2 quad straddling the sky/geometry boundary computed
+  them from partially-inactive helper lanes — undefined in non-uniform control
+  flow. On Metal those lanes read garbage, the reflected ray differed run to
+  run, and two identical SSR frames scattered by a few bytes. The world position
+  and derivatives are now taken in uniform control flow above every branch (sky
+  pixels reconstruct a far-plane position and discard it); fully-geometry quads
+  are bit-identical, so only the previously-undefined boundary pixels change.
+  Regression test `ssr_frames_are_byte_identical_across_fresh_renderers`.
 - **Depth decode in `dof.wgsl` and `ssr.wgsl`.** The `Depth32Float` resolve
   stores NDC z directly; both shaders applied a `[0,1]` remap the format does
   not use, compressing DoF's CoC distances and SSR's depth comparisons toward
