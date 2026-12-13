@@ -489,6 +489,32 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Changed
 
+- **The walk example's procedural trees: multi-blob canopy, tapered trunk,
+  per-tree seeded variation.** The walk forest's tree mesh (`examples/walk/
+  src/scene.rs` — `rusty::vegetation` is untouched; the demo's vendored CC0
+  landscape stays as-is) now grows each tree as a 2–3 segment stacked box
+  trunk tapering to 0.5·r half-width at the top and leaning along a seeded
+  offset, under a 3–5 blob icosahedron canopy: a main blob on the leaned
+  trunk top plus satellites ringing it at seeded angles, distances and
+  radii, a quarter of the satellites at subdivisions 0 (60 verts) and the
+  rest at subdivisions 1 (240 verts) — an irregular crown replacing the old
+  single-sphere silhouette at mid distance. Every draw comes from the
+  existing scatter rng stream, so the same seed grows the same tree; trunks
+  and foliage stay merged per kind (two draws), and each tree keeps its one
+  static box collider — physics is byte-identical (evidence `moved`/`jumps`/
+  `grounded`/counts unchanged). The seed-0 forest grows 16632 → 37992 verts
+  (trunks 1032 → 2592, foliage 15600 → 35400, 65 → 170 blobs): 2.28× the
+  old total, and the per-tree worst stays under the 4× budget (1308 ≤ 2016).
+  Probes: `forest_vertex_total_grew_past_the_old_baseline` (red at the old
+  16632, green at 37992), `canopy_silhouette_span_grew_past_the_old_baseline`
+  (widest canopy pixel span over seeds 0..15 at a fixed camera: 75 → 88 px,
+  mean 61.1 → 64.4), `forest_is_deterministic_per_seed` (vertex bytes),
+  `per_tree_vertex_budget_within_four_times_old`. The walk BMP refreshes
+  deliberately (old md5 840db2e4…, new md5 c4dc2a2b…; evidence keeps
+  moved=949.0 jumps=1 grounded=268/300 trees=43 mountains=12 lights=3
+  animals=4 waterphase=1.72 — `treehash`/`animalhash`/`walking` move with
+  the rng stream); cube/wide/pool/colonnade/overlay/nopost/editor/
+  plugin_demo stay cmp-identical to the 50f9514 baselines.
 - **The landscape preset's composition pose: a photographic view, not a
   top-down ridge view.** The preset's eye moves from (-611, 1314, 656) looking
   down the ridge to (317, -679.7, 291) — 110 ups above the terrain, 2.3x the

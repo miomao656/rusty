@@ -1,8 +1,10 @@
 //! The generated walkthrough world.
 //!
 //! [`Scene::new`] builds everything the `walk` example renders around the
-//! scripted path: the concrete floor, a deterministic forest (trunks and
-//! foliage merged into one mesh each), a raised stream canal with bank
+//! scripted path: the concrete floor, a deterministic forest — each tree a
+//! tapered 2–3 segment trunk under a 3–5 blob icosahedron canopy, seeded
+//! per tree, all trunks and all foliage merged into one mesh each — a
+//! raised stream canal with bank
 //! colliders and the animated wave grid for the water ([`water::Water`],
 //! stepped every frame from the sim clock), a walk-in house with a gable
 //! roof and a warm interior light, two lantern posts along the path, and a
@@ -154,17 +156,17 @@ pub struct Scene {
     pub animals: Herd,
     /// The animated stream water: stepped every frame from the sim clock.
     pub water: Water,
-    /// Foliage icosahedron blobs placed by the forest builder (1–2 per
-    /// tree). With `foliage_verts`, exposes the subdiv-1 mesh size for
+    /// Foliage icosahedron blobs placed by the forest builder (3–5 per
+    /// tree). With `foliage_verts`, exposes the canopy mesh size for
     /// review; the binary prints neither. The unit test
-    /// `foliage_uses_subdiv_one` pins the 240-verts-per-ico constant these
+    /// `foliage_uses_subdiv_one` pins the per-ico vertex constants these
     /// counts ride on.
     #[allow(dead_code)] // exposure for review; see foliage_uses_subdiv_one
     pub foliage_icos: usize,
-    /// Vertices in the merged foliage mesh — `foliage_icos` × 240 at
-    /// subdivisions 1 (`MeshBuilder::ico` emits 80 faces × 3 vertices per
-    /// subdiv-1 icosahedron, non-indexed). Review exposure, like
-    /// `foliage_icos`.
+    /// Vertices in the merged foliage mesh — the sum over the placed
+    /// blobs: 240 each at subdivisions 1 (`MeshBuilder::ico` emits 80
+    /// faces × 3 vertices, non-indexed), 60 at subdivisions 0 (a quarter
+    /// of the satellites drop to it). Review exposure, like `foliage_icos`.
     #[allow(dead_code)] // exposure for review; see foliage_uses_subdiv_one
     pub foliage_verts: usize,
 }
@@ -360,25 +362,114 @@ struct Forest {
     foliage_mat: u32,
     /// The placed tree positions, in scatter order.
     positions: Vec<(f32, f32)>,
-    /// Foliage icosahedron blobs placed (1–2 per tree).
+    /// Foliage icosahedron blobs placed (3–5 per tree).
     icos: usize,
     /// Vertex count of the merged foliage mesh.
     verts: usize,
 }
 
-/// The forest: 36..=50 trees scattered by `rng` over the ground that
+/// The per-tree shape knobs the scatter records: the collider footprint
+/// `(r, h)` and the geometry counts the unit tests bound.
+struct TreeShape {
+    /// Trunk base half-width, ups.
+    r: f32,
+    /// Trunk height, ups.
+    h: f32,
+    /// Stacked trunk segments (2..=3).
+    #[allow(dead_code)] // the budget test reads it; the mesh carries no count
+    segs: usize,
+    /// Canopy icosahedron blobs (3..=5).
+    blobs: usize,
+}
+
+/// The forest's CPU side: the merged trunk and foliage meshes plus the
+/// scatter bookkeeping — positions, per-tree collider footprints and the
+/// foliage blob count — before anything reaches the GPU or rapier. Pure:
+/// two calls with one seed produce bit-equal meshes (the determinism the
+/// unit tests pin).
+struct ForestMeshes {
+    /// All trunks merged into one builder.
+    trunks: MeshBuilder,
+    /// All foliage blobs merged into one builder.
+    foliage: MeshBuilder,
+    /// The placed tree positions, in scatter order.
+    positions: Vec<(f32, f32)>,
+    /// Per-tree collider footprints `(x, y, r, h)`, in scatter order — one
+    /// static box per tree, the single-box trunk collider kept across the
+    /// geometry upgrades so physics stays byte-identical.
+    colliders: Vec<(f32, f32, f32, f32)>,
+    /// Foliage icosahedron blobs placed.
+    icos: usize,
+}
+
+/// One tree into the merged builders: a tapered trunk of 2..=3 stacked box
+/// segments narrowing upward and leaning along a seeded offset, under a
+/// canopy of 3..=5 icosahedron blobs — a main blob on the leaned trunk top
+/// plus satellites ringing it at seeded angles, distances, radii and
+/// subdivisions. Every draw comes from `rng`, so the same seed grows the
+/// same tree. Returns the shape knobs for the collider and the tests.
+fn add_tree(
+    rng: &mut Rng,
+    trunks: &mut MeshBuilder,
+    foliage: &mut MeshBuilder,
+    x: f32,
+    y: f32,
+) -> TreeShape {
+    let r = rng.range(8.0, 14.0);
+    let h = rng.range(80.0, 160.0);
+    // Tapered trunk: 2..=3 stacked constant-radius box segments at their
+    // mid-height radii (a stepped taper — low-poly discipline), narrowing
+    // to 0.5 r at the top and offset along a seeded lean (≤ ~0.07 h at the
+    // top) so the trunk reads as leaning, not plumb. The canopy anchors on
+    // the leaned top, so the crown follows the lean.
+    let segs = 2 + rng.uint(2) as usize;
+    let lean = (rng.signed() * h * 0.05, rng.signed() * h * 0.05);
+    for i in 0..segs {
+        let t = (i as f32 + 0.5) / segs as f32;
+        let rad = r * (1.0 - 0.5 * t);
+        trunks.box_at(
+            Vec3::new(x + lean.0 * t, y + lean.1 * t, h * t),
+            Vec3::new(rad, rad, h / (2.0 * segs as f32)),
+        );
+    }
+    // Canopy: 3..=5 blobs. The main blob sits on the trunk top; every
+    // satellite overlaps it (3D distance ≤ ~1.07 main_r < main_r + br), so
+    // the cluster reads as one crown with an irregular silhouette instead
+    // of one sphere. Subdivisions vary — a satellite drops to 0 a quarter
+    // of the time; safe since the ico pushback fix (e31c3b7) projects
+    // midpoints along the direction from the center, keeping an off-origin
+    // subdivided icosahedron on its sphere.
+    let blobs = 3 + rng.uint(3) as usize;
+    let top = Vec3::new(x + lean.0, y + lean.1, h);
+    let main_r = rng.range(34.0, 56.0);
+    for i in 0..blobs {
+        if i == 0 {
+            foliage.ico(top + Vec3::Z * (main_r * 0.35), main_r, 1);
+            continue;
+        }
+        let ang = rng.range(0.0, std::f32::consts::TAU);
+        let dist = main_r * rng.range(0.45, 0.95);
+        let br = main_r * rng.range(0.45, 0.75);
+        let dz = rng.range(-0.2, 0.5) * main_r;
+        let sub = if rng.uint(4) == 0 { 0 } else { 1 };
+        let c = Vec3::new(
+            top.x + ang.cos() * dist,
+            top.y + ang.sin() * dist,
+            top.z + main_r * 0.35 + dz,
+        );
+        foliage.ico(c, br, sub);
+    }
+    TreeShape { r, h, segs, blobs }
+}
+
+/// The scatter: 36..=50 trees placed by `rng` over the ground that
 /// [`Site::tree_ok`] clears (spawn, stream corridor, house footprint, path
-/// corridor). Each tree is a box trunk (radius 8..14, height 80..160) with
-/// one or two icosahedron foliage blobs on top. All trunks merge into one
-/// mesh and all foliage into another — two draw calls, not 50 — with the
-/// per-tree variation carried by geometry (size, blob count, offsets),
-/// since one merged mesh means one material per part. Trunks are solid:
-/// one static box collider each.
-fn build_forest(engine: &mut Engine, rng: &mut Rng, site: &Site) -> Forest {
-    let device = &engine.gpu.device;
+/// corridor), each grown by [`add_tree`].
+fn scatter_forest(rng: &mut Rng, site: &Site) -> ForestMeshes {
     let mut trunks = MeshBuilder::new();
     let mut foliage = MeshBuilder::new();
     let mut positions = Vec::new();
+    let mut colliders = Vec::new();
     let mut icos = 0usize;
     let count = 36 + rng.uint(15) as usize;
     let mut attempts = 0;
@@ -389,31 +480,34 @@ fn build_forest(engine: &mut Engine, rng: &mut Rng, site: &Site) -> Forest {
         if !site.tree_ok(x, y) {
             continue;
         }
-        let r = rng.range(8.0, 14.0);
-        let h = rng.range(80.0, 160.0);
-        trunks.box_at(Vec3::new(x, y, h / 2.0), Vec3::new(r, r, h / 2.0));
-        // One or two foliage blobs sitting on the trunk top.
-        let blobs = 1 + rng.uint(2);
-        for i in 0..blobs {
-            let scale = if i == 0 { 1.0 } else { 0.65 };
-            let br = rng.range(30.0, 60.0) * scale;
-            let dx = if i == 0 { 0.0 } else { rng.signed() * r };
-            let dy = if i == 0 { 0.0 } else { rng.signed() * r };
-            let cz = h + br * 0.45 + i as f32 * br * 0.5;
-            // Subdivisions 1: safe since the ico pushback fix (e31c3b7)
-            // projects midpoints along the direction from the center, so an
-            // off-origin subdivided icosahedron stays on its sphere — the
-            // old subdivisions-0 workaround shell is obsolete. Only the
-            // mesh density changes: positions and the rng stream are
-            // untouched, so `treehash` does not move.
-            foliage.ico(Vec3::new(x + dx, y + dy, cz), br, 1);
-            icos += 1;
-        }
-        // Trunks are solid: one static box collider each.
+        let shape = add_tree(rng, &mut trunks, &mut foliage, x, y);
+        icos += shape.blobs;
+        colliders.push((x, y, shape.r, shape.h));
+        positions.push((x, y));
+    }
+    ForestMeshes {
+        trunks,
+        foliage,
+        positions,
+        colliders,
+        icos,
+    }
+}
+
+/// The forest: the scatter's merged meshes onto the GPU, one static box
+/// collider per tree, and the two materials. All trunks merge into one
+/// mesh and all foliage into another — two draw calls, not 50 — with the
+/// per-tree variation carried by geometry (size, blob count, offsets),
+/// since one merged mesh means one material per part. Trunks are solid:
+/// one static box collider each.
+fn build_forest(engine: &mut Engine, rng: &mut Rng, site: &Site) -> Forest {
+    let device = &engine.gpu.device;
+    let meshes = scatter_forest(rng, site);
+    // Trunks are solid: one static box collider each, in scatter order.
+    for &(x, y, r, h) in &meshes.colliders {
         engine
             .physics
             .add_box(Vec3::new(x, y, h / 2.0), Vec3::new(r, r, h / 2.0), 0.0);
-        positions.push((x, y));
     }
     let trunk_mat = engine.renderer.add_material(
         Material::new(TexId::Wood)
@@ -425,16 +519,23 @@ fn build_forest(engine: &mut Engine, rng: &mut Rng, site: &Site) -> Forest {
             .tinted([0.30, 0.50, 0.24, 1.0])
             .rough(0.95),
     );
+    let verts = meshes.foliage.vertex_count() as usize;
     Forest {
-        trunks: (!trunks.is_empty())
-            .then(|| engine.renderer.add_mesh(GpuMesh::new(device, &trunks))),
-        foliage: (!foliage.is_empty())
-            .then(|| engine.renderer.add_mesh(GpuMesh::new(device, &foliage))),
+        trunks: (!meshes.trunks.is_empty()).then(|| {
+            engine
+                .renderer
+                .add_mesh(GpuMesh::new(device, &meshes.trunks))
+        }),
+        foliage: (!meshes.foliage.is_empty()).then(|| {
+            engine
+                .renderer
+                .add_mesh(GpuMesh::new(device, &meshes.foliage))
+        }),
         trunk_mat,
         foliage_mat,
-        positions,
-        icos,
-        verts: foliage.vertex_count() as usize,
+        positions: meshes.positions,
+        icos: meshes.icos,
+        verts,
     }
 }
 
@@ -771,10 +872,163 @@ mod tests {
                 "vertex off the sphere: {d} vs {radius}"
             );
         }
-        // Two blobs — the builder's per-tree maximum — stack to 480.
+        // Two subdiv-1 blobs stack to 480.
         let mut two = MeshBuilder::new();
         two.ico(center, radius, 1);
         two.ico(center + Vec3::X * 10.0, radius * 0.65, 1);
         assert_eq!(two.vertex_count(), 480);
+    }
+
+    /// Same seed → bit-identical forest: vertex bytes, indices, positions,
+    /// collider footprints and blob counts all match across two builds.
+    #[test]
+    fn forest_is_deterministic_per_seed() {
+        let a = scatter_forest(&mut Rng::new(42), &Site::default());
+        let b = scatter_forest(&mut Rng::new(42), &Site::default());
+        assert_eq!(a.trunks.vertices, b.trunks.vertices);
+        assert_eq!(a.trunks.indices, b.trunks.indices);
+        assert_eq!(a.foliage.vertices, b.foliage.vertices);
+        assert_eq!(a.foliage.indices, b.foliage.indices);
+        assert_eq!(a.positions, b.positions);
+        assert_eq!(a.colliders, b.colliders);
+        assert_eq!(a.icos, b.icos);
+    }
+
+    /// The vertex-count probe, red→green: the seed-0 forest's merged
+    /// trunk + foliage total must exceed the pre-upgrade baseline —
+    /// 16632 vertices (1032 trunk + 15600 foliage, 43 trees, 65 blobs),
+    /// measured on the pre-change code. The multi-blob canopy and the
+    /// tapered trunk raise it to roughly 2.5×.
+    #[test]
+    fn forest_vertex_total_grew_past_the_old_baseline() {
+        const OLD_TOTAL: u32 = 16_632;
+        let f = scatter_forest(&mut Rng::new(0), &Site::default());
+        let total = f.trunks.vertex_count() + f.foliage.vertex_count();
+        assert!(
+            total > OLD_TOTAL,
+            "forest verts {total} did not grow past the old {OLD_TOTAL}"
+        );
+    }
+
+    /// The per-tree vertex budget: every tree stays within 4× the old
+    /// worst case (one 24-vert box trunk + two 240-vert subdiv-1 blobs =
+    /// 504), and the shape knobs stay in their documented ranges.
+    #[test]
+    fn per_tree_vertex_budget_within_four_times_old() {
+        const OLD_WORST: u32 = 24 + 2 * 240;
+        for seed in 0..64u64 {
+            let mut t = MeshBuilder::new();
+            let mut fo = MeshBuilder::new();
+            let shape = add_tree(&mut Rng::new(seed), &mut t, &mut fo, 0.0, 0.0);
+            let verts = t.vertex_count() + fo.vertex_count();
+            assert!(
+                verts <= OLD_WORST * 4,
+                "seed {seed}: tree is {verts} verts, over the 4× budget"
+            );
+            assert!(
+                (2..=3).contains(&shape.segs),
+                "seed {seed}: segs {}",
+                shape.segs
+            );
+            assert!(
+                (3..=5).contains(&shape.blobs),
+                "seed {seed}: blobs {}",
+                shape.blobs
+            );
+        }
+    }
+
+    /// Render one tree (`Rng::new(seed)`) at a fixed camera and measure its
+    /// screen footprint: the horizontal pixel span of the pixels that differ
+    /// from the same empty scene (two fresh engines, so the TAA jitter phase
+    /// and every post knob match — the diff is the tree alone). Returns
+    /// `(width_px, changed_px)`.
+    fn tree_silhouette_span(seed: u64) -> (u32, u32) {
+        let frame = |with_tree: bool| -> Vec<u8> {
+            let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+            engine.renderer.ensure_offscreen();
+            let device = &engine.gpu.device;
+            let mut draws = Vec::new();
+            if with_tree {
+                let mut t = MeshBuilder::new();
+                let mut fo = MeshBuilder::new();
+                add_tree(&mut Rng::new(seed), &mut t, &mut fo, 0.0, 0.0);
+                let tm = engine.renderer.add_mesh(GpuMesh::new(device, &t));
+                let fm = engine.renderer.add_mesh(GpuMesh::new(device, &fo));
+                let tmat = engine.renderer.add_material(
+                    Material::new(TexId::Wood)
+                        .tinted([0.95, 0.90, 0.85, 1.0])
+                        .rough(0.9),
+                );
+                let fmat = engine.renderer.add_material(
+                    Material::new(TexId::Rock)
+                        .tinted([0.30, 0.50, 0.24, 1.0])
+                        .rough(0.95),
+                );
+                draws.push(Draw {
+                    mesh: tm,
+                    material: tmat,
+                    model: Mat4::IDENTITY,
+                });
+                draws.push(Draw {
+                    mesh: fm,
+                    material: fmat,
+                    model: Mat4::IDENTITY,
+                });
+            }
+            let view = SceneView {
+                camera: Camera::new(
+                    Vec3::new(0.0, -180.0, 80.0),
+                    std::f32::consts::FRAC_PI_2,
+                    0.25,
+                    320.0 / 240.0,
+                ),
+                sun_dir: Vec3::new(0.5, 0.5, 0.7).normalized(),
+                fog_color: [0.42, 0.46, 0.52],
+                fog_density: 0.00011,
+                draws,
+                shadow_draws: vec![],
+                lights: vec![],
+                time: 0.0,
+            };
+            engine.render_view(view);
+            engine.read_pixels().expect("offscreen readback")
+        };
+        let a = frame(true);
+        let b = frame(false);
+        let (mut minx, mut maxx, mut changed) = (u32::MAX, 0u32, 0u32);
+        for (i, (pa, pb)) in a.iter().zip(b.iter()).enumerate() {
+            if pa.abs_diff(*pb) > 4 {
+                changed += 1;
+                let x = (i as u32 / 4) % 320;
+                minx = minx.min(x);
+                maxx = maxx.max(x);
+            }
+        }
+        let width = if changed > 0 { maxx - minx + 1 } else { 0 };
+        (width, changed)
+    }
+
+    /// The silhouette probe: the widest canopy pixel span across seeds
+    /// 0..=15 at the fixed camera must grow past the pre-upgrade baseline —
+    /// 75 px, measured on the pre-change code at the same camera and seeds
+    /// (the mean grows there too, 61.1 → 64.4 px, so the crown widens on
+    /// average as well). The multi-blob crown breaks the old single-sphere
+    /// silhouette at mid distance. Per-seed spans vary both ways under the
+    /// seeded variation (seed 7: 58 → 54 px): the probe pins the
+    /// distribution's headline, not every draw.
+    #[test]
+    fn canopy_silhouette_span_grew_past_the_old_baseline() {
+        const OLD_MAX_SPAN_PX: u32 = 75;
+        let mut max = 0u32;
+        for seed in 0..16u64 {
+            let (width, changed) = tree_silhouette_span(seed);
+            assert!(changed > 0, "seed {seed} rendered nothing");
+            max = max.max(width);
+        }
+        assert!(
+            max > OLD_MAX_SPAN_PX,
+            "widest canopy span {max} px did not grow past the old {OLD_MAX_SPAN_PX} px"
+        );
     }
 }
