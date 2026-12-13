@@ -121,6 +121,17 @@ committing to this lane**; it has historically been limited/experimental, and
 if it is upstream-blocked it joins the list below rather than becoming a
 local lane. Mesh-shader draws (`Feature::MeshShaders`) ride along or follow.
 
+**VERIFIED 2026-12-13 (P8, in the vendored wgpu 31.0.1 source):** RT is
+`EXPERIMENTAL_RAY_TRACING_PIPELINES` (wgpu-types features.rs:688) with the
+backend path in wgpu-hal's **Vulkan** adapter/device (`VK_KHR_ray_tracing_
+pipeline`); the Metal backend imports `MTLAccelerationStructure` but the
+feature is experimental and off on this device — the `raytracing` example's
+`raster-fallback` evidence is the proof. **Mesh shaders do not exist in
+wgpu 31 at all** (no `mesh_shader`/`task_shader` surface anywhere in
+wgpu-types or wgpu-hal). Verdict: both stay upstream-blocked here; the gate
+keeps RayTracing/RayQuery/MeshShaders unimplemented and honest. Re-verify on
+a Vulkan driver (Linux/Windows) before ever flipping them.
+
 ---
 
 ## The seam story (proper wiring)
