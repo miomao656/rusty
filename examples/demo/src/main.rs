@@ -215,6 +215,15 @@ const SPHERE_DROP: f32 = 130.0;
 const LAND_EXTENT: f32 = 2000.0;
 /// Terrain amplitude: heights live in `[0, 300]` ups.
 const LAND_AMPLITUDE: f32 = 300.0;
+/// How far above the heightfield the windowed orbit eye stays (ups): the
+/// terrain is single-sided, so an eye below it sees sky through the ground.
+const EYE_CLEAR: f32 = 8.0;
+
+/// Keep a camera eye above the terrain: `z` never drops below
+/// `terrain_z + clear`; x/y pass through.
+fn clamp_eye_above(eye: Vec3, terrain_z: f32, clear: f32) -> Vec3 {
+    Vec3::new(eye.x, eye.y, eye.z.max(terrain_z + clear))
+}
 /// Splat uv scale: ~200 ups per layer tile across the 4000-up map, matching
 /// the Sand layer's 192-up world tile.
 const LAND_SPLAT_UV_SCALE: f32 = 20.0;
@@ -453,6 +462,10 @@ struct Landscape {
     water_mat: u32,
     /// The seeded open-source model placement.
     models: models::Placement,
+    /// The heightfield the terrain mesh was built from, kept so the windowed
+    /// orbit camera can stay above the ground (the terrain is single-sided:
+    /// from below the eye sees sky through it).
+    hf: Heightfield,
 }
 
 /// The landscape sun: the direction light *travels*, low from the north-east
@@ -763,6 +776,7 @@ impl Demo {
                 water_mesh,
                 water_mat,
                 models: landscape_models,
+                hf,
             }),
         }
     }
@@ -3463,7 +3477,18 @@ impl App {
         self.orbit_target += (self.want_target - self.orbit_target) * k;
 
         let dir = Vec3::from_angles(self.orbit_yaw, self.orbit_pitch);
-        engine.camera.eye = self.orbit_target - dir * self.orbit_dist;
+        let mut eye = self.orbit_target - dir * self.orbit_dist;
+        // The terrain is single-sided: an eye below it sees sky through the
+        // ground and the scatter reads as floating shards. Keep the orbit eye
+        // above the heightfield by a margin.
+        let terrain_z = self.state.as_ref().and_then(|s| {
+            let guard = s.lock().unwrap();
+            guard.landscape.as_ref().map(|l| l.hf.height(eye.x, eye.y))
+        });
+        if let Some(tz) = terrain_z {
+            eye = clamp_eye_above(eye, tz, EYE_CLEAR);
+        }
+        engine.camera.eye = eye;
         engine.camera.yaw = self.orbit_yaw;
         engine.camera.pitch = self.orbit_pitch;
     }
@@ -3760,5 +3785,17 @@ mod tests {
         demo.upload_banners(&mut engine);
         demo.upload_props(&mut engine);
         demo.cull_and_measure(&mut engine);
+    }
+
+    /// The orbit-eye clamp lifts a below-terrain eye to the clearance height
+    /// and leaves an above-terrain eye untouched (the windowed camera used to
+    /// orbit under the single-sided terrain, showing sky through the ground).
+    #[test]
+    fn clamp_eye_above_lifts_below_and_leaves_above() {
+        let below = clamp_eye_above(Vec3::new(10.0, 20.0, -50.0), 12.0, 8.0);
+        assert!((below.z - 20.0).abs() < 1e-6, "lifted to {}", below.z);
+        assert!((below.x - 10.0).abs() < 1e-6 && (below.y - 20.0).abs() < 1e-6);
+        let above = clamp_eye_above(Vec3::new(10.0, 20.0, 90.0), 12.0, 8.0);
+        assert!((above.z - 90.0).abs() < 1e-6, "untouched {}", above.z);
     }
 }
