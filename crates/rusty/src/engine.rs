@@ -274,6 +274,24 @@ impl Engine {
         write_bmp(path, self.width, self.height, &pixels)
     }
 
+    /// Render the current scene offscreen at the engine's current size and
+    /// write it to `path` as a PNG.
+    ///
+    /// The public capture seam: it goes through [`Renderer::render_offscreen`],
+    /// so it works with or without a window — a windowed engine renders into
+    /// the offscreen target and leaves the swapchain untouched — and encodes
+    /// with the `image` crate's `png` feature via [`write_png`]. The scene
+    /// reaches the frame through the same [`Self::build_scene_view`] path an
+    /// ordinary frame uses. Single-threaded with the engine, like every
+    /// render entry.
+    pub fn capture_offscreen(&mut self, path: &str) -> std::io::Result<()> {
+        let view = self.build_scene_view();
+        let rgba = self
+            .renderer
+            .render_offscreen(&view, (self.width, self.height));
+        write_png(path, self.width, self.height, &rgba)
+    }
+
     /// Assemble the renderer's per-frame input from the world and scene.
     pub fn build_scene_view(&mut self) -> SceneView {
         self.renderer
@@ -485,6 +503,17 @@ pub fn write_bmp(path: &str, width: u32, height: u32, bgra: &[u8]) -> std::io::R
         f.write_all(&row)?;
     }
     Ok(())
+}
+
+/// Write RGBA8 pixels (top row first, row-major) to a PNG, encoded by the
+/// `image` crate's `png` feature. The RGBA sibling of [`write_bmp`], used by
+/// the offscreen capture API.
+pub fn write_png(path: &str, width: u32, height: u32, rgba: &[u8]) -> std::io::Result<()> {
+    let image = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+        .ok_or_else(|| std::io::Error::other("rgba buffer does not match width * height * 4"))?;
+    image
+        .save_with_format(path, image::ImageFormat::Png)
+        .map_err(|e| std::io::Error::other(e.to_string()))
 }
 
 #[cfg(test)]

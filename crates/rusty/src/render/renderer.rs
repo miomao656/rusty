@@ -3520,6 +3520,56 @@ impl Renderer {
         Some(self.readback(&texture, self.size.width, self.size.height))
     }
 
+    /// Render `view` at an arbitrary size without a surface and return the
+    /// frame as RGBA8 bytes, top row first, row-major.
+    ///
+    /// The public offscreen seam over the headless path: it resizes the
+    /// renderer to `size` (each component clamped to at least 1px), renders
+    /// into the offscreen target through the same composite pass a windowed
+    /// frame uses, reads it back, swaps BGRA→RGBA and restores the previous
+    /// size. The offscreen target stays in the swapchain format — the
+    /// composite pass writes it in that format (see [`Self::resize`]) — and
+    /// reads back as BGRA8 exactly as [`Self::readback_offscreen`] documents;
+    /// the conversion to RGBA8 happens here, so callers never see the
+    /// platform format.
+    ///
+    /// The resize runs on every call, even at the current size: it restarts
+    /// the TAA accumulation ramp, so each call starts from a pristine
+    /// accumulation state. Two calls over a static scene are therefore
+    /// byte-identical, and a call at the current size matches the first
+    /// frame of the ordinary [`Self::render`] path at that size — the parity
+    /// `coverage_offscreen.rs` enforces. Later frames of the ordinary path
+    /// accumulate differently by design and are not expected to match.
+    ///
+    /// The camera is used exactly as the view carries it — the aspect is
+    /// **not** adjusted to `size`; a caller who wants undistorted framing at
+    /// the new size builds the view's camera for it.
+    ///
+    /// Single-threaded with the renderer: the call resizes the shared
+    /// targets, so it must not run concurrently with [`Self::render`],
+    /// [`Self::resize`] or [`Self::present`] on the same `Renderer`.
+    /// "Offscreen" here means without a window, not on a background thread.
+    pub fn render_offscreen(&mut self, view: &SceneView, size: (u32, u32)) -> Vec<u8> {
+        let (w, h) = (size.0.max(1), size.1.max(1));
+        let prev = (self.size.width, self.size.height);
+        self.resize(w, h);
+        let target = self.offscreen_view();
+        self.render(view, Some(&target));
+        let mut rgba = self
+            .readback_offscreen()
+            .expect("offscreen target exists after resize");
+        if (w, h) != prev {
+            self.resize(prev.0, prev.1);
+        }
+        // The target is in the swapchain format and reads back as BGRA8;
+        // the caller asked for RGBA8.
+        rgba.as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .for_each(|px| px.swap(0, 2));
+        rgba
+    }
+
     /// Read the velocity buffer back as flat `x, y` pairs in UV units, one
     /// pair per texel, row-major. The buffer is `Rg16Float`, so each channel
     /// is decoded from its half-float bits. The velocity-content tests use

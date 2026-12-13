@@ -7,6 +7,25 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Public offscreen render + capture API.** `Renderer::render_offscreen(view,
+  size)` renders any `SceneView` at an arbitrary size without a surface and
+  returns RGBA8 bytes, top row first: it resizes the renderer (each component
+  clamped to ≥1px), renders through the same composite pass a windowed frame
+  uses, reads the offscreen target back — BGRA8 in the swapchain format,
+  `Bgra8UnormSrgb` headless — swaps to RGBA and restores the previous size.
+  Every call restarts the TAA accumulation ramp, so repeated renders of a
+  static scene are byte-identical and match the first frame of the ordinary
+  path at the same size; the camera aspect is not adjusted, so callers frame
+  the view for the size they render at. `Engine::capture_offscreen(path)` is
+  the public capture seam: it renders the current scene at the engine's size
+  and writes a PNG through the new `write_png` (the RGBA sibling of
+  `write_bmp`, encoded by the `image` crate's `png` feature), works with or
+  without a window and leaves the swapchain untouched. Both are
+  single-threaded with the engine/renderer — "offscreen" means without a
+  window, not on a background thread. Tests: `coverage_offscreen.rs` (4) —
+  non-black and deterministic at 640×360 with the size restored, PNG magic +
+  IHDR dimensions + lossless round-trip, a size-mismatch Err, and
+  byte-identical parity with the headless path at renderer and engine level.
 - **glTF import carries images and materials.** `gltf::import` no longer
   discards the file's images: `GltfImport` grows `images` (`GltfImage` — name,
   dims, RGBA8 texels) and `materials` (`GltfMaterial` — name,
