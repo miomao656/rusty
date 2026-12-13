@@ -123,7 +123,7 @@ procedural-only (no file/png load); offscreen target + headless exist
 
 | # | task | lane | status | acceptance | notes |
 |---|------|------|--------|------------|-------|
-| V1 | Texture import from files — png loader into LoaderRegistry + AssetServer file-texture path (sRGB, mips) + hot-reload integration | agent-20 | in-progress | red→green: tempdir png loads via server (dims/format/sRGB); reload-on-change; coverage ≥95%; verify | image crate png feature already a workspace dep |
+| V1 | Texture import from files — png loader into LoaderRegistry + AssetServer file-texture path (sRGB, mips) + hot-reload integration | agent-20 | **done — committed `13b2710`** | Lead re-ran: fmt ✓ clippy ✓ rusty **736/0** ✓ asset 5/5 ✓ verify **20/20** ✓ | red "no loader for .png" recorded; Material stays TexId-only (no dead seam); has_alpha bug fixed; canonical-path cache key (macOS /tmp) |
 | V2 | glTF import completion — images→textures, materials→scene entities via graph.rs | impl-v2 | pending | generated .glb fixture imports with texture+material; scene graph nodes/materials asserted; verify | gltf crate 1.4 in deps |
 | V3 | Background/offscreen render — public render_offscreen(size)+capture-to-file API; headless parity | impl-v3 | pending | offscreen render at arbitrary size non-black + deterministic; PNG/BMP capture file; verify | offscreen target exists; expose seam |
 | V4 | Procedural vegetation — rusty::vegetation: seeded gen (trees/grass/rocks) + instanced terrain scatter + wind sway; demo landscape uses it | impl-v4 | pending | determinism test; scatter on terrain (height/slope rules); wind uniform; demo evidence; verify | supersedes demo-local scatter |

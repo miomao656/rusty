@@ -1,4 +1,4 @@
-//! glTF 2.0 import: read a file into plain meshes and nodes.
+//! glTF 2.0 import: read a file into plain meshes, nodes, images and materials.
 //!
 //! [`parse`] turns any glTF or GLB file into a [`GltfImport`] — flat vertex
 //! arrays plus a node list with parent indices — which is what the scene graph
@@ -6,10 +6,18 @@
 //! single [`GltfMesh`] so a multi-primitive mesh keeps all of its geometry.
 //! Rotations are quaternions in x y z w order, matching glTF and the scene
 //! graph.
+//!
+//! Images are decoded to RGBA8 texels by the `gltf` crate's importer (its
+//! `image` dependency reads PNG and JPEG, embedded buffer views and external
+//! URIs alike) and widened to RGBA8 here, whatever channel layout the decoder
+//! handed back. Materials carry their name, `baseColorFactor` and the name of
+//! the image behind `baseColorTexture`; [`crate::scene::graph::SceneGraph::import_gltf`]
+//! registers those images as textures and the material names as components.
 
 use gltf::{Semantic, buffer::Data};
 
-/// One imported glTF file: a root node name, the meshes and the node tree.
+/// One imported glTF file: a root node name, the meshes, the node tree, the
+/// decoded images and the materials.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GltfImport {
     /// Name of the root node — the first node without a parent, or the first
@@ -19,6 +27,38 @@ pub struct GltfImport {
     pub meshes: Vec<GltfMesh>,
     /// Every node in the file, in document order.
     pub nodes: Vec<GltfNode>,
+    /// Every image in the file, in document order.
+    pub images: Vec<GltfImage>,
+    /// Every material in the file, in document order.
+    pub materials: Vec<GltfMaterial>,
+}
+
+/// One imported image: RGBA8 texels decoded from the file. Embedded buffer
+/// views and external URIs arrive the same way — the `gltf` importer decodes
+/// both — so one representation covers `.glb` and split files alike.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GltfImage {
+    /// Image name, or `image<index>` when the file names it nothing.
+    pub name: String,
+    /// Width in texels.
+    pub width: u32,
+    /// Height in texels.
+    pub height: u32,
+    /// RGBA8 bytes, row-major, top row first, `width * height * 4` long.
+    pub rgba: Vec<u8>,
+}
+
+/// One imported material: what a shader needs to tint and texture a mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GltfMaterial {
+    /// Material name, or `material<index>` when the file names it nothing.
+    pub name: String,
+    /// `pbrMetallicRoughness.baseColorFactor`, `[1, 1, 1, 1]` when the file
+    /// carries none.
+    pub base_color: [f32; 4],
+    /// Name of the image behind `baseColorTexture` — always a name present in
+    /// [`GltfImport::images`] — or `None` when the material is untextured.
+    pub texture: Option<String>,
 }
 
 /// One mesh: merged vertex arrays and an indexed triangle list.
@@ -34,7 +74,8 @@ pub struct GltfMesh {
     pub uvs: Vec<[f32; 2]>,
     /// Triangle indices into [`GltfMesh::positions`].
     pub indices: Vec<u32>,
-    /// Material name of the first primitive, or `None` when unmaterialled.
+    /// Material name of the first primitive — defaulting to `material<index>`
+    /// like the rest of the import — or `None` when unmaterialled.
     pub material: Option<String>,
 }
 
@@ -76,12 +117,53 @@ impl GltfMesh {
 /// Returns a message naming the problem when the file cannot be read, is not
 /// valid glTF 2.0, or carries an attribute the importer cannot decode.
 pub fn parse(path: &str) -> Result<GltfImport, String> {
-    let (document, buffers, _images) =
+    let (document, buffers, images) =
         gltf::import(path).map_err(|e| format!("could not import glTF {path}: {e}"))?;
 
     let mut meshes = Vec::new();
     for mesh in document.meshes() {
         meshes.push(read_mesh(&mesh, &buffers)?);
+    }
+
+    // Image names default to `image<index>`; materials reference them by that
+    // name, so both loops resolve through the same table.
+    let image_names: Vec<String> = document
+        .images()
+        .enumerate()
+        .map(|(i, image)| {
+            image
+                .name()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("image{i}"))
+        })
+        .collect();
+
+    let mut materials = Vec::new();
+    for (i, material) in document.materials().enumerate() {
+        let pbr = material.pbr_metallic_roughness();
+        let texture = pbr
+            .base_color_texture()
+            .and_then(|t| image_names.get(t.texture().source().index()).cloned());
+        materials.push(GltfMaterial {
+            name: material
+                .name()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("material{i}")),
+            base_color: pbr.base_color_factor(),
+            texture,
+        });
+    }
+
+    let mut gltf_images = Vec::with_capacity(images.len());
+    // The importer decoded exactly `document.images()`, in order, so the
+    // name table and the pixel data zip one-to-one.
+    for (name, data) in image_names.into_iter().zip(images.iter()) {
+        gltf_images.push(GltfImage {
+            name,
+            width: data.width,
+            height: data.height,
+            rgba: to_rgba8(data)?,
+        });
     }
 
     let count = document.nodes().count();
@@ -123,7 +205,85 @@ pub fn parse(path: &str) -> Result<GltfImport, String> {
         root,
         meshes,
         nodes: entities,
+        images: gltf_images,
+        materials,
     })
+}
+
+/// Widen one decoded glTF image to RGBA8 texels.
+///
+/// The `gltf` importer decodes PNG and JPEG through the `image` crate and
+/// hands back the decoder's native layout — an RGB png is three bytes per
+/// texel, a 16-bit png two bytes per channel — so every layout the decoders
+/// can produce is widened here: samples become one byte each (16-bit takes the
+/// high byte), missing channels are replicated from the first (luminance
+/// images) or filled opaque (alpha), and 32-bit float images — which no
+/// PNG/JPEG decoder emits — are refused.
+///
+/// # Errors
+///
+/// Returns a message naming the problem when the format carries no channel
+/// layout the importer can widen, or the pixel buffer does not match the
+/// declared width, height and format.
+fn to_rgba8(data: &gltf::image::Data) -> Result<Vec<u8>, String> {
+    use gltf::image::Format;
+    let (bytes, channels) = match data.format {
+        Format::R8 => (1usize, 1usize),
+        Format::R8G8 => (1, 2),
+        Format::R8G8B8 => (1, 3),
+        Format::R8G8B8A8 => (1, 4),
+        Format::R16 => (2, 1),
+        Format::R16G16 => (2, 2),
+        Format::R16G16B16 => (2, 3),
+        Format::R16G16B16A16 => (2, 4),
+        Format::R32G32B32FLOAT | Format::R32G32B32A32FLOAT => {
+            return Err(format!(
+                "glTF image {}x{} has pixel format {:?}, which the importer cannot widen",
+                data.width, data.height, data.format
+            ));
+        }
+    };
+    // No overflow is possible on 64-bit (u32 dims x 4 channels x 2 bytes),
+    // and any discrepancy the multiplication hides is caught by the length
+    // check below.
+    let expected = (data.width as usize) * (data.height as usize) * channels * bytes;
+    if data.pixels.len() != expected {
+        return Err(format!(
+            "glTF image {}x{} format {:?} carries {} bytes, expected {expected}",
+            data.width,
+            data.height,
+            data.format,
+            data.pixels.len()
+        ));
+    }
+    let mut out = Vec::with_capacity((data.width * data.height * 4) as usize);
+    for px in data.pixels.chunks(channels * bytes) {
+        let sample = |c: usize| -> u8 {
+            if bytes == 1 {
+                px[c]
+            } else {
+                (u16::from_le_bytes([px[2 * c], px[2 * c + 1]]) >> 8) as u8
+            }
+        };
+        let mut texel = [0u8; 4];
+        if channels == 2 {
+            // Luma + alpha: the luma fills RGB, the second sample is alpha.
+            let luma = sample(0);
+            texel = [luma, luma, luma, sample(1)];
+        } else {
+            for (c, slot) in texel.iter_mut().enumerate() {
+                *slot = if c < channels {
+                    sample(c)
+                } else if c == 3 {
+                    255
+                } else {
+                    sample(0)
+                };
+            }
+        }
+        out.extend_from_slice(&texel);
+    }
+    Ok(out)
 }
 
 /// Read one glTF mesh, merging all of its primitives into one [`GltfMesh`].
@@ -164,7 +324,13 @@ fn read_mesh(mesh: &gltf::Mesh, buffers: &[Data]) -> Result<GltfMesh, String> {
             out.indices.extend(0..vertex_count as u32);
         }
         if out.material.is_none() {
-            out.material = prim.material().name().map(str::to_string);
+            // Name the material like everything else in the import, so a
+            // nameless one still resolves against `GltfImport::materials`.
+            let material = prim.material();
+            out.material = material
+                .name()
+                .map(str::to_string)
+                .or_else(|| material.index().map(|i| format!("material{i}")));
         }
     }
     Ok(out)
@@ -334,5 +500,66 @@ pub(crate) mod tests {
         let err = parse(path.to_str().unwrap()).unwrap_err();
         assert!(err.contains("could not import glTF"), "{err}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// One pixel of a given format and raw samples, through `to_rgba8`.
+    fn widen(format: gltf::image::Format, pixels: Vec<u8>) -> Result<Vec<u8>, String> {
+        to_rgba8(&gltf::image::Data {
+            pixels,
+            format,
+            width: 1,
+            height: 1,
+        })
+    }
+
+    /// Every decodable layout widens to one RGBA8 texel: 8-bit channels pass
+    /// through, 16-bit takes the high byte, missing channels replicate or
+    /// fill opaque.
+    #[test]
+    fn widens_every_decodable_layout() {
+        use gltf::image::Format;
+        assert_eq!(
+            widen(Format::R8G8B8A8, vec![1, 2, 3, 4]).unwrap(),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(
+            widen(Format::R8G8B8, vec![1, 2, 3]).unwrap(),
+            [1, 2, 3, 255]
+        );
+        assert_eq!(widen(Format::R8, vec![7]).unwrap(), [7, 7, 7, 255]);
+        assert_eq!(widen(Format::R8G8, vec![7, 8]).unwrap(), [7, 7, 7, 8]);
+        // Little-endian samples: the high byte of each pair survives.
+        assert_eq!(
+            widen(
+                Format::R16G16B16A16,
+                vec![0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0]
+            )
+            .unwrap(),
+            [0x34, 0x78, 0xbc, 0xf0]
+        );
+        // Little-endian: the low byte comes first, the high byte survives.
+        assert_eq!(
+            widen(Format::R16, vec![0xcd, 0xab]).unwrap(),
+            [0xab, 0xab, 0xab, 255]
+        );
+        assert_eq!(
+            widen(Format::R16G16, vec![0xcd, 0x11, 0xef, 0x22]).unwrap(),
+            [0x11, 0x11, 0x11, 0x22]
+        );
+        assert_eq!(
+            widen(Format::R16G16B16, vec![0xcd, 0x11, 0xef, 0x22, 0x01, 0x33]).unwrap(),
+            [0x11, 0x22, 0x33, 255]
+        );
+    }
+
+    /// A 32-bit float image — which no PNG or JPEG decoder emits — is refused
+    /// with a message naming the format, and a pixel buffer that does not
+    /// match the declared layout is refused too.
+    #[test]
+    fn refuses_undecodable_and_mismatched_images() {
+        let err = widen(gltf::image::Format::R32G32B32FLOAT, vec![0; 12]).unwrap_err();
+        assert!(err.contains("cannot widen"), "{err}");
+        let err = widen(gltf::image::Format::R8G8B8A8, vec![1, 2, 3]).unwrap_err();
+        assert!(err.contains("expected 4"), "{err}");
     }
 }

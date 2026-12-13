@@ -56,6 +56,9 @@ enum TextureSource {
     /// reports changes in those terms - while `key` is the canonicalized path
     /// the import cache is keyed on.
     Png { path: String, key: String },
+    /// Pixels an importer already decoded (the glTF image path): handed out
+    /// as-is, never regenerated and never re-read from disk.
+    Bytes { data: TextureData },
 }
 
 /// One registered texture and its resolved pixels, if they have been resolved.
@@ -138,6 +141,7 @@ impl AssetServer {
                 srgb: true,
             },
             TextureSource::Png { path, .. } => read_png(path).ok()?,
+            TextureSource::Bytes { data } => data.clone(),
         };
         GENERATED.fetch_add(1, Ordering::SeqCst);
         Some(data)
@@ -219,6 +223,29 @@ impl AssetServer {
             data: Some(data),
         });
         Ok(handle)
+    }
+
+    /// Register already-decoded RGBA8 texels — the in-memory source the glTF
+    /// importer uses for embedded and external images alike. Like every other
+    /// source the pixels resolve on the first [`AssetServer::texture`] call;
+    /// the generation hands them out verbatim, keeping the caller's `srgb`
+    /// and `has_alpha` decisions.
+    ///
+    /// Cached by name: a second registration under the same name returns the
+    /// first slot's handle instead of adding a duplicate, so importing the
+    /// same glTF file twice reuses its textures. The data resolves as-is —
+    /// `srgb` and `has_alpha` are the caller's decision, recorded verbatim.
+    pub fn add_bytes_texture(&mut self, name: &str, data: TextureData) -> TextureHandle {
+        if let Some(i) = self.bytes_slot_by_name(name) {
+            return TextureHandle(i as u32);
+        }
+        let handle = TextureHandle(self.textures.len() as u32);
+        self.textures.push(TextureSlot {
+            name: name.to_string(),
+            source: TextureSource::Bytes { data: data.clone() },
+            data: None,
+        });
+        handle
     }
 
     /// The pixels of a texture, generating them on the first call.
@@ -380,6 +407,13 @@ impl AssetServer {
         self.textures
             .iter()
             .position(|s| matches!(&s.source, TextureSource::Png { key: k, .. } if k == key))
+    }
+
+    /// Index of the in-memory texture registered under `name`, if any.
+    fn bytes_slot_by_name(&self, name: &str) -> Option<usize> {
+        self.textures
+            .iter()
+            .position(|s| s.name == name && matches!(s.source, TextureSource::Bytes { .. }))
     }
 }
 

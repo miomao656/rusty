@@ -10,6 +10,7 @@
 //! handed out, so a graph-spawned node can never collide with a world-spawned
 //! one.
 
+use crate::asset::TextureData;
 use crate::asset::server::AssetServer;
 use crate::ecs;
 use crate::ecs::component::{
@@ -493,6 +494,13 @@ impl SceneGraph {
     /// entity from `world` carrying a `Transform`, a `Name` and, when the node
     /// has a mesh, a `MeshHandle` component.
     ///
+    /// Every image is registered with `assets` as an in-memory texture under
+    /// its image name (cached by name, so a second import reuses the slot).
+    /// A mesh whose material carries a `baseColorTexture` gets the texture's
+    /// handle in `MeshHandle::material` — the index the deferred renderer
+    /// seam will bind — and every materialled node carries a `Material`
+    /// component naming its material.
+    ///
     /// # Errors
     ///
     /// Returns a message naming the problem when the file cannot be read, is
@@ -517,6 +525,21 @@ impl SceneGraph {
                 mesh.indices.clone(),
             ));
         }
+        // Every image becomes a texture, keyed by name.
+        let mut image_handles = Vec::with_capacity(import.images.len());
+        for image in &import.images {
+            image_handles.push(assets.add_bytes_texture(
+                &image.name,
+                TextureData {
+                    width: image.width,
+                    height: image.height,
+                    rgba: image.rgba.clone(),
+                    has_alpha: image.rgba.chunks(4).any(|px| px[3] != 255),
+                    // PNG and JPEG are sRGB by specification.
+                    srgb: true,
+                },
+            ));
+        }
         let mut entities = Vec::with_capacity(import.nodes.len());
         for node_file in &import.nodes {
             let entity = world.spawn(&node_file.name);
@@ -539,12 +562,23 @@ impl SceneGraph {
                     value: node_file.name.clone(),
                 },
             );
-            if let Some(mesh) = node_file.mesh.and_then(|m| meshes.get(m).copied()) {
+            // The material behind this node's mesh, by name.
+            let material = node_file.mesh.and_then(|mi| {
+                let name = import.meshes.get(mi)?.material.as_deref()?;
+                import.materials.iter().find(|m| m.name == name)
+            });
+            if let Some(mi) = node_file.mesh
+                && let Some(mesh) = meshes.get(mi).copied()
+            {
+                let texture = material
+                    .and_then(|m| m.texture.as_deref())
+                    .and_then(|name| import.images.iter().position(|img| img.name == name))
+                    .and_then(|ii| image_handles.get(ii).copied());
                 world.insert(
                     entity,
                     EcsMeshHandle {
                         mesh: mesh.0,
-                        material: 0,
+                        material: texture.map(|h| h.0).unwrap_or(0),
                     },
                 );
             }
@@ -560,6 +594,9 @@ impl SceneGraph {
                 Vec3::new(node_file.scale[0], node_file.scale[1], node_file.scale[2]),
             );
             self.set_world_entity(node, entity);
+            if let Some(m) = material {
+                self.set_component(node, "Material", &format!("\"{}\"", m.name));
+            }
             entities.push(node);
         }
         for (i, node_file) in import.nodes.iter().enumerate() {

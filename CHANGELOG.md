@@ -7,6 +7,23 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **glTF import carries images and materials.** `gltf::import` no longer
+  discards the file's images: `GltfImport` grows `images` (`GltfImage` — name,
+  dims, RGBA8 texels) and `materials` (`GltfMaterial` — name,
+  `baseColorFactor`, the image name behind `baseColorTexture`), with the
+  import's usual default names (`image<index>`, `material<index>`) so nameless
+  entries still resolve. The `gltf` crate's importer decodes embedded buffer
+  views and external URIs alike; `to_rgba8` widens every layout its PNG/JPEG
+  decoders emit (8/16-bit, luma, RGB, RGBA — 16-bit takes the high byte,
+  missing channels replicate or fill opaque) and refuses 32-bit float images
+  with a message naming the format. `AssetServer` grows an in-memory source —
+  `add_bytes_texture(name, TextureData)`, cached by name so re-importing a
+  file reuses its slots — and `SceneGraph::import_gltf` registers every image
+  as an sRGB texture, puts the base-colour texture's handle in
+  `MeshHandle::material` (0 when untextured) and a `Material` component with
+  the material name on each materialled node. Missing buffers and images
+  degrade to an Err naming the problem, never a panic. Tests:
+  `coverage_gltf.rs` (6) + two `to_rgba8` unit tests.
 - **File-based texture import.** The asset server ships with a PNG loader:
   `AssetServer::load_file_texture` (and `load_png`, which now delegates to
   it) decodes a PNG through the `image` crate into RGBA8 and caches one
