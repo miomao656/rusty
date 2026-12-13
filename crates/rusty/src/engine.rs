@@ -125,7 +125,12 @@ impl Engine {
         let assets = AssetServer::new();
         let physics_world = physics::RapierWorld::new();
         let brush_world = physics::World::new(Vec::new());
-        let audio = Mixer::new();
+        // The cpal mixer opens and starts a real output stream, so an
+        // offscreen/headless engine (tests, verify's headless binaries) must
+        // not build one — it would make the machine speak during every run.
+        // Windowed engines keep the audible mixer; `set_audio_backend` can
+        // still replace or mute either way.
+        let audio = if window.is_some() { Mixer::new() } else { None };
         let mut input = InputMapper::new();
         input.state_mut().focused = true;
 
@@ -416,6 +421,16 @@ mod tests {
         engine.resize(640, 480);
         assert_eq!(engine.width, 640);
         assert!((engine.camera.aspect - 640.0 / 480.0).abs() < 1e-4);
+    }
+
+    /// An offscreen engine opens no cpal stream: tests and the headless
+    /// verify binaries must stay silent on machines that have an audio
+    /// device (the user heard the test runs speak before this gate).
+    #[test]
+    fn offscreen_engine_opens_no_audio_stream() {
+        let _gpu = crate::testsupport::gpu_lock();
+        let engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+        assert!(engine.audio.is_none(), "offscreen engine opened a mixer");
     }
 
     #[test]

@@ -3114,7 +3114,10 @@ fn a_new_engine_is_offscreen_and_fully_wired() {
     // The subsystems exist.
     assert!(e.physics_backend.is_none());
     assert!(e.audio_backend.is_none());
-    assert!(e.audio.is_some());
+    // An offscreen engine opens no cpal stream: tests and headless runs stay
+    // silent on machines with an audio device. Windowed engines build the
+    // mixer; the replaceable seam is `audio_backend`.
+    assert!(e.audio.is_none());
     assert!(e.scene.nodes().is_empty());
     assert!(e.world.entities().is_empty() || true);
     assert!(e.jobs.threads() >= 1);
@@ -3536,8 +3539,9 @@ fn the_backends_can_be_swapped_and_restored() {
     e.set_audio_backend(None);
     assert!(e.physics_backend.is_none());
     assert!(e.audio_backend.is_none());
-    // The built-in mixer is still there underneath.
-    assert!(e.audio.is_some());
+    // Restoring None leaves the offscreen engine silent: no built-in mixer
+    // was ever opened for it, and the seam field is clear.
+    assert!(e.audio.is_none());
 }
 
 // ---------------------------------------------------------------------------
