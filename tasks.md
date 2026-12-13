@@ -111,3 +111,21 @@ State at campaign start: branch `perf/frame-assembly` @ `6b6a38e` (9 ahead of
 | 2 | Detailed self-review of AGENTS.md + tasks.md | lead | done | Re-verified every line ref: lib.rs:54-67, renderer.rs:126/319/1664/188, engine.rs:205-212/234, backend.rs:160, architecture.md:40-42, ADR-0009, README badge 837, deferred-work.md:22, font.rs:3, texture.rs:6, 18 verify steps, 3 worktrees, per-crate test sum=844 | 3 inaccuracies found+fixed: test-count breakdown (rusty-only vs workspace), --fast wording (coverage block incl. clean), verify.sh log wording (captured gates only) |
 | 3 | Commit AGENTS.md + tasks.md | lead | done | `6b6a38e` docs: add AGENTS.md agent guide and work ledger (2 files, +318) | HANDOFF.md left untracked deliberately |
 | 4 | Rules: `dev-practices` skill created + reviewed (2 fixes: canonical solution ladder, accessibility bullet); goal rev 2 added **mountains** to card 3; notice sent to impl-player | lead | done | cross-checked vs pinned hard rules (all 8 reflected), agent-orchestration, software-development — no contradictions; skill file edited in place | global AGENTS.md §Software development now points to dev-practices; stale subagent section in global AGENTS.md flagged to user, awaiting decision |
+## Campaign 3: modularity + import + background render + vegetation (goal-449cc1de, active 2026-12-13)
+
+Recon (Lead, verified): plugin seam complete (plugin.rs 363L: Plugin trait +
+App{system,render_pass,asset_loader,scene_format,physics_backend,audio_backend,
+set_feature} + PluginRegistry + Engine.plugins/build_plugins/update_plugins);
+gltf.rs parse() DISCARDS images (`_images`) and materials unmapped; texture.rs
+procedural-only (no file/png load); offscreen target + headless exist
+(renderer.ensure_offscreen, bench mode) but no public capture API; vegetation
+= demo-local scatter only (no rusty module).
+
+| # | task | lane | status | acceptance | notes |
+|---|------|------|--------|------------|-------|
+| V1 | Texture import from files — png loader into LoaderRegistry + AssetServer file-texture path (sRGB, mips) + hot-reload integration | agent-20 | in-progress | red→green: tempdir png loads via server (dims/format/sRGB); reload-on-change; coverage ≥95%; verify | image crate png feature already a workspace dep |
+| V2 | glTF import completion — images→textures, materials→scene entities via graph.rs | impl-v2 | pending | generated .glb fixture imports with texture+material; scene graph nodes/materials asserted; verify | gltf crate 1.4 in deps |
+| V3 | Background/offscreen render — public render_offscreen(size)+capture-to-file API; headless parity | impl-v3 | pending | offscreen render at arbitrary size non-black + deterministic; PNG/BMP capture file; verify | offscreen target exists; expose seam |
+| V4 | Procedural vegetation — rusty::vegetation: seeded gen (trees/grass/rocks) + instanced terrain scatter + wind sway; demo landscape uses it | impl-v4 | pending | determinism test; scatter on terrain (height/slope rules); wind uniform; demo evidence; verify | supersedes demo-local scatter |
+| V5 | Plugin end-to-end — example plugin crate (render pass + asset loader) + editor plugin panel + docs | impl-v5 | pending | example builds+runs; editor lists registry; docs/adr note; verify | seam exists; exercise it |
+| V6 | Final docs/ledger/verify/commit | lead | pending | verify all gates; ledger close | |

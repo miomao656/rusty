@@ -133,6 +133,31 @@ pub struct RawLoader {
     pub name: &'static str,
 }
 
+/// The built-in PNG loader. Every `.png` file decodes through the `image`
+/// crate into RGBA8 and registers through [`AssetServer::load_file_texture`],
+/// which caches one texture per canonicalized file and keeps the slot on the
+/// hot-reload watcher's re-decode path. Extension lookup is case insensitive,
+/// so `.PNG` files claim the same loader.
+pub struct PngLoader;
+
+impl AssetLoader for PngLoader {
+    fn extension(&self) -> &'static str {
+        "png"
+    }
+    fn kind(&self) -> AssetKind {
+        AssetKind::Texture
+    }
+    fn name(&self) -> &'static str {
+        "png texture"
+    }
+    fn load(&self, path: &str, server: &mut AssetServer) -> Result<LoadReport, String> {
+        let handle = server.load_file_texture(path)?;
+        let mut report = LoadReport::new(server.name_of(handle));
+        report.textures.push(handle);
+        Ok(report)
+    }
+}
+
 impl AssetLoader for RawLoader {
     fn extension(&self) -> &'static str {
         self.extension
@@ -287,6 +312,38 @@ mod tests {
         assert!(!report.warnings.is_empty());
         let _ = std::fs::remove_file(&path);
         assert!(loader.load("/nonexistent/nope.bin", &mut server).is_err());
+    }
+
+    /// The built-in PNG loader decodes a real file into a texture slot and
+    /// reports it; a missing file is an error, not a panic.
+    #[test]
+    fn png_loader_decodes_and_reports() {
+        let dir = std::env::temp_dir().join(format!("engine_png_loader_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir created");
+        let path = dir.join("sprite.png");
+        let img = image::RgbaImage::from_raw(2, 2, vec![7u8; 16]).expect("image built");
+        img.save_with_format(&path, image::ImageFormat::Png)
+            .expect("png written");
+
+        let loader = PngLoader;
+        assert_eq!(loader.extension(), "png");
+        assert_eq!(loader.kind(), AssetKind::Texture);
+        assert_eq!(loader.name(), "png texture");
+        assert!(loader.hot_reloads());
+
+        let mut server = AssetServer::new();
+        let report = loader
+            .load(path.to_str().unwrap(), &mut server)
+            .expect("load");
+        assert_eq!(report.name, "sprite");
+        assert_eq!(report.textures.len(), 1);
+        let data = server.texture(report.textures[0]).expect("texture");
+        assert_eq!((data.width, data.height), (2, 2));
+        assert!(data.srgb);
+
+        assert!(loader.load("/nonexistent/nope.png", &mut server).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

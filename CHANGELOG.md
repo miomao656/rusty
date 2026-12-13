@@ -7,6 +7,21 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **File-based texture import.** The asset server ships with a PNG loader:
+  `AssetServer::load_file_texture` (and `load_png`, which now delegates to
+  it) decodes a PNG through the `image` crate into RGBA8 and caches one
+  texture per canonicalized path, so the same file reached through two path
+  spellings is one handle. `TextureData` grows an `srgb` flag — every source
+  the engine makes or imports is sRGB today (the renderer samples uploads as
+  `Rgba8UnormSrgb`, and a PNG is sRGB by specification) — and `read_png` now
+  records the real alpha mask instead of always claiming one. The loader is
+  registered in `LoaderRegistry` on every `AssetServer`; extension lookup is
+  case-insensitive, so `.PNG` claims it too. Hot reload re-decodes a changed
+  file through the same slot; missing or corrupt files are errors naming the
+  path, never panics. Mips stay the upload seam's job (`Gpu::upload_texture`
+  builds the chain at upload); the CPU-side data holds the base level, like
+  every other source. Tests: `coverage_asset.rs` (5) +
+  `png_loader_decodes_and_reports`.
 - **Performance scaling: resolution scale, dynamic resolution, quality
   presets.** The renderer grows a resolution scale (0.5–1.0, default 1.0):
   every scene and post target — scene, MSAA, velocity, depth resolve, DoF,

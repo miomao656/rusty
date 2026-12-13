@@ -228,6 +228,12 @@ pub struct TextureData {
     pub rgba: Vec<u8>,
     /// True when the alpha channel carries a real mask (only `Grate`).
     pub has_alpha: bool,
+    /// True when the texels are sRGB-encoded. Every source the engine makes
+    /// or imports is sRGB today — `Gpu::upload_texture` samples uploads as
+    /// `Rgba8UnormSrgb`, and a PNG is sRGB by specification — and the flag
+    /// records the source colour space so a linear upload path can tell them
+    /// apart.
+    pub srgb: bool,
 }
 
 impl TextureData {
@@ -549,6 +555,7 @@ fn normal_from_height(height: &[f32], size: u32) -> TextureData {
         height: size,
         rgba,
         has_alpha: false,
+        srgb: true,
     }
 }
 
@@ -565,6 +572,7 @@ pub fn albedo(id: TexId, size: u32) -> TextureData {
         height: size,
         rgba: m.rgba,
         has_alpha: m.has_alpha,
+        srgb: true,
     }
 }
 
@@ -608,6 +616,7 @@ pub fn noise(size: u32) -> TextureData {
         height: size,
         rgba,
         has_alpha: false,
+        srgb: true,
     }
 }
 

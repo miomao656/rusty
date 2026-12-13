@@ -347,7 +347,11 @@ impl AssetLoader for RecordingLoader {
 #[test]
 fn the_server_dispatches_a_load_to_the_claiming_loader() {
     let mut server = AssetServer::new();
-    assert_eq!(server.loader_extensions(), [] as [std::string::String; 0]);
+    assert_eq!(
+        server.loader_extensions(),
+        vec!["png".to_string()],
+        "the png loader ships built in"
+    );
     assert!(server.loader("mesh").is_none());
 
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -356,7 +360,10 @@ fn the_server_dispatches_a_load_to_the_claiming_loader() {
         name: "prop loader",
         calls: calls.clone(),
     }));
-    assert_eq!(server.loader_extensions(), vec!["prop".to_string()]);
+    assert_eq!(
+        server.loader_extensions(),
+        vec!["png".to_string(), "prop".to_string()]
+    );
     assert!(
         server.loader("PROP").is_some(),
         "lookup is case insensitive"
@@ -395,7 +402,10 @@ fn the_server_dispatches_a_load_to_the_claiming_loader() {
         name: "replacement",
         calls: other.clone(),
     }));
-    assert_eq!(server.loader_extensions(), vec!["prop".to_string()]);
+    assert_eq!(
+        server.loader_extensions(),
+        vec!["png".to_string(), "prop".to_string()]
+    );
     server
         .load(path.to_str().unwrap())
         .expect("load dispatched");
@@ -509,6 +519,7 @@ fn roughness_is_one_minus_the_texel_luminance() {
         height: 1,
         rgba: vec![0, 0, 0, 255, 255, 255, 255, 255],
         has_alpha: false,
+        srgb: false,
     };
     assert!((data.roughness(0, 0) - 1.0).abs() < 1e-6, "black is rough");
     assert!((data.roughness(1, 0)).abs() < 1e-6, "white is smooth");
@@ -519,6 +530,7 @@ fn roughness_is_one_minus_the_texel_luminance() {
         height: 1,
         rgba: vec![128, 128, 128, 255],
         has_alpha: false,
+        srgb: false,
     };
     let expected = 1.0 - 0.114f32.mul_add(128.0, 0.587f32.mul_add(128.0, 0.299 * 128.0)) / 255.0;
     assert!((grey.roughness(0, 0) - expected).abs() < 1e-6);

@@ -51,7 +51,11 @@ enum TextureSource {
         rgba: Vec<u8>,
     },
     /// A PNG file on disk, re-read on every regeneration.
-    Png { path: String },
+    ///
+    /// `path` is the path as given at registration - the hot-reload watcher
+    /// reports changes in those terms - while `key` is the canonicalized path
+    /// the import cache is keyed on.
+    Png { path: String, key: String },
 }
 
 /// One registered texture and its resolved pixels, if they have been resolved.
@@ -83,7 +87,6 @@ pub fn generated_textures() -> u64 {
 }
 
 /// The asset server: textures, meshes, clips and the hot reload watcher.
-#[derive(Default)]
 pub struct AssetServer {
     textures: Vec<TextureSlot>,
     meshes: Vec<MeshSlot>,
@@ -91,6 +94,24 @@ pub struct AssetServer {
     reloader: HotReloader,
     /// Plugin-registered loaders, keyed by file extension.
     pub loaders: crate::asset::loader::LoaderRegistry,
+}
+
+impl Default for AssetServer {
+    fn default() -> Self {
+        let mut server = AssetServer {
+            textures: Vec::new(),
+            meshes: Vec::new(),
+            clips: Vec::new(),
+            reloader: HotReloader::new(),
+            loaders: crate::asset::loader::LoaderRegistry::new(),
+        };
+        // The PNG loader ships with the server: `.png` (case-insensitive)
+        // imports through `AssetServer::load` and `load_file_texture`.
+        server
+            .loaders
+            .add(Box::new(crate::asset::loader::PngLoader));
+        server
+    }
 }
 
 impl AssetServer {
@@ -112,8 +133,11 @@ impl AssetServer {
                 height: *height,
                 rgba: rgba.clone(),
                 has_alpha: rgba.chunks(4).any(|px| px[3] != 255),
+                // The renderer samples every upload as `Rgba8UnormSrgb`, so
+                // caller-provided texels are sRGB by the engine's contract.
+                srgb: true,
             },
-            TextureSource::Png { path } => read_png(path).ok()?,
+            TextureSource::Png { path, .. } => read_png(path).ok()?,
         };
         GENERATED.fetch_add(1, Ordering::SeqCst);
         Some(data)
@@ -153,17 +177,44 @@ impl AssetServer {
 
     /// Read a PNG file and register it as a texture.
     ///
+    /// Delegates to [`AssetServer::load_file_texture`], which caches one
+    /// texture per canonicalized file; the name is kept for the editor's
+    /// content import.
+    ///
     /// # Errors
     ///
     /// Returns a message naming the problem when the file cannot be read or
     /// decoded.
     pub fn load_png(&mut self, path: &str) -> Result<TextureHandle, String> {
+        self.load_file_texture(path)
+    }
+
+    /// Load a file texture (PNG) into a handle, cached by canonicalized path.
+    ///
+    /// The same file reached through any path spelling loads once: a second
+    /// call whose path canonicalizes to an already-registered file returns
+    /// that file's handle instead of registering a second slot. The registered
+    /// path is kept as given - the hot-reload watcher reports changes in the
+    /// terms the watch was started with - while the cache keys on the
+    /// canonical form.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the problem when the file cannot be read or
+    /// decoded; a failed import registers no slot.
+    pub fn load_file_texture(&mut self, path: &str) -> Result<TextureHandle, String> {
+        let key = std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path));
+        let key = key.to_string_lossy().into_owned();
+        if let Some(i) = self.png_slot_by_key(&key) {
+            return Ok(TextureHandle(i as u32));
+        }
         let data = read_png(path)?;
         let handle = TextureHandle(self.textures.len() as u32);
         self.textures.push(TextureSlot {
             name: name_of_path(path),
             source: TextureSource::Png {
                 path: path.to_string(),
+                key,
             },
             data: Some(data),
         });
@@ -319,7 +370,16 @@ impl AssetServer {
     fn png_slot_for(&self, path: &str) -> Option<usize> {
         self.textures
             .iter()
-            .position(|s| matches!(&s.source, TextureSource::Png { path: p } if p == path))
+            .position(|s| matches!(&s.source, TextureSource::Png { path: p, .. } if p == path))
+    }
+
+    /// Index of the PNG texture whose canonicalized cache key is `key`, if
+    /// any. This is the import cache lookup; `png_slot_for` matches the
+    /// as-given path the watcher reports instead.
+    fn png_slot_by_key(&self, key: &str) -> Option<usize> {
+        self.textures
+            .iter()
+            .position(|s| matches!(&s.source, TextureSource::Png { key: k, .. } if k == key))
     }
 }
 
@@ -335,12 +395,18 @@ fn read_png(path: &str) -> Result<TextureData, String> {
         .map_err(|e| format!("could not read texture {path}: {e}"))?
         .decode()
         .map_err(|e| format!("could not decode texture {path}: {e}"))?;
-    let rgba = image.to_rgba8();
+    let decoded = image.to_rgba8();
+    let (width, height) = (decoded.width(), decoded.height());
+    let rgba = decoded.into_raw();
+    // An opaque PNG carries no mask; the flag records what the alpha channel
+    // actually holds, as every other source does.
+    let has_alpha = rgba.chunks(4).any(|px| px[3] != 255);
     Ok(TextureData {
-        width: rgba.width(),
-        height: rgba.height(),
-        rgba: rgba.into_raw(),
-        has_alpha: true,
+        width,
+        height,
+        rgba,
+        has_alpha,
+        srgb: true,
     })
 }
 
