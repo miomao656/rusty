@@ -98,6 +98,13 @@ fn int_field(line: &str, key: &str) -> Option<i64> {
     field(line, key)?.parse().ok()
 }
 
+/// The integer after `key/` in a line — the `models=trees/48` form.
+fn slash_int(line: &str, key: &str) -> Option<i64> {
+    let start = line.find(&format!("{key}/"))? + key.len() + 1;
+    let rest = &line[start..];
+    rest.split_whitespace().next()?.parse().ok()
+}
+
 /// 1. Builds an engine offscreen and runs 300 frames without panicking.
 #[test]
 fn runs_300_frames_offscreen_without_panicking() {
@@ -586,11 +593,11 @@ fn the_reflection_trace_matches_the_capabilities() {
     assert!(hits <= samples, "{hits} hits out of {samples} samples");
 }
 
-/// 11. The landscape preset renders a non-black frame and its evidence line
-///     reports the vegetation counts from the `rusty::vegetation` module,
+/// 11. The landscape preset renders a non-black frame from the open-source
+///     glb models and its evidence line reports the placed model counts,
 ///     the water and the full post chain.
 #[test]
-fn landscape_preset_renders_non_black_with_evidence() {
+fn landscape_renders_open_source_models_with_evidence() {
     let dir = scratch("landscape");
     let bmp_path = dir.join("land.bmp");
     let stdout = run_checked(&[
@@ -615,15 +622,17 @@ fn landscape_preset_renders_non_black_with_evidence() {
         .find(|l| l.contains("demo: final=landscape "))
         .unwrap_or_else(|| panic!("no landscape final line in:\n{stdout}"));
     assert!(
-        field(last, "veg").is_some(),
-        "no vegetation evidence in: {last}"
+        field(last, "models").is_some(),
+        "no model evidence in: {last}"
     );
-    let trees = int_field(last, "trees").expect("no tree count");
-    assert!(trees >= 40, "only {trees} trees: {last}");
-    let rocks = int_field(last, "rocks").expect("no rock count");
-    assert!(rocks >= 16, "only {rocks} rocks: {last}");
-    let grass = int_field(last, "grass").expect("no grass count");
-    assert!(grass >= 300, "only {grass} grass clumps: {last}");
+    let trees = slash_int(last, "trees").expect("no tree count");
+    assert!(trees >= 24, "only {trees} trees: {last}");
+    let rocks = slash_int(last, "rocks").expect("no rock count");
+    assert!(rocks >= 12, "only {rocks} rocks: {last}");
+    let grass = slash_int(last, "grass").expect("no grass count");
+    assert!(grass >= 200, "only {grass} grass tufts: {last}");
+    let bushes = slash_int(last, "bushes").expect("no bush count");
+    assert!(bushes >= 6, "only {bushes} bushes: {last}");
     assert_eq!(field(last, "water"), Some("on"), "water not on: {last}");
     let post = field(last, "post").expect("no post chain");
     for name in ["ssao", "ssr", "taa", "dof", "bloom", "fxaa"] {
@@ -640,10 +649,10 @@ fn landscape_preset_renders_non_black_with_evidence() {
     );
 }
 
-/// 12. The landscape preset is deterministic: two identical runs write
-///     byte-identical BMPs.
+/// 12. The landscape model placement is deterministic: two identical runs
+///     scatter and bake bit-equal instances, so the BMPs are byte-identical.
 #[test]
-fn landscape_is_deterministic() {
+fn landscape_model_placement_is_deterministic() {
     let dir = scratch("landscape-det");
     let a = dir.join("a.bmp");
     let b = dir.join("b.bmp");

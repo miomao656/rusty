@@ -22,15 +22,19 @@
 //! a [`rusty::terrain::Heightfield`] (extent 2000, amplitude 300, six octaves,
 //! ridge weight 0.6, a flattened spawn plaza) drawn as one splat-material mesh
 //! through the renderer's `add_splat_material`, a static mirror-still lake at
-//! 0.15·amplitude for the SSR to reflect, a [`rusty::vegetation`] scatter of
-//! trees, grass and rocks kept clear of the plaza and the lake by the
-//! config's exclusion rules, a day sky with IBL on, and the full post chain —
-//! SSAO, SSR, TAA, DoF, bloom, FXAA. The water is a static quad, not walk's
+//! 0.15·amplitude for the SSR to reflect, open-source CC0 glb models
+//! (`assets/models/`, credits in the packs' own `CREDITS.md`) placed by the
+//! seeded scatter of [`models`] — trees, rocks, grass tufts and bushes from
+//! named nodes, kept clear of the plaza and the lake by the scatter config's
+//! exclusion rules — a day sky with IBL on, and the full post chain — SSAO,
+//! SSR, TAA, DoF, bloom, FXAA. The water is a static quad, not walk's
 //! animated sine grid: SSR needs a stable reflector, and the showcase reads
-//! as a still frame. The vegetation merges into three draws (one mesh and one
-//! material per kind); the tree and grass materials carry the flag-gated wind
-//! sway the scene shader's vertex stage reads, so the foliage drifts with the
-//! sim clock while the rocks stay put. No colliders are added, since the demo
+//! as a still frame. The models merge into one draw per (kind × node name)
+//! with engine TexId materials tinted per kind — the packs' own textures and
+//! vertex colours are not bound by the renderer yet (the documented V2
+//! trade); the tree, grass and bush materials carry the flag-gated wind sway
+//! the scene shader's vertex stage reads, so the foliage drifts with the sim
+//! clock while the rocks stay put. No colliders are added, since the demo
 //! has no player to collide with.
 //!
 //! # What each technology is doing here
@@ -104,6 +108,8 @@
 //! atlas size, the frame count, the simulated seconds, the average and worst tick
 //! milliseconds, and the profiler's average and peak per scope.
 
+mod models;
+
 use rusty::Engine;
 use rusty::asset::texture::TexId;
 use rusty::ecs::{Entity, Transform, World};
@@ -125,7 +131,6 @@ use rusty::render::sky::{self, SkySettings};
 use rusty::render::{Camera, Draw, Material, PointLightGpu, SceneView};
 use rusty::settings::{Control, SettingValue, Settings};
 use rusty::terrain::{Heightfield, TerrainConfig};
-use rusty::vegetation::{LakeExclusion, VegetationConfig, VegetationPlan};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -208,19 +213,19 @@ const LAND_AMPLITUDE: f32 = 300.0;
 /// the Sand layer's 192-up world tile.
 const LAND_SPLAT_UV_SCALE: f32 = 20.0;
 /// The lake's surface height: 0.15 of the amplitude, the shore band.
-const LAND_WATER_Z: f32 = LAND_AMPLITUDE * 0.15;
+pub(crate) const LAND_WATER_Z: f32 = LAND_AMPLITUDE * 0.15;
 /// Lake centre: the flatten basin *is* the lake — the flat plaza disk is what
 /// the water fills (see `Demo::new_landscape` for why flatten is 1.0).
-const LAND_LAKE: Vec2 = Vec2::ZERO;
+pub(crate) const LAND_LAKE: Vec2 = Vec2::ZERO;
 /// Lake half extents: past the shoreline on every side, so the quad's edges
 /// stay buried under terrain and no straight water edge shows.
-const LAND_LAKE_HALF: Vec2 = Vec2::new(600.0, 600.0);
+pub(crate) const LAND_LAKE_HALF: Vec2 = Vec2::new(600.0, 600.0);
 /// Scatter margin around the lake, so trunks never stand in the shore band.
-const LAND_SHORE_MARGIN: f32 = 60.0;
+pub(crate) const LAND_SHORE_MARGIN: f32 = 60.0;
 /// Trees and rocks keep out of the plaza's flatten disk plus its fade margin.
-const LAND_PLAZA_CLEAR: f32 = 680.0;
+pub(crate) const LAND_PLAZA_CLEAR: f32 = 680.0;
 /// Scatter stays this far inside the terrain edge.
-const LAND_SCATTER_LIMIT: f32 = 1900.0;
+pub(crate) const LAND_SCATTER_LIMIT: f32 = 1900.0;
 
 /// Command-line arguments.
 struct Args {
@@ -326,7 +331,7 @@ impl Args {
     }
 }
 
-fn fail(msg: &str) -> ! {
+pub(crate) fn fail(msg: &str) -> ! {
     eprintln!("{NAME}: {msg}");
     std::process::exit(2);
 }
@@ -419,27 +424,6 @@ fn twilight_sky() -> SkySettings {
     }
 }
 
-// ---- landscape preset ------------------------------------------------------
-
-/// The [`rusty::vegetation`] module's three merged meshes and their
-/// materials — one draw per kind — plus the placed counts for the evidence
-/// line. The tree and grass materials carry the flag-gated wind sway; the
-/// rocks do not.
-struct Vegetation {
-    trees_mesh: u32,
-    trees_mat: u32,
-    grass_mesh: u32,
-    grass_mat: u32,
-    rocks_mesh: u32,
-    rocks_mat: u32,
-    /// Trees actually placed, for the evidence line.
-    trees: usize,
-    /// Grass clumps actually placed.
-    grass: usize,
-    /// Rocks actually placed.
-    rocks: usize,
-}
-
 /// The landscape preset's scene: everything the courtyard presets do not have.
 /// `Demo` carries it as `Option`, built only for `--preset landscape`.
 struct Landscape {
@@ -450,8 +434,8 @@ struct Landscape {
     /// The static lake quad.
     water_mesh: u32,
     water_mat: u32,
-    /// The seeded vegetation scatter.
-    veg: Vegetation,
+    /// The seeded open-source model placement.
+    models: models::Placement,
 }
 
 /// The landscape sun: the direction light *travels*, low from the north-east
@@ -515,73 +499,6 @@ fn lake_builder() -> MeshBuilder {
     mb
 }
 
-/// Upload the vegetation module's scatter over the heightfield: the plan is
-/// generated from the terrain config and the demo seed (keeping the spawn
-/// plaza, the lake and the terrain edge clear through the config's
-/// exclusions), the three merged meshes go through the standard mesh path,
-/// and the tree and grass materials carry the flag-gated wind sway. No
-/// colliders: the demo has no player to collide with.
-fn build_landscape_vegetation(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Vegetation {
-    let device = &engine.gpu.device;
-    let plan = VegetationPlan::generate(
-        hf,
-        &VegetationConfig {
-            seed: seed ^ 0x1A2B_3C4D,
-            water_line: LAND_WATER_Z,
-            plaza_clear: LAND_PLAZA_CLEAR,
-            lake: Some(LakeExclusion {
-                center: LAND_LAKE,
-                half: LAND_LAKE_HALF,
-                margin: LAND_SHORE_MARGIN,
-            }),
-            limit: LAND_SCATTER_LIMIT,
-            ..Default::default()
-        },
-    );
-    let meshes = plan.build_meshes();
-    let trees_mesh = engine
-        .renderer
-        .add_mesh(GpuMesh::new(device, &meshes.trees));
-    let grass_mesh = engine
-        .renderer
-        .add_mesh(GpuMesh::new(device, &meshes.grass));
-    let rocks_mesh = engine
-        .renderer
-        .add_mesh(GpuMesh::new(device, &meshes.rocks));
-    // One material per kind: the tree tint keeps walk's green-tinted Rock
-    // recipe (canopy-dominant), the grass a brighter green, the rocks the
-    // old trunk brown. Wind amplitude carries the height factor — grass
-    // sways more than trees; the rocks never move.
-    let trees_mat = engine.renderer.add_material(
-        Material::new(TexId::Rock)
-            .tinted([0.30, 0.46, 0.22, 1.0])
-            .rough(0.95)
-            .wind(2.5, 1.1),
-    );
-    let grass_mat = engine.renderer.add_material(
-        Material::new(TexId::Rock)
-            .tinted([0.34, 0.52, 0.24, 1.0])
-            .rough(0.95)
-            .wind(5.0, 1.7),
-    );
-    let rocks_mat = engine.renderer.add_material(
-        Material::new(TexId::Rock)
-            .tinted([0.45, 0.33, 0.22, 1.0])
-            .rough(0.9),
-    );
-    Vegetation {
-        trees_mesh,
-        trees_mat,
-        grass_mesh,
-        grass_mat,
-        rocks_mesh,
-        rocks_mat,
-        trees: plan.trees.len(),
-        grass: plan.grass.len(),
-        rocks: plan.rocks.len(),
-    }
-}
-
 impl Demo {
     /// Build the landscape preset's scene: the heightfield terrain with its
     /// splat material, the static lake, the seeded scatter, the day sky with
@@ -631,8 +548,10 @@ impl Demo {
                 .metal(1.0),
         );
 
-        // ---- vegetation ---------------------------------------------------
-        let veg = build_landscape_vegetation(engine, &hf, args.seed);
+        // ---- models -------------------------------------------------------
+        // The open-source packs' named nodes on the same seeded scatter; the
+        // module owns the selection tables, the materials and the bake.
+        let landscape_models = models::build(engine, &hf, args.seed);
         spawn_node(engine, "terrain", Vec3::ZERO);
         spawn_node(
             engine,
@@ -783,7 +702,7 @@ impl Demo {
                 terrain_mat,
                 water_mesh,
                 water_mat,
-                veg,
+                models: landscape_models,
             }),
         }
     }
@@ -1909,12 +1828,11 @@ impl Demo {
         }
     }
 
-    /// The landscape preset's scene view: terrain, lake, vegetation — five
-    /// draws, the water the only non-caster — under the landscape sun and
-    /// sky fog.
+    /// The landscape preset's scene view: terrain, lake and the model groups
+    /// — the water the only non-caster — under the landscape sun and sky fog.
     fn landscape_scene_view(&self, engine: &Engine, land: &Landscape) -> SceneView {
-        let mut draws = Vec::with_capacity(8);
-        let mut shadow_draws = Vec::with_capacity(8);
+        let mut draws = Vec::with_capacity(64);
+        let mut shadow_draws = Vec::with_capacity(64);
         let mut push = |mesh: u32, material: u32, casts: bool| {
             let d = Draw {
                 mesh,
@@ -1928,9 +1846,9 @@ impl Demo {
         };
         push(land.terrain_mesh, land.terrain_mat, true);
         push(land.water_mesh, land.water_mat, false);
-        push(land.veg.trees_mesh, land.veg.trees_mat, true);
-        push(land.veg.grass_mesh, land.veg.grass_mat, true);
-        push(land.veg.rocks_mesh, land.veg.rocks_mat, true);
+        for group in &land.models.groups {
+            push(group.mesh, group.mat, true);
+        }
 
         // The sky feeds the fog, as in the courtyard.
         let horizon = sky::sample_sky(
@@ -2892,10 +2810,11 @@ fn print_evidence(
     let shadow_size = renderer.shadow_size();
     if let Some(land) = &demo.landscape {
         println!(
-            "demo: {tag}=landscape veg=trees={} rocks={} grass={} water=on mountains=no post={} lights={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms",
-            land.veg.trees,
-            land.veg.rocks,
-            land.veg.grass,
+            "demo: {tag}=landscape models=trees/{} rocks/{} grass/{} bushes/{} water=on mountains=no post={} lights={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms",
+            land.models.trees,
+            land.models.rocks,
+            land.models.grass,
+            land.models.bushes,
             landscape_post_chain(renderer),
             demo.lights.len(),
             frames,
@@ -2958,10 +2877,11 @@ fn print_profiler(profiler: &Profiler) {
 fn print_final(demo: &Demo) {
     if let Some(land) = &demo.landscape {
         println!(
-            "demo: final landscape veg=trees={} rocks={} grass={} water=on peak_scope={:.3}ms",
-            land.veg.trees,
-            land.veg.rocks,
-            land.veg.grass,
+            "demo: final landscape models=trees/{} rocks/{} grass/{} bushes/{} water=on peak_scope={:.3}ms",
+            land.models.trees,
+            land.models.rocks,
+            land.models.grass,
+            land.models.bushes,
             demo.profiler.peak(),
         );
         return;

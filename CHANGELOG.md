@@ -7,6 +7,30 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Open-source glb models in the landscape preset.** `--preset landscape` now
+  places CC0 models from `assets/models/` (`forest.glb` + `nature.glb`, Kay
+  Lousberg + Kenney — credits in the packs' own `CREDITS.md`, kept untouched)
+  instead of the procedural `rusty::vegetation` meshes: two seeded
+  `VegetationPlan` scatters over the same heightfield and exclusion config
+  (48 trees + 20 rocks; 320 grass-scatter instances whose first 12 are
+  bushes), each instance taking a named node from a fixed selection table
+  (25 tree / 15 rock / 3 grass / 5 bush names, forest pack first, then
+  nature) and baking into one world-space mesh per (kind × node name) with
+  the instance transform applied at build time — merged draws, the same
+  no-instancing trade `rusty::vegetation` documents. Node world TRS chains
+  compose per pack; per-kind scale normalizes the packs' own units to the
+  procedural baseline (trees 90–150 ups, rocks 14–40, grass 6–14, bushes
+  25–60 — metre-sized targets would be sub-metre specks in a 4000-up map).
+  Materials are the documented trade: renderer `TexId`-only — trees Rock
+  tinted green, rocks Rock untinted, grass/bushes Sand tinted green — the
+  packs' own `baseColorTexture` and vertex colours stay unbound (deferred V2
+  seam). The evidence line reports `models=trees/T rocks/R grass/G bushes/B`.
+  New `examples/demo/src/models.rs` owns the tables, the bake and the unit
+  test `model_node_selection_matches_the_packs` (every name resolves against
+  both parsed packs to a non-empty, normalled mesh); the demo landscape tests
+  are renamed `landscape_renders_open_source_models_with_evidence` /
+  `landscape_model_placement_is_deterministic`. The `rusty::vegetation`
+  module itself is unchanged.
 - **`examples/plugin_demo` — the plugin seam, end to end.** A seventh workspace
   member whose `TintPlugin` registers three things through the `App` surface and
   nothing else: a render pass (`tint_overlay`, `PassStage::Overlay`), a `.txt`
