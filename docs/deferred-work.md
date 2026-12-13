@@ -97,8 +97,11 @@ the "no joint representation" note below was wrong); `shaders/cull.wgsl` +
 `cull.rs::GpuCull` shipped **GPU culling** — the frame's draws culled against
 the camera frustum into per-draw indirect records, index-set-equal to the CPU
 frustum test and pixel-identical to direct draws (frame knob off by default;
-per-draw granularity, shadow draws not culled, fixed-slot records rather than
-a compacted list — the rationale is in the module doc). Remaining:
+per-draw granularity, shadow draws not culled; fixed-slot records, with the
+compaction follow-up shipped 2026-12-14 — a visible-only list (prefix-summed,
+slot-keyed consumption) behind `Features::MULTI_DRAW_INDIRECT_COUNT`, degrading
+to fixed-slot where the adapter lacks it — the rationale is in the module
+doc). Remaining:
 
 - **GPU culling, occlusion half** — the frustum half shipped above; occlusion
   culling (hardware queries or a depth-based pass) is still open. The CPU

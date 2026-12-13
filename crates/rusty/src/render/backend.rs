@@ -101,16 +101,25 @@ impl Gpu {
         }))
         .expect("no wgpu adapter");
 
-        // Device features the engine negotiates: the pipeline cache, and the
+        // Device features the engine negotiates: the pipeline cache, the
         // 64-bit integer shaders the GPU particle simulation's xorshift64
-        // emission state needs. Request each where the adapter has it and
-        // degrade without it elsewhere.
+        // emission state needs, and the count-based indirect draw the cull's
+        // compacted records consume device-side. Request each where the
+        // adapter has it and degrade without it elsewhere (the cull's
+        // compaction knob falls back to fixed-slot records without it —
+        // `render::cull`).
         let mut features = wgpu::Features::empty();
         if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
             features |= wgpu::Features::PIPELINE_CACHE;
         }
         if adapter.features().contains(wgpu::Features::SHADER_INT64) {
             features |= wgpu::Features::SHADER_INT64;
+        }
+        if adapter
+            .features()
+            .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+        {
+            features |= wgpu::Features::MULTI_DRAW_INDIRECT_COUNT;
         }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("quake3rs device"),

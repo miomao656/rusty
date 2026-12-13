@@ -7,6 +7,28 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **GPU cull compaction — visible-only indirect records.** The cull compute
+  can compact its records into a visible-only list (compacted
+  `DrawIndexedIndirectArgs` + a parallel source-slot buffer + a device-side
+  count) instead of one fixed-slot record per draw: the scene and depth
+  passes issue one indirect draw per visible slot at its compacted position,
+  per-draw state (material, velocity, instancing) keyed by the source slot —
+  the zero records and the fixed-slot assumption are gone. The compaction is
+  a single-workgroup prefix sum (no atomics — no shipped shader in the crate
+  uses one), so the list comes out in source-slot order and is deterministic
+  across runs. Device-side count consumption is `multi_draw_indexed_indirect_count`
+  (wgpu 31's name, verified in the vendored source), gated on
+  `Features::MULTI_DRAW_INDIRECT_COUNT` — negotiated additively, Vulkan-only
+  (`VK_EXT_draw_indirect_count`); the Metal HAL's count draws are TODO
+  no-ops, so without the feature the knob degrades to fixed-slot records
+  (the degrade rule; the Metal adapter never has it). The source slot rides
+  in the parallel slot buffer, not in the record: `first_index`/`base_vertex`
+  feed the GPU draw itself. `Renderer::cull_compaction_enabled` (default off;
+  fixed-slot records are the byte-identical baseline). Tests:
+  `compacted_indirect_matches_fixed_slot_byte_identical`,
+  `compacted_count_equals_cpu_visible_count`,
+  `compaction_off_is_byte_identical`, `instanced_draw_survives_compaction`
+  (coverage_cull).
 - **The GPU instancing seam.** `Renderer::add_instance_transforms` uploads N
   column-major `Mat4`s once (a storage buffer of `mat4x4<f32>`, byte-for-byte
   the engine's `Mat4` layout) and returns a handle; `Renderer::queue_instanced_draw`

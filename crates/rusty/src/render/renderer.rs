@@ -938,7 +938,8 @@ pub struct Renderer {
     last_time: f32,
     /// The GPU frustum cull pass: a compute pass that tests the frame's
     /// draws against the camera frustum and writes one indirect draw record
-    /// per draw slot (`render::cull`).
+    /// per draw slot — or, compacted ([`Renderer::cull_compaction_enabled`]),
+    /// a visible-only list (`render::cull`).
     pub cull: cull::GpuCull,
     /// Whether the scene and depth passes draw through the cull pass's
     /// indirect records. Off by default, so frames stay byte-identical to
@@ -949,6 +950,19 @@ pub struct Renderer {
     /// Whether the adapter supports indirect execution; without it the knob
     /// degrades to direct draws (the engine never fails a frame over it).
     cull_supported: bool,
+    /// Whether the cull compacts its records into a visible-only list (a
+    /// count, the compacted args and a parallel source-slot buffer) instead
+    /// of one fixed-slot record per draw. Off by default: the fixed-slot
+    /// records are the byte-identical baseline. The scene and depth passes
+    /// issue one indirect draw per visible slot at its compacted position,
+    /// with per-draw state keyed by the source slot (`render::cull`).
+    pub cull_compaction_enabled: bool,
+    /// Whether the adapter exposes `MULTI_DRAW_INDIRECT_COUNT` (wgpu 31's
+    /// count-based indirect draw, negotiated additively in `render::backend`);
+    /// without it the compaction knob degrades to fixed-slot records (the
+    /// card's degrade rule — the Metal adapter never has it, the Vulkan one
+    /// gates on `VK_EXT_draw_indirect_count`).
+    compaction_supported: bool,
     /// CPU scratch for the per-frame cull input.
     cull_scratch: Vec<(Aabb, u32)>,
     /// The clustered-lighting light-list pass: a compute pass that builds
@@ -1135,6 +1149,10 @@ impl Renderer {
             .get_downlevel_capabilities()
             .flags
             .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
+        let compaction_supported = gpu
+            .adapter
+            .features()
+            .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
         let cull = cull::GpuCull::new(&device, &_queue, &caps);
         // The clustered-lighting pass: same capability clamp as the cull.
         let light_grid = lightgrid::GpuLightGrid::new(&device, &_queue, &caps);
@@ -2891,6 +2909,8 @@ impl Renderer {
             cull,
             cull_enabled: false,
             cull_supported,
+            cull_compaction_enabled: false,
+            compaction_supported,
             cull_scratch: Vec::new(),
             light_grid,
             clustered_lighting_enabled: false,
@@ -4389,14 +4409,23 @@ impl Renderer {
             label: Some("frame encoder"),
         });
 
-        // ---- GPU culling (knob, default off) ------------------------------
-        // The cull compute runs in the frame encoder before the scene pass:
-        // per-draw world AABBs against the six frustum planes, visible draws
-        // getting their indirect record. Culled draws get zero records and
-        // draw nothing. Shadow draws are never culled (the shadow fit box
-        // already bounds them) and draws past MAX_CULL_DRAWS fall back to
-        // direct draws — the pass never culls what it did not test.
+        // ---- GPU culling (knobs, default off) ------------------------------
+        // The cull compute runs before the scene pass: per-draw world AABBs
+        // against the six frustum planes. Fixed-slot mode (compaction off):
+        // visible draws get their indirect record, culled draws zero records
+        // that draw nothing. Compacted mode: a visible-only list (count +
+        // compacted args + parallel source slots) the scene/depth passes
+        // consume per visible slot — it needs the cull's own submit, because
+        // the CPU-side slot readback must see the cull dispatch's writes
+        // before the frame encoder's draws are recorded. Shadow draws are
+        // never culled (the shadow fit box already bounds them) and draws
+        // past MAX_CULL_DRAWS fall back to direct draws — the pass never
+        // culls what it did not test.
         let culling = self.cull_enabled && self.cull_supported;
+        let compacted = culling && self.cull_compaction_enabled && self.compaction_supported;
+        // The compacted list — (visible count, source slots in compacted
+        // order) — read back before the passes; None outside compacted mode.
+        let mut compacted_list: Option<(u32, Vec<u32>)> = None;
         if culling && !view.draws.is_empty() {
             self.cull_scratch.clear();
             for draw in view.draws.iter().take(MAX_CULL_DRAWS) {
@@ -4406,8 +4435,34 @@ impl Renderer {
                 };
                 self.cull_scratch.push((bounds, index_count));
             }
-            self.cull.record(&mut encoder, vp, &self.cull_scratch);
+            self.cull.set_compaction(compacted);
+            if compacted {
+                let mut cull_encoder =
+                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("cull compute"),
+                    });
+                self.cull.record(&mut cull_encoder, vp, &self.cull_scratch);
+                queue.submit([cull_encoder.finish()]);
+                compacted_list = Some(self.cull.read_compacted());
+            } else {
+                self.cull.record(&mut encoder, vp, &self.cull_scratch);
+            }
         }
+        // Source slot -> compacted position (`u32::MAX` = culled or past the
+        // cap): the per-draw state lookup stays keyed by the source slot,
+        // while the indirect draw addresses the compacted record by position.
+        let cull_pos: Vec<u32> = match compacted_list.as_ref() {
+            Some((_, slots)) => {
+                let mut map = vec![u32::MAX; view.draws.len().min(MAX_CULL_DRAWS)];
+                for (k, &slot) in slots.iter().enumerate() {
+                    if (slot as usize) < map.len() {
+                        map[slot as usize] = k as u32;
+                    }
+                }
+                map
+            }
+            None => Vec::new(),
+        };
 
         // ---- clustered lighting (knob, default off) -----------------------
         // The light-list compute runs in the frame encoder before the scene
@@ -4516,11 +4571,23 @@ impl Renderer {
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 if culling && i < MAX_CULL_DRAWS {
-                    pass.multi_draw_indexed_indirect(
-                        self.cull.args_buffer(),
-                        i as u64 * std::mem::size_of::<cull::CullArgs>() as u64,
-                        1,
-                    );
+                    if compacted {
+                        // Compacted: the visible draws only, each at its
+                        // compacted position; culled draws issue nothing.
+                        if let Some(&p) = cull_pos.get(i).filter(|p| **p != u32::MAX) {
+                            pass.multi_draw_indexed_indirect(
+                                self.cull.compacted_args_buffer(),
+                                p as u64 * std::mem::size_of::<cull::CullArgs>() as u64,
+                                1,
+                            );
+                        }
+                    } else {
+                        pass.multi_draw_indexed_indirect(
+                            self.cull.args_buffer(),
+                            i as u64 * std::mem::size_of::<cull::CullArgs>() as u64,
+                            1,
+                        );
+                    }
                 } else {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
@@ -4676,11 +4743,25 @@ impl Renderer {
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 if culling && i < MAX_CULL_DRAWS {
-                    pass.multi_draw_indexed_indirect(
-                        self.cull.args_buffer(),
-                        i as u64 * std::mem::size_of::<cull::CullArgs>() as u64,
-                        1,
-                    );
+                    if compacted {
+                        // Compacted: the visible draws only, each at its
+                        // compacted position; culled draws issue nothing.
+                        // The velocity offset above stays keyed by the source
+                        // slot, exactly as the fixed-slot path keys it.
+                        if let Some(&p) = cull_pos.get(i).filter(|p| **p != u32::MAX) {
+                            pass.multi_draw_indexed_indirect(
+                                self.cull.compacted_args_buffer(),
+                                p as u64 * std::mem::size_of::<cull::CullArgs>() as u64,
+                                1,
+                            );
+                        }
+                    } else {
+                        pass.multi_draw_indexed_indirect(
+                            self.cull.args_buffer(),
+                            i as u64 * std::mem::size_of::<cull::CullArgs>() as u64,
+                            1,
+                        );
+                    }
                 } else {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }

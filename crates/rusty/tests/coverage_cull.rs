@@ -1,6 +1,10 @@
 //! Integration coverage for GPU frustum culling: the GPU cull's visible
 //! index set equals the CPU frustum test's, indirect draws are
 //! pixel-identical to direct draws, and culled draws contribute nothing.
+//! The compaction follow-up adds the visible-only list's half of that: the
+//! compacted count and slot set equal the CPU oracle's, the compacted frame
+//! is byte-identical to the fixed-slot path, compaction-off is the
+//! fixed-slot baseline, and an instanced draw survives compaction.
 //!
 //! The tests build a real offscreen [`Gpu`] under `gpu_lock` (lavapipe
 //! segfaults on concurrent device creation) and read the cull records back
@@ -249,4 +253,194 @@ fn culled_draws_contribute_nothing() {
         culled, direct,
         "culled draws contributed pixels the visible-only frame lacks"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Compaction: the visible-only indirect list (the P7b1 follow-up).
+// ---------------------------------------------------------------------------
+
+/// Compaction ON: the scene pass consumes the compacted visible-only list.
+/// Byte-identical to the fixed-slot path (compaction OFF) on a scene where
+/// culling actually happens — the visible set is a strict subset of the
+/// draws — and the culled draws contribute nothing in either mode. Where the
+/// adapter lacks `MULTI_DRAW_INDIRECT_COUNT` the knob degrades to fixed-slot
+/// records (the degrade rule), so the equality holds by construction there;
+/// where it has the feature this is the compacted-vs-fixed equality.
+#[test]
+fn compacted_indirect_matches_fixed_slot_byte_identical() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let view = cube_scene(
+        &mut renderer,
+        w,
+        h,
+        &[[30.0, 0.0, 0.0], [45.0, 8.0, 0.0]],
+        &[[-25.0, 0.0, 0.0], [-40.0, 6.0, 0.0]],
+    );
+
+    renderer.cull_enabled = true;
+    renderer.cull_compaction_enabled = false;
+    let fixed = render(&mut renderer, &view);
+
+    renderer.cull_compaction_enabled = true;
+    let compacted = render(&mut renderer, &view);
+
+    assert_eq!(
+        fixed, compacted,
+        "compacted indirect frame differs from the fixed-slot frame"
+    );
+    // Culling evidence: the visible set is a strict subset — the front half.
+    let visible = renderer.cull.visible_draws();
+    assert_eq!(visible, vec![0, 1]);
+    assert!(visible.len() < view.draws.len(), "nothing was culled");
+    assert!(brightness(&compacted) > 0, "the scene frame is black");
+}
+
+/// Count correctness: the compacted list's device-side count and slot set
+/// equal the CPU frustum test's visible set — driven directly through
+/// [`GpuCull`] (compute-only, so it holds whatever the renderer's
+/// consumption does on this adapter), on the seeded scene with every cull
+/// outcome present.
+#[test]
+fn compacted_count_equals_cpu_visible_count() {
+    let _gpu = gpu_lock();
+    let gpu = Gpu::new(None, None, 64, 64);
+    let caps = compute_caps(&gpu);
+    let cam = Camera::new(Vec3::ZERO, 0.0, 0.0, 1.0);
+    let vp = cam.view_proj();
+    let draws = seeded_draws();
+
+    let mut cull = GpuCull::new(&gpu.device, &gpu.queue, &caps);
+    cull.set_compaction(true);
+    cull.run(vp, &draws);
+    let (count, slots) = cull.read_compacted();
+
+    // The CPU oracle: the same frustum the uniform is built from.
+    let frustum = Frustum::from_view_proj(vp);
+    let cpu_visible: Vec<u32> = draws
+        .iter()
+        .enumerate()
+        .filter(|(_, (b, _))| frustum.intersects_aabb(b))
+        .map(|(i, _)| i as u32)
+        .collect();
+
+    assert_eq!(count as usize, cpu_visible.len(), "count != visible count");
+    // The prefix sum scatters in source order: the slot list IS the visible
+    // set, ascending — deterministic, no atomic append order involved.
+    assert_eq!(slots, cpu_visible, "slot set != CPU visible set");
+    // Non-vacuous: culling happened on the seeded scene.
+    assert!(count < draws.len() as u32, "nothing was culled");
+}
+
+/// Flag-off identity: compaction OFF is the fixed-slot path — byte-identical
+/// to the visible-only direct frame on a culled scene (the pre-compaction
+/// behaviour the fixed-slot tests above pin, with the knob explicitly off) —
+/// and the knob defaults to off.
+#[test]
+fn compaction_off_is_byte_identical() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    assert!(!renderer.cull_compaction_enabled, "compaction defaults on");
+
+    let mut view = cube_scene(
+        &mut renderer,
+        w,
+        h,
+        &[[30.0, 0.0, 0.0], [45.0, -6.0, 0.0]],
+        &[[-25.0, 0.0, 0.0], [-40.0, 6.0, 0.0]],
+    );
+    let all = std::mem::take(&mut view.draws);
+
+    // The fixed-slot frame: culling on, compaction explicitly off.
+    renderer.cull_enabled = true;
+    renderer.cull_compaction_enabled = false;
+    view.draws = all.clone();
+    let fixed = render(&mut renderer, &view);
+    assert_eq!(renderer.cull.visible_draws(), vec![0, 1]);
+
+    // The reference: the visible half drawn directly.
+    renderer.cull_enabled = false;
+    view.draws = all.iter().take(2).copied().collect();
+    let direct = render(&mut renderer, &view);
+    assert_eq!(
+        fixed, direct,
+        "compaction-off frame differs from the visible-only direct frame"
+    );
+}
+
+/// Instancing + compaction together: an instanced draw (never culled — the
+/// cull pass tests the view's own draws) alongside culled view draws renders
+/// identically with compaction on, with compaction off, and against the
+/// visible-only direct reference — compaction must not disturb the instanced
+/// queue or its velocity slot.
+#[test]
+fn instanced_draw_survives_compaction() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let mut mb = MeshBuilder::new();
+    mb.cube(Vec3::ZERO, Vec3::ONE * 6.0);
+    let mesh = renderer.add_mesh(GpuMesh::new(&renderer.gpu.device, &mb));
+    let material = renderer.add_material(Material::new(TexId::Rock).tinted([1.0, 0.0, 0.0, 1.0]));
+    let all = vec![
+        Draw {
+            mesh,
+            material,
+            model: Mat4::translation(Vec3::new(30.0, 0.0, 0.0)),
+        },
+        Draw {
+            mesh,
+            material,
+            model: Mat4::translation(Vec3::new(45.0, 8.0, 0.0)),
+        },
+        Draw {
+            mesh,
+            material,
+            model: Mat4::translation(Vec3::new(-25.0, 0.0, 0.0)),
+        },
+        Draw {
+            mesh,
+            material,
+            model: Mat4::translation(Vec3::new(-40.0, 6.0, 0.0)),
+        },
+    ];
+    let handle = renderer.add_instance_transforms(&[Mat4::translation(Vec3::new(35.0, 12.0, 0.0))]);
+
+    let mut view = SceneView {
+        camera: Camera::new(Vec3::ZERO, 0.0, 0.0, w as f32 / h as f32),
+        sun_dir: Vec3::new(-0.5, -0.4, -0.75).normalized(),
+        fog_color: [0.42, 0.46, 0.52],
+        fog_density: 0.00011,
+        draws: Vec::new(),
+        shadow_draws: Vec::new(),
+        lights: Vec::new(),
+        time: 0.0,
+    };
+
+    // Compacted: the culled view draws drop out; the instanced draw (not
+    // culled) still draws. The queue clears each frame — re-queue per frame.
+    renderer.cull_enabled = true;
+    renderer.cull_compaction_enabled = true;
+    view.draws = all.clone();
+    renderer.queue_instanced_draw(mesh, material, handle);
+    let compacted = render(&mut renderer, &view);
+    assert_eq!(renderer.cull.visible_draws(), vec![0, 1]);
+
+    // Fixed-slot reference.
+    renderer.cull_compaction_enabled = false;
+    view.draws = all.clone();
+    renderer.queue_instanced_draw(mesh, material, handle);
+    let fixed = render(&mut renderer, &view);
+
+    // Direct reference: only the visible view draws, plus the instanced draw.
+    renderer.cull_enabled = false;
+    view.draws = all.iter().take(2).copied().collect();
+    renderer.queue_instanced_draw(mesh, material, handle);
+    let direct = render(&mut renderer, &view);
+
+    assert_eq!(compacted, fixed, "compaction changed the instanced frame");
+    assert_eq!(
+        compacted, direct,
+        "compacted frame differs from the visible-only direct frame"
+    );
+    assert!(brightness(&compacted) > 0, "the scene frame is black");
 }
