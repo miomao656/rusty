@@ -214,7 +214,7 @@ jobs:
         run: ./target/release/raytracing --offscreen --frames 200 --screenshot art/ci-raytracing.bmp
       - name: demo
         run: |
-          for p in wide pool colonnade overlay; do
+          for p in wide pool colonnade overlay landscape; do
             ./target/release/demo --offscreen --frames 240 --preset $p --screenshot art/ci-demo-$p.bmp
           done
       - name: editor

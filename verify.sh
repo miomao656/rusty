@@ -93,7 +93,7 @@ step "animation" capture animation \
 step "raytracing" capture raytracing \
     ./target/release/raytracing --offscreen --frames 200 --screenshot "$ART/raytracing.bmp"
 
-for preset in wide pool colonnade overlay; do
+for preset in wide pool colonnade overlay landscape; do
     step "demo-$preset" capture "demo-$preset" \
         ./target/release/demo --offscreen --frames 240 --preset "$preset" \
         --screenshot "$ART/demo-$preset.bmp"

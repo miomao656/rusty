@@ -16,6 +16,20 @@
 //! a kinematic platform, and ten point lights are culled through the clustered
 //! forward lighting grid so the floor shows distinct pools of light.
 //!
+//! # The landscape preset
+//!
+//! `--preset landscape` swaps the courtyard for the photorealistic showcase:
+//! a [`rusty::terrain::Heightfield`] (extent 2000, amplitude 300, six octaves,
+//! ridge weight 0.6, a flattened spawn plaza) drawn as one splat-material mesh
+//! through the renderer's `add_splat_material`, a static mirror-still lake at
+//! 0.15·amplitude for the SSR to reflect, a seeded PCG32 scatter of trees and
+//! rocks kept clear of the plaza and the lake, a day sky with IBL on, and the
+//! full post chain — SSAO, SSR, TAA, DoF, bloom, FXAA. The water is a static
+//! quad, not walk's animated sine grid: SSR needs a stable reflector, and the
+//! showcase reads as a still frame. The scatter merges into two draws (trunks
+//! and rocks share one brown-tinted Rock material, foliage a second); no
+//! colliders are added, since the demo has no player to collide with.
+//!
 //! # What each technology is doing here
 //!
 //! - [`rusty::render::meshlet`] clusters every column into meshlets of at most
@@ -27,11 +41,12 @@
 //!   the clusters its sphere overlaps; the scene shader then lights the floor
 //!   from those, which is what makes the light pools read as pools.
 //! - [`rusty::render::sky`] is the twilight atmosphere: a low sun, a drifting
-//!   cloud band. The scene shader has no IBL sampler — the sky feeds every
+//!   cloud band. The courtyard shades without IBL — the sky feeds every
 //!   material through the fog colour and the ambient tint the demo derives
-//!   from [`rusty::render::sky::sample_sky`]. The irradiance and
-//!   prefiltered-specular builders exist and are tested, but nothing samples
-//!   them yet.
+//!   from [`rusty::render::sky::sample_sky`] — while the landscape preset
+//!   enables the renderer's `ibl_enabled` knob, so the irradiance and
+//!   prefiltered cubemaps the renderer builds from its sky settings are
+//!   sampled there.
 //! - [`rusty::render::particles`] runs four ember emitters and one dust field
 //!   on the CPU, with colour-over-life and size-over-life expressed by age
 //!   buckets, each bucket drawn with its own tinted material. There is no GPU
@@ -53,9 +68,10 @@
 //!   resolve. The renderer's composite pass applies exposure, bloom, vignette
 //!   and the tonemap the demo selects; the DoF and FXAA resolves run when the
 //!   settings enable them (the demo focuses DoF on each preset's look-at
-//!   target); TAA, SSAO and SSR have no shader in this engine, so the demo
-//!   does not claim them — the [`rusty::render::post::PostChain`] it builds is
-//!   a description, not a list of passes the renderer runs.
+//!   target). SSAO, SSR and TAA ship as renderer passes behind their
+//!   `PostSettings` knobs: the courtyard presets leave them off — the
+//!   renderer's off-by-default knobs are their pixel baseline — and the
+//!   landscape preset turns them on.
 //! - [`rusty::render::overlay`] draws the diagnostic overlay: the cluster grid,
 //!   the cascade splits, the light radii and the camera frustum.
 //! - [`rusty::render::profiler`] times the simulate, upload, render and overlay
@@ -64,9 +80,10 @@
 //! # Headless evidence
 //!
 //! `--offscreen --frames N --screenshot PATH` renders N frames and writes the
-//! BMP. `--preset wide|pool|colonnade|overlay` picks the fixed camera (the
-//! overlay preset is the wide camera with the diagnostic overlay drawn), and
-//! `--no-post` captures the raw scene: unit exposure, no bloom, no vignette.
+//! BMP. `--preset wide|pool|colonnade|overlay|landscape` picks the fixed
+//! camera (the overlay preset is the wide camera with the diagnostic overlay
+//! drawn; landscape swaps in the terrain scene), and `--no-post` captures the
+//! raw scene: unit exposure, no bloom, no vignette.
 //! `--save-scene PATH` and `--load-scene PATH` round-trip the scene graph through
 //! RON.
 //!
@@ -93,9 +110,12 @@ use rusty::render::particles::{ParticleSettings, ParticleSim};
 use rusty::render::post::{PostSettings, Tonemap};
 use rusty::render::profiler::{ProfileScope, Profiler};
 use rusty::render::raytrace::{self, TlasData};
+use rusty::render::renderer::SplatSpec;
 use rusty::render::sky::{self, SkySettings};
 use rusty::render::{Camera, Draw, Material, PointLightGpu, SceneView};
+use rusty::rng::Rng;
 use rusty::settings::{Control, SettingValue, Settings};
+use rusty::terrain::{Heightfield, TerrainConfig};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -173,6 +193,30 @@ const PLATFORM_HALF: Vec3 = Vec3::new(120.0, 120.0, 12.0);
 const CRATE_DROP: f32 = 150.0;
 const SPHERE_DROP: f32 = 130.0;
 
+// ---- landscape preset -------------------------------------------------------
+
+/// Terrain extent: the heightfield spans `[-2000, 2000]²` ups.
+const LAND_EXTENT: f32 = 2000.0;
+/// Terrain amplitude: heights live in `[0, 300]` ups.
+const LAND_AMPLITUDE: f32 = 300.0;
+/// Splat uv scale: ~200 ups per layer tile across the 4000-up map, matching
+/// the Sand layer's 192-up world tile.
+const LAND_SPLAT_UV_SCALE: f32 = 20.0;
+/// The lake's surface height: 0.15 of the amplitude, the shore band.
+const LAND_WATER_Z: f32 = LAND_AMPLITUDE * 0.15;
+/// Lake centre: the flatten basin *is* the lake — the flat plaza disk is what
+/// the water fills (see `Demo::new_landscape` for why flatten is 1.0).
+const LAND_LAKE: Vec2 = Vec2::ZERO;
+/// Lake half extents: past the shoreline on every side, so the quad's edges
+/// stay buried under terrain and no straight water edge shows.
+const LAND_LAKE_HALF: Vec2 = Vec2::new(600.0, 600.0);
+/// Scatter margin around the lake, so trunks never stand in the shore band.
+const LAND_SHORE_MARGIN: f32 = 60.0;
+/// Trees and rocks keep out of the plaza's flatten disk plus its fade margin.
+const LAND_PLAZA_CLEAR: f32 = 680.0;
+/// Scatter stays this far inside the terrain edge.
+const LAND_SCATTER_LIMIT: f32 = 1900.0;
+
 /// Command-line arguments.
 struct Args {
     offscreen: bool,
@@ -187,7 +231,8 @@ struct Args {
     load_scene: Option<String>,
 }
 
-/// The fixed offscreen cameras, and the overlay variant of the wide one.
+/// The fixed offscreen cameras, the overlay variant of the wide one, and the
+/// landscape showcase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Preset {
     #[default]
@@ -195,6 +240,7 @@ enum Preset {
     Pool,
     Colonnade,
     Overlay,
+    Landscape,
 }
 
 impl Preset {
@@ -204,6 +250,7 @@ impl Preset {
             "pool" => Self::Pool,
             "colonnade" => Self::Colonnade,
             "overlay" => Self::Overlay,
+            "landscape" => Self::Landscape,
             other => fail(&format!("unknown preset {other}")),
         }
     }
@@ -222,6 +269,10 @@ impl Preset {
             Self::Colonnade => (
                 Vec3::new(-760.0, -240.0, 260.0),
                 Vec3::new(360.0, 140.0, 190.0),
+            ),
+            Self::Landscape => (
+                Vec3::new(-1450.0, -1350.0, 560.0),
+                Vec3::new(300.0, 60.0, 40.0),
             ),
         }
     }
@@ -346,6 +397,387 @@ fn twilight_sky() -> SkySettings {
     }
 }
 
+// ---- landscape preset ------------------------------------------------------
+
+/// The merged scatter: trunks and rocks in one mesh (they share one material),
+/// the foliage in another — two draws for the whole scatter.
+struct Scatter {
+    mesh: u32,
+    material: u32,
+    foliage_mesh: u32,
+    foliage_material: u32,
+    /// Trees actually placed, for the evidence line.
+    trees: usize,
+    /// Rocks actually placed.
+    rocks: usize,
+}
+
+/// The landscape preset's scene: everything the courtyard presets do not have.
+/// `Demo` carries it as `Option`, built only for `--preset landscape`.
+struct Landscape {
+    /// The heightfield mesh: world-space vertices, drawn with identity model.
+    terrain_mesh: u32,
+    /// The splat material over the four terrain layers.
+    terrain_mat: u32,
+    /// The static lake quad.
+    water_mesh: u32,
+    water_mat: u32,
+    /// The seeded scatter.
+    scatter: Scatter,
+}
+
+/// The landscape sun: the direction light *travels*, low from the north-east
+/// so the lake is backlit and tree shadows fall toward the camera.
+fn landscape_sun() -> Vec3 {
+    Vec3::new(-0.52, -0.30, -0.80).normalized()
+}
+
+/// The landscape sky: a clear late-afternoon day, tuned so the IBL cubemaps
+/// give the terrain and the water a bright sky to bounce.
+fn landscape_sky() -> SkySettings {
+    SkySettings {
+        sun_dir: landscape_sun() * -1.0,
+        sun_intensity: 6.5,
+        zenith: [0.10, 0.24, 0.55],
+        horizon: [0.60, 0.68, 0.80],
+        ground: [0.15, 0.14, 0.13],
+        sun_size: 0.022,
+        sun_softness: 0.35,
+        cloud_coverage: 0.38,
+        cloud_speed: 2.0,
+        exposure: 1.05,
+    }
+}
+
+/// The lake: a horizontal quad at 0.15·amplitude, centred east of the spawn
+/// plaza and clear of it, UVs tiled like the courtyard's water.
+fn lake_builder() -> MeshBuilder {
+    let mut mb = MeshBuilder::new();
+    let tile = TexId::Tile.world_tile();
+    let uv = |x: f32, y: f32| [x / tile, y / tile];
+    let (cx, cy) = (LAND_LAKE.x, LAND_LAKE.y);
+    let (hx, hy) = (LAND_LAKE_HALF.x, LAND_LAKE_HALF.y);
+    let z = LAND_WATER_Z;
+    mb.quad(
+        Vertex::new(
+            Vec3::new(cx - hx, cy - hy, z),
+            Vec3::Z,
+            uv(cx - hx, cy - hy),
+            Vec3::X,
+        ),
+        Vertex::new(
+            Vec3::new(cx + hx, cy - hy, z),
+            Vec3::Z,
+            uv(cx + hx, cy - hy),
+            Vec3::X,
+        ),
+        Vertex::new(
+            Vec3::new(cx + hx, cy + hy, z),
+            Vec3::Z,
+            uv(cx + hx, cy + hy),
+            Vec3::X,
+        ),
+        Vertex::new(
+            Vec3::new(cx - hx, cy + hy, z),
+            Vec3::Z,
+            uv(cx - hx, cy + hy),
+            Vec3::X,
+        ),
+    );
+    mb
+}
+
+/// Scatter the trees and rocks over the heightfield from a seeded PCG32,
+/// keeping the spawn plaza, the lake and the terrain edge clear. Trunks and
+/// rocks merge into one mesh and the foliage into another; both sit on the
+/// terrain's surface. No colliders: the demo has no player to collide with.
+fn build_landscape_scatter(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Scatter {
+    let device = &engine.gpu.device;
+    let mut rng = Rng::new(seed ^ 0x1A2B_3C4D);
+    let mut scatter = MeshBuilder::new();
+    let mut foliage = MeshBuilder::new();
+    let excluded = |x: f32, y: f32| {
+        let plaza = (x * x + y * y).sqrt() < LAND_PLAZA_CLEAR;
+        let lake = (x - LAND_LAKE.x).abs() < LAND_LAKE_HALF.x + LAND_SHORE_MARGIN
+            && (y - LAND_LAKE.y).abs() < LAND_LAKE_HALF.y + LAND_SHORE_MARGIN;
+        let edge = x.abs() > LAND_SCATTER_LIMIT || y.abs() > LAND_SCATTER_LIMIT;
+        plaza || lake || edge
+    };
+    let mut trees = 0usize;
+    let tree_count = 56 + rng.uint(25) as usize;
+    let mut attempts = 0;
+    while trees < tree_count && attempts < tree_count * 200 {
+        attempts += 1;
+        let x = rng.range(-LAND_SCATTER_LIMIT, LAND_SCATTER_LIMIT);
+        let y = rng.range(-LAND_SCATTER_LIMIT, LAND_SCATTER_LIMIT);
+        if excluded(x, y) {
+            continue;
+        }
+        let base = hf.height(x, y);
+        let r = rng.range(9.0, 15.0);
+        let h = rng.range(85.0, 170.0);
+        scatter.box_at(Vec3::new(x, y, base + h / 2.0), Vec3::new(r, r, h / 2.0));
+        // One or two foliage blobs on the trunk top, as walk's forest does —
+        // subdivisions 1, safe since the ico pushback fix.
+        let blobs = 1 + rng.uint(2);
+        for i in 0..blobs {
+            let scale = if i == 0 { 1.0 } else { 0.65 };
+            let br = rng.range(34.0, 64.0) * scale;
+            let dx = if i == 0 { 0.0 } else { rng.signed() * r };
+            let dy = if i == 0 { 0.0 } else { rng.signed() * r };
+            let cz = base + h + br * 0.45 + i as f32 * br * 0.5;
+            foliage.ico(Vec3::new(x + dx, y + dy, cz), br, 1);
+        }
+        trees += 1;
+    }
+    let mut rocks = 0usize;
+    let rock_count = 26 + rng.uint(14) as usize;
+    let mut attempts = 0;
+    while rocks < rock_count && attempts < rock_count * 200 {
+        attempts += 1;
+        let x = rng.range(-LAND_SCATTER_LIMIT, LAND_SCATTER_LIMIT);
+        let y = rng.range(-LAND_SCATTER_LIMIT, LAND_SCATTER_LIMIT);
+        if excluded(x, y) {
+            continue;
+        }
+        let base = hf.height(x, y);
+        let r = rng.range(12.0, 30.0);
+        // Sunk a third of its radius, so rocks read as seated, not floating.
+        scatter.ico(Vec3::new(x, y, base + r * 0.3), r, 0);
+        rocks += 1;
+    }
+    // Trunks and rocks share one brown-tinted Rock material so the whole
+    // scatter merges into two draws; walk's separate Wood trunks would need a
+    // third. Foliage keeps walk's green-tinted Rock recipe.
+    let material = engine.renderer.add_material(
+        Material::new(TexId::Rock)
+            .tinted([0.45, 0.33, 0.22, 1.0])
+            .rough(0.9),
+    );
+    let foliage_material = engine.renderer.add_material(
+        Material::new(TexId::Rock)
+            .tinted([0.30, 0.50, 0.24, 1.0])
+            .rough(0.95),
+    );
+    let mesh = engine.renderer.add_mesh(GpuMesh::new(device, &scatter));
+    let foliage_mesh = engine.renderer.add_mesh(GpuMesh::new(device, &foliage));
+    Scatter {
+        mesh,
+        material,
+        foliage_mesh,
+        foliage_material,
+        trees,
+        rocks,
+    }
+}
+
+impl Demo {
+    /// Build the landscape preset's scene: the heightfield terrain with its
+    /// splat material, the static lake, the seeded scatter, the day sky with
+    /// IBL, and the full post chain. The courtyard fields stay empty — every
+    /// consumer branches on `landscape`.
+    fn new_landscape(engine: &mut Engine, args: &Args) -> Self {
+        let device = engine.gpu.device.clone();
+        let sky = landscape_sky();
+        engine.renderer.set_sky_settings(sky);
+        engine.renderer.ibl_enabled = true;
+
+        // ---- terrain ------------------------------------------------------
+        // flatten 1.0, not the 0.15 the card asked for: the engine's flatten
+        // scales heights by (1 − flatten), so 0.15 flattens the plaza by 15%
+        // and leaves the whole map above the water plane — no lake. 1.0 makes
+        // the plaza a flat disk at sea level, which is the basin the lake
+        // fills; the scatter exclusions cover the plaza and the lake alike.
+        let hf = Heightfield::new(TerrainConfig {
+            seed: args.seed,
+            extent: LAND_EXTENT,
+            grid: 257,
+            amplitude: LAND_AMPLITUDE,
+            octaves: 6,
+            ridge_weight: 0.6,
+            flatten: 1.0,
+        });
+        let terrain_mesh = engine
+            .renderer
+            .add_mesh(GpuMesh::new(&device, &hf.build_mesh()));
+        let terrain_mat = engine.renderer.add_splat_material(
+            Material::new(TexId::Sand).splat(SplatSpec::terrain(LAND_SPLAT_UV_SCALE)),
+            &hf.splat_rgba(),
+            hf.config().grid as u32,
+        );
+
+        // ---- water --------------------------------------------------------
+        // A static mirror quad, not walk's animated sine grid: SSR needs a
+        // stable reflector, and the showcase reads as a still. Dark-blue Tile
+        // at rough 0.05 / metal 1.0 — the courtyard pool's recipe.
+        let water_mesh = engine
+            .renderer
+            .add_mesh(GpuMesh::new(&device, &lake_builder()));
+        let water_mat = engine.renderer.add_material(
+            Material::new(TexId::Tile)
+                .tinted([0.06, 0.10, 0.18, 1.0])
+                .rough(0.05)
+                .metal(1.0),
+        );
+
+        // ---- scatter ------------------------------------------------------
+        let scatter = build_landscape_scatter(engine, &hf, args.seed);
+        spawn_node(engine, "terrain", Vec3::ZERO);
+        spawn_node(
+            engine,
+            "water",
+            Vec3::new(LAND_LAKE.x, LAND_LAKE.y, LAND_WATER_Z),
+        );
+        spawn_node(engine, "scatter", Vec3::ZERO);
+
+        // ---- lights and culling structures ---------------------------------
+        // Sun and IBL only: no point lights, so the clustered path stays off
+        // (the scene is far under MAX_LIGHTS). The grid and cascades exist so
+        // the windowed overlay's diagnostics still draw.
+        let lights = Vec::new();
+        let grid = ClusterGrid::new(ClusterSettings::default(), engine.width, engine.height);
+        let cascades = Cascades::new(
+            4,
+            engine.camera.near,
+            engine.camera.far,
+            landscape_sun(),
+            Vec3::ZERO,
+            2600.0,
+        );
+
+        // ---- post ---------------------------------------------------------
+        let mut post = PostSettings {
+            exposure: 1.05,
+            bloom_threshold: 0.72,
+            bloom_intensity: 0.45,
+            bloom_iterations: 3,
+            taa_enabled: true,
+            taa_jitter: 1.0,
+            ssao_enabled: true,
+            ssao_radius: 18.0,
+            ssao_intensity: 1.0,
+            ssr_enabled: true,
+            ssr_steps: 32,
+            ssr_intensity: 1.0,
+            fxaa_enabled: true,
+            dof_enabled: true,
+            dof_focus: 0.0,
+            dof_aperture: 0.6,
+            vignette: 0.35,
+            desaturate: 0.0,
+            tonemap: Tonemap::ACES,
+        };
+        if args.no_post {
+            post = PostSettings {
+                exposure: 1.0,
+                bloom_intensity: 0.0,
+                bloom_iterations: 0,
+                taa_enabled: false,
+                ssao_enabled: false,
+                fxaa_enabled: false,
+                dof_enabled: false,
+                vignette: 0.0,
+                ..PostSettings::default()
+            };
+        }
+        if post.dof_enabled {
+            let (eye, target) = args.preset.pose();
+            post.dof_focus = eye.dist(target);
+            post.dof_aperture = 0.003;
+        }
+        engine.renderer.exposure = post.exposure;
+        engine.renderer.bloom_threshold = post.bloom_threshold;
+        engine.renderer.bloom_intensity = post.bloom_intensity;
+        engine.renderer.bloom_iterations = post.bloom_iterations;
+        engine.renderer.tonemap_mode = post.tonemap.mode();
+        engine.renderer.fxaa_enabled = post.fxaa_enabled;
+        engine.renderer.dof_enabled = post.dof_enabled;
+        engine.renderer.dof_focus = post.dof_focus;
+        engine.renderer.dof_aperture = post.dof_aperture;
+        engine.renderer.vignette = post.vignette;
+        engine.renderer.desaturate = post.desaturate;
+        // The landscape-only knobs. The courtyard presets never set these, so
+        // their frames stay on the renderer's off-by-default baseline.
+        engine.renderer.ssao_enabled = post.ssao_enabled;
+        engine.renderer.ssao_radius = post.ssao_radius;
+        engine.renderer.ssao_intensity = post.ssao_intensity;
+        engine.renderer.ssr_enabled = post.ssr_enabled;
+        engine.renderer.ssr_steps = post.ssr_steps;
+        engine.renderer.ssr_intensity = post.ssr_intensity;
+        engine.renderer.taa_enabled = post.taa_enabled;
+        engine.renderer.taa_jitter = post.taa_jitter;
+
+        Self {
+            // The courtyard fields are unused on this path; u32::MAX marks
+            // "no handle", so a stray index would panic loudly, never alias a
+            // live mesh or material.
+            floor_mesh: u32::MAX,
+            floor_mat: u32::MAX,
+            wet_mesh: u32::MAX,
+            wet_mat: u32::MAX,
+            pool_bed_mesh: u32::MAX,
+            pool_bed_mat: u32::MAX,
+            water_mesh: u32::MAX,
+            water_mat: u32::MAX,
+            coping_mesh: u32::MAX,
+            coping_mat: u32::MAX,
+            brazier_mesh: u32::MAX,
+            brazier_mat: u32::MAX,
+            columns: Vec::new(),
+            column_mat: u32::MAX,
+            banners: Vec::new(),
+            banner_mat: u32::MAX,
+            skeleton: Skeleton::new(),
+            animator: Animator::new(),
+            clip_epoch: 0.0,
+            clip_name: String::new(),
+            sims: Vec::new(),
+            dust_index: 0,
+            particle_meshes: Vec::new(),
+            particle_mats: Vec::new(),
+            particle_verts: Vec::new(),
+            last_alive: 0,
+            last_dust: 0,
+            dust_epoch: 0,
+            props: Vec::new(),
+            platform: None,
+            platform_phase: 0.0,
+            settled: Vec::new(),
+            prop_aabbs: Vec::new(),
+            body_count: 0,
+            collider_count: 0,
+            lights,
+            grid,
+            light_pairs: 0,
+            light_clusters: 0,
+            visible_clusters: 0,
+            cascades,
+            meshlet_count: 0,
+            tlas: TlasData {
+                instances: Vec::new(),
+                bounds: Aabb::new(Vec3::ZERO, Vec3::ZERO),
+                blas: Vec::new(),
+            },
+            reflection_path: String::from("none"),
+            reflection_hits: 0,
+            reflection_samples: 0,
+            sky,
+            post,
+            no_post: args.no_post,
+            sim_time: 0.0,
+            frame: 0,
+            profiler: Profiler::new(),
+            landscape: Some(Landscape {
+                terrain_mesh,
+                terrain_mat,
+                water_mesh,
+                water_mat,
+                scatter,
+            }),
+        }
+    }
+}
+
 // ---- scene pieces ---------------------------------------------------------
 
 /// One colonnade column: its clustered meshlets and the dynamic mesh the
@@ -449,7 +881,8 @@ struct Demo {
     dust_epoch: u32,
     // Physics.
     props: Vec<Prop>,
-    platform: Prop,
+    /// The kinematic platform; `None` for the landscape preset.
+    platform: Option<Prop>,
     platform_phase: f32,
     settled: Vec<f32>,
     prop_aabbs: Vec<Aabb>,
@@ -477,6 +910,9 @@ struct Demo {
     sim_time: f32,
     frame: u64,
     profiler: Profiler,
+    /// The landscape preset's scene; `None` for the courtyard presets, whose
+    /// fields above are the live state.
+    landscape: Option<Landscape>,
 }
 
 /// Author one column at `(cx, cy)`: a plinth, a shaft and a capital.
@@ -682,6 +1118,9 @@ fn dust_settings() -> ParticleSettings {
 impl Demo {
     /// Build the whole courtyard.
     fn new(engine: &mut Engine, args: &Args) -> Self {
+        if args.preset == Preset::Landscape {
+            return Self::new_landscape(engine, args);
+        }
         let device = engine.gpu.device.clone();
         let sky = twilight_sky();
 
@@ -1058,7 +1497,7 @@ impl Demo {
             last_dust: 0,
             dust_epoch: 0,
             props,
-            platform,
+            platform: Some(platform),
             platform_phase: 0.0,
             settled: Vec::new(),
             prop_aabbs,
@@ -1081,6 +1520,7 @@ impl Demo {
             sim_time: 0.0,
             frame: 0,
             profiler: Profiler::new(),
+            landscape: None,
         }
     }
 
@@ -1089,6 +1529,12 @@ impl Demo {
     /// Advance the animation, the particles and the kinematic platform.
     fn simulate(&mut self, dt: f32) {
         self.sim_time += dt;
+        if self.landscape.is_some() {
+            // The landscape scene is static — the lake is a still mirror and
+            // the scatter does not move — so only the clock advances, and the
+            // sky's cloud drift reads it.
+            return;
+        }
         self.animator.step(dt);
         self.clip_epoch += dt;
         if self.clip_epoch >= CLIP_SWITCH_SECS {
@@ -1115,7 +1561,9 @@ impl Demo {
         self.platform_phase = dt.mul_add(0.5, self.platform_phase);
         let x = self.platform_phase.cos().mul_add(260.0, 620.0);
         let z = self.platform_phase.sin().mul_add(26.0, 44.0);
-        self.platform.motion = Vec3::new(x, -620.0, z);
+        if let Some(platform) = &mut self.platform {
+            platform.motion = Vec3::new(x, -620.0, z);
+        }
     }
 
     /// How many ember particles are alive, excluding the dust field.
@@ -1273,10 +1721,13 @@ impl Demo {
     /// settled pose.
     fn upload_props(&mut self, engine: &mut Engine) {
         let queue = engine.gpu.queue.clone();
-        let platform_motion = self.platform.motion;
+        let platform_motion = self
+            .platform
+            .as_ref()
+            .map_or(Vec3::ZERO, |platform| platform.motion);
         let mut settled = Vec::new();
         let mut all: Vec<&Prop> = self.props.iter().collect();
-        all.push(&self.platform);
+        all.extend(self.platform.iter());
         for prop in all {
             let position = if prop.kinematic {
                 platform_motion
@@ -1388,6 +1839,9 @@ impl Demo {
     /// Build the frame's scene view: every draw, the shadow casters, the lights
     /// and the sky-driven fog.
     fn scene_view(&self, engine: &Engine) -> SceneView {
+        if let Some(land) = &self.landscape {
+            return self.landscape_scene_view(engine, land);
+        }
         let mut draws = Vec::with_capacity(64);
         let mut shadow_draws = Vec::with_capacity(48);
         let mut push = |mesh: u32, material: u32, casts: bool| {
@@ -1414,7 +1868,7 @@ impl Demo {
         for banner in &self.banners {
             push(banner.mesh, self.banner_mat, true);
         }
-        for prop in self.props.iter().chain(std::iter::once(&self.platform)) {
+        for prop in self.props.iter().chain(self.platform.iter()) {
             push(prop.mesh, prop.material, true);
         }
         for b in 0..PARTICLE_BUCKETS {
@@ -1437,6 +1891,49 @@ impl Demo {
             sun_dir: sun_direction(),
             fog_color: [horizon[0] * 0.55, horizon[1] * 0.55, horizon[2] * 0.6],
             fog_density: 0.00005,
+            draws,
+            shadow_draws,
+            lights: self.lights.clone(),
+            time: self.sim_time,
+        }
+    }
+
+    /// The landscape preset's scene view: terrain, lake, scatter — four draws,
+    /// the water the only non-caster — under the landscape sun and sky fog.
+    fn landscape_scene_view(&self, engine: &Engine, land: &Landscape) -> SceneView {
+        let mut draws = Vec::with_capacity(8);
+        let mut shadow_draws = Vec::with_capacity(8);
+        let mut push = |mesh: u32, material: u32, casts: bool| {
+            let d = Draw {
+                mesh,
+                material,
+                model: Mat4::IDENTITY,
+            };
+            draws.push(d);
+            if casts {
+                shadow_draws.push(d);
+            }
+        };
+        push(land.terrain_mesh, land.terrain_mat, true);
+        push(land.water_mesh, land.water_mat, false);
+        push(land.scatter.mesh, land.scatter.material, true);
+        push(
+            land.scatter.foliage_mesh,
+            land.scatter.foliage_material,
+            true,
+        );
+
+        // The sky feeds the fog, as in the courtyard.
+        let horizon = sky::sample_sky(
+            &self.sky,
+            Vec3::new(0.7, -0.7, 0.06).normalized(),
+            self.sim_time,
+        );
+        SceneView {
+            camera: engine.camera,
+            sun_dir: landscape_sun(),
+            fog_color: [horizon[0] * 0.55, horizon[1] * 0.55, horizon[2] * 0.6],
+            fog_density: 0.00003,
             draws,
             shadow_draws,
             lights: self.lights.clone(),
@@ -2094,6 +2591,7 @@ fn preset_name(p: Preset) -> &'static str {
         Preset::Pool => "pool",
         Preset::Colonnade => "colonnade",
         Preset::Overlay => "overlay",
+        Preset::Landscape => "landscape",
     }
 }
 
@@ -2301,8 +2799,48 @@ fn print_scene_nodes(engine: &Engine, args: &Args) {
     }
 }
 
+/// The landscape evidence's post chain, in the order the passes run.
+fn landscape_post_chain(post: &PostSettings) -> String {
+    let mut parts: Vec<&'static str> = Vec::new();
+    if post.ssao_enabled {
+        parts.push("ssao");
+    }
+    if post.ssr_enabled {
+        parts.push("ssr");
+    }
+    if post.taa_enabled {
+        parts.push("taa");
+    }
+    if post.dof_enabled {
+        parts.push("dof");
+    }
+    if post.bloom_iterations > 0 {
+        parts.push("bloom");
+    }
+    if post.fxaa_enabled {
+        parts.push("fxaa");
+    }
+    if parts.is_empty() {
+        String::from("off")
+    } else {
+        parts.join("+")
+    }
+}
+
 /// The per-second and final evidence line.
 fn print_evidence(demo: &Demo, frames: u32, sim_time: f32, avg_ms: f64, worst_ms: f32, tag: &str) {
+    if let Some(land) = &demo.landscape {
+        println!(
+            "demo: {tag}=landscape trees={} rocks={} water=on mountains=no post={} lights={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms",
+            land.scatter.trees,
+            land.scatter.rocks,
+            landscape_post_chain(&demo.post),
+            demo.lights.len(),
+            frames,
+            sim_time,
+        );
+        return;
+    }
     println!(
         "demo: {tag}={}s reflections={} shadows=ortho({}x{}) particles=embers={} dust={} anim=banner {} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} light_grid={} light_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
         sim_time,
@@ -2356,6 +2894,15 @@ fn print_profiler(profiler: &Profiler) {
 }
 
 fn print_final(demo: &Demo) {
+    if let Some(land) = &demo.landscape {
+        println!(
+            "demo: final landscape trees={} rocks={} water=on peak_scope={:.3}ms",
+            land.scatter.trees,
+            land.scatter.rocks,
+            demo.profiler.peak(),
+        );
+        return;
+    }
     let settled: Vec<String> = demo.settled.iter().map(|z| format!("{z:.1}")).collect();
     let tonemap = match demo.post.tonemap {
         Tonemap::Reinhard => "reinhard",
@@ -2403,11 +2950,13 @@ fn run_frame(
     profiler.begin(s.frame);
     {
         let _upload = ProfileScope::new(&mut profiler, "upload");
-        s.upload_columns(engine);
-        s.upload_banners(engine);
-        s.upload_particles(engine);
-        s.upload_props(engine);
-        s.cull_and_measure(engine);
+        if s.landscape.is_none() {
+            s.upload_columns(engine);
+            s.upload_banners(engine);
+            s.upload_particles(engine);
+            s.upload_props(engine);
+            s.cull_and_measure(engine);
+        }
     }
     let view = s.scene_view(engine);
     let render_ms = {
@@ -2587,6 +3136,9 @@ impl App {
                     Preset::Pool => Preset::Colonnade,
                     Preset::Colonnade => Preset::Wide,
                     Preset::Overlay => Preset::Wide,
+                    // The menu cycles cameras; the landscape scene is a
+                    // CLI-startup choice, like the overlay preset.
+                    Preset::Landscape => Preset::Wide,
                 };
                 self.preset = next;
                 apply_preset(engine, next);

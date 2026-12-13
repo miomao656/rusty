@@ -585,3 +585,77 @@ fn the_reflection_trace_matches_the_capabilities() {
     assert!(samples > 0, "no reflection samples were traced");
     assert!(hits <= samples, "{hits} hits out of {samples} samples");
 }
+
+/// 11. The landscape preset renders a non-black frame and its evidence line
+///     reports the scatter, the water and the full post chain.
+#[test]
+fn landscape_preset_renders_non_black_with_evidence() {
+    let dir = scratch("landscape");
+    let bmp_path = dir.join("land.bmp");
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "90",
+        "--width",
+        "160",
+        "--height",
+        "120",
+        "--preset",
+        "landscape",
+        "--screenshot",
+        bmp_path.to_str().unwrap(),
+    ]);
+    let bmp = read_bmp(&bmp_path);
+    assert_eq!((bmp.width, bmp.height), (160, 120));
+    let mean: u32 = bmp.pixels.iter().map(|&b| u32::from(b)).sum::<u32>() / bmp.pixels.len() as u32;
+    assert!(mean > 8, "the landscape frame is black (mean byte {mean})");
+    let last = stdout
+        .lines()
+        .find(|l| l.contains("demo: final=landscape "))
+        .unwrap_or_else(|| panic!("no landscape final line in:\n{stdout}"));
+    let trees = int_field(last, "trees").expect("no tree count");
+    assert!(trees >= 40, "only {trees} trees: {last}");
+    assert_eq!(field(last, "water"), Some("on"), "water not on: {last}");
+    let post = field(last, "post").expect("no post chain");
+    for name in ["ssao", "ssr", "taa", "dof", "bloom", "fxaa"] {
+        assert!(post.contains(name), "post chain lacks {name}: {post}");
+    }
+    assert!(
+        int_field(last, "lights").is_some(),
+        "no light count in: {last}"
+    );
+    assert_eq!(int_field(last, "frames"), Some(90), "frame count: {last}");
+    assert!(
+        !evidence_lines(&stdout).is_empty(),
+        "no per-second lines in:\n{stdout}"
+    );
+}
+
+/// 12. The landscape preset is deterministic: two identical runs write
+///     byte-identical BMPs.
+#[test]
+fn landscape_is_deterministic() {
+    let dir = scratch("landscape-det");
+    let a = dir.join("a.bmp");
+    let b = dir.join("b.bmp");
+    for path in [&a, &b] {
+        run_checked(&[
+            "--offscreen",
+            "--frames",
+            "60",
+            "--width",
+            "160",
+            "--height",
+            "120",
+            "--preset",
+            "landscape",
+            "--screenshot",
+            path.to_str().unwrap(),
+        ]);
+    }
+    assert_eq!(
+        fs::read(&a).unwrap(),
+        fs::read(&b).unwrap(),
+        "two identical landscape runs differ"
+    );
+}
