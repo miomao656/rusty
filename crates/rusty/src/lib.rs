@@ -28,9 +28,11 @@
 //!   diagnostics, not the render path. The compute foundation
 //!   ([`render::compute`]), the GPU particle simulation
 //!   ([`render::particles::GpuSim`], proven slot-for-slot against the CPU
-//!   reference) and GPU skinning ([`render::anim::GpuSkin`], proven component
-//!   for component against the CPU `skin()` oracle) ship; the remaining
-//!   GPU-driven variants — compute culling, clustered lighting,
+//!   reference), GPU skinning ([`render::anim::GpuSkin`], proven component
+//!   for component against the CPU `skin()` oracle) and GPU culling
+//!   ([`render::cull::GpuCull`], index-set-equal to the CPU frustum test and
+//!   pixel-identical to direct draws; the frame knob is off by default)
+//!   ship; the remaining GPU-driven variants — clustered lighting,
 //!   mesh/task-shader draws — are not implemented; the
 //!   [`crate::render::features`] gate reports them inactive.
 //! - [`physics`] rapier rigid bodies plus the convex brush world for static

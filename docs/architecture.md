@@ -38,20 +38,23 @@ and did the user leave it on — so "active" always means "runs". A feature the
 hardware cannot run reports `wants_but_unsupported`.
 
 `implemented()` is `false` for everything the renderer has not built: ray
-tracing, ray queries, mesh/task shaders, compute culling and clustered
-lighting. TAA ships (velocity-buffer temporal resolve), and so do GPU
-particles and GPU skinning: `render::compute` is the workspace's first
-compute foundation, `GpuSim` mirrors the CPU particle reference step for
-step — the equivalence tests in `tests/coverage_compute.rs` hold the two
-paths to 1e-3 per component — and `anim::GpuSkin` mirrors the CPU `skin()`
-oracle component for component (same weight normalisation, k-ascending blend
-order, homogeneous divide guard and inverse-transpose normal handling; 1e-4
-in the same tests). The frame draw path still skins on the CPU; wiring
-`GpuSkin` in is a later card. The CPU references (cluster grid, meshlet
-clustering, CPU ray traces, CPU particles) exist and are tested, but they are
-diagnostics, not the render path. `fallback_for` is live: ray tracing names
-SSR, and SSR ships, so a gate without ray tracing resolves to the
-screen-space fallback.
+tracing, ray queries, mesh/task shaders and clustered lighting. TAA ships
+(velocity-buffer temporal resolve), and so do GPU particles, GPU skinning and
+GPU culling: `render::compute` is the workspace's first compute foundation,
+`GpuSim` mirrors the CPU particle reference step for step — the equivalence
+tests in `tests/coverage_compute.rs` hold the two paths to 1e-3 per
+component — `anim::GpuSkin` mirrors the CPU `skin()` oracle component for
+component (same weight normalisation, k-ascending blend order, homogeneous
+divide guard and inverse-transpose normal handling; 1e-4 in the same tests),
+and `cull::GpuCull` culls the frame's draws against the camera frustum into
+an indirect draw buffer — index-set-equal to `camera::Frustum::intersects_aabb`
+and pixel-identical to direct draws (`tests/coverage_cull.rs`; the frame
+knob is off by default, so frames stay byte-identical). The frame draw path
+still skins on the CPU; wiring `GpuSkin` in is a later card. The CPU
+references (cluster grid, meshlet clustering, CPU ray traces, CPU particles)
+exist and are tested, but they are diagnostics, not the render path.
+`fallback_for` is live: ray tracing names SSR, and SSR ships, so a gate
+without ray tracing resolves to the screen-space fallback.
 
 Adding a technology is the edits in `features.rs` (a variant, its `requires`,
 its `implemented` flag as it ships, and a `fallback` line if it has a

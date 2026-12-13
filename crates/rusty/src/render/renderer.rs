@@ -16,8 +16,10 @@
 //! The HUD is drawn afterwards by [`crate::render::overlay`].
 
 use crate::asset::texture::{TexId, TextureData};
-use crate::math::{Mat4, Vec2, Vec3};
+use crate::engine::Capabilities;
+use crate::math::{Aabb, Mat4, Vec2, Vec3};
 use crate::render::backend::{Camera, Gpu};
+use crate::render::cull::{self, MAX_CULL_DRAWS, world_bounds};
 use crate::render::mesh::{GpuMesh, Vertex, vertex_layout};
 use crate::render::post::taa_jitter_offset;
 use crate::render::sky::{SkySettings, build_irradiance, build_prefiltered};
@@ -551,6 +553,21 @@ pub struct Renderer {
     last_vp: Option<Mat4>,
     /// The previous frame's `SceneView::time`, for the velocity dt.
     last_time: f32,
+    /// The GPU frustum cull pass: a compute pass that tests the frame's
+    /// draws against the camera frustum and writes one indirect draw record
+    /// per draw slot (`render::cull`).
+    pub cull: cull::GpuCull,
+    /// Whether the scene and depth passes draw through the cull pass's
+    /// indirect records. Off by default, so frames stay byte-identical to
+    /// the pre-culling path. `Feature::GpuCulling` reports the feature as
+    /// shipped (implemented, active where compute exists); this knob is what
+    /// turns the pass on.
+    pub cull_enabled: bool,
+    /// Whether the adapter supports indirect execution; without it the knob
+    /// degrades to direct draws (the engine never fails a frame over it).
+    cull_supported: bool,
+    /// CPU scratch for the per-frame cull input.
+    cull_scratch: Vec<(Aabb, u32)>,
     /// Whether the temporal resolve runs. Mirrors `PostSettings::taa_enabled`;
     /// off by default, so the pre-TAA frame stays the baseline.
     pub taa_enabled: bool,
@@ -693,6 +710,16 @@ impl Renderer {
         } else {
             None
         };
+
+        // The cull pass: capabilities from the adapter (the workgroup clamp)
+        // and the indirect-execution check the knob degrades on.
+        let caps = Capabilities::from_gpu(&gpu);
+        let cull_supported = gpu
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
+        let cull = cull::GpuCull::new(&device, &_queue, &caps);
 
         // ---- textures ----------------------------------------------------
         let mut materials = Vec::new();
@@ -2217,6 +2244,10 @@ impl Renderer {
             prev_draws: Vec::new(),
             last_vp: None,
             last_time: 0.0,
+            cull,
+            cull_enabled: false,
+            cull_supported,
+            cull_scratch: Vec::new(),
             taa_enabled: false,
             taa_jitter: 1.0,
             taa_frame: 0,
@@ -3323,6 +3354,26 @@ impl Renderer {
             label: Some("frame encoder"),
         });
 
+        // ---- GPU culling (knob, default off) ------------------------------
+        // The cull compute runs in the frame encoder before the scene pass:
+        // per-draw world AABBs against the six frustum planes, visible draws
+        // getting their indirect record. Culled draws get zero records and
+        // draw nothing. Shadow draws are never culled (the shadow fit box
+        // already bounds them) and draws past MAX_CULL_DRAWS fall back to
+        // direct draws — the pass never culls what it did not test.
+        let culling = self.cull_enabled && self.cull_supported;
+        if culling && !view.draws.is_empty() {
+            self.cull_scratch.clear();
+            for draw in view.draws.iter().take(MAX_CULL_DRAWS) {
+                let (bounds, index_count) = match self.meshes.get(draw.mesh as usize) {
+                    Some(mesh) => (world_bounds(&mesh.bounds, draw.model), mesh.index_count),
+                    None => (Aabb::empty(), 0),
+                };
+                self.cull_scratch.push((bounds, index_count));
+            }
+            self.cull.record(&mut encoder, vp, &self.cull_scratch);
+        }
+
         // ---- pass 1: shadow map -------------------------------------------
         {
             {
@@ -3388,7 +3439,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.depth_pipeline);
             pass.set_bind_group(0, &self.global_bind_group, &[]);
-            for draw in view.draws.iter() {
+            for (i, draw) in view.draws.iter().enumerate() {
                 let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
                     continue;
                 };
@@ -3397,7 +3448,15 @@ impl Renderer {
                 }
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                if culling && i < MAX_CULL_DRAWS {
+                    pass.multi_draw_indexed_indirect(
+                        self.cull.args_buffer(),
+                        i as u64 * std::mem::size_of::<cull::CullArgs>() as u64,
+                        1,
+                    );
+                } else {
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                }
             }
         }
 
@@ -3518,7 +3577,15 @@ impl Renderer {
                 );
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                if culling && i < MAX_CULL_DRAWS {
+                    pass.multi_draw_indexed_indirect(
+                        self.cull.args_buffer(),
+                        i as u64 * std::mem::size_of::<cull::CullArgs>() as u64,
+                        1,
+                    );
+                } else {
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                }
             }
         }
 

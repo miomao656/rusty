@@ -123,7 +123,8 @@ impl Feature {
             // Compute is assumed everywhere wgpu runs; these report what the
             // hardware could do. Most of them are not implemented in the
             // renderer yet — `implemented` is what keeps the gate from
-            // claiming them (GPU particles and skinning ship; see below).
+            // claiming them (GPU particles, skinning and culling ship; see
+            // below).
             Feature::GpuCulling
             | Feature::ClusteredLighting
             | Feature::GpuParticles
@@ -147,8 +148,9 @@ impl Feature {
     ///
     /// `requires` answers "could the hardware run it"; this answers "does the
     /// code run it". The two diverge for everything the renderer has not
-    /// implemented — the compute paths are the particle simulation and
-    /// skinning, and the ray-tracing and mesh-shader paths are absent.
+    /// implemented — the compute paths are the particle simulation, skinning
+    /// and frustum culling, and the ray-tracing and mesh-shader paths are
+    /// absent.
     /// [`FeatureGate::active`] folds this in, so the gate never claims a
     /// technology that cannot run. Flip these to `true` as each technology
     /// ships.
@@ -163,7 +165,10 @@ impl Feature {
             // these are real CPU-side subsystems. GPU particles and GPU
             // skinning ship on the compute foundation: both are proven
             // against their CPU references (rendering integration is a later
-            // card).
+            // card). GPU culling ships on the same foundation and is wired
+            // into the frame path behind a knob that is off by default: the
+            // compute pass is proven index-set-equal to the CPU frustum test
+            // and pixel-identical to direct draws (`render::cull`).
             Feature::Bloom
             | Feature::Exposure
             | Feature::Fxaa
@@ -172,18 +177,19 @@ impl Feature {
             | Feature::Ssr
             | Feature::Taa
             | Feature::GpuParticles
-            | Feature::GpuSkinning => true,
+            | Feature::GpuSkinning
+            | Feature::GpuCulling => true,
             Feature::HotReload | Feature::Physics | Feature::Audio => true,
             Feature::GltfImport | Feature::Overlay => true,
             // Hardware paths the renderer does not implement: no RT pipeline,
             // no mesh/task shaders, and no compute paths beyond the particle
-            // simulation and skinning. The CPU references (cluster grid,
-            // meshlet clustering, CPU ray traces, CPU particles) exist and
-            // are tested, but they are diagnostics, not the rendering path.
+            // simulation, skinning and culling. The CPU references (cluster
+            // grid, meshlet clustering, CPU ray traces, CPU particles) exist
+            // and are tested, but they are diagnostics, not the rendering
+            // path.
             Feature::RayTracing
             | Feature::RayQuery
             | Feature::MeshShaders
-            | Feature::GpuCulling
             | Feature::ClusteredLighting => false,
         }
     }
@@ -342,9 +348,12 @@ mod tests {
         // GPU skinning ships on the compute foundation too: supported and
         // active where compute exists.
         assert!(gate2.active(Feature::GpuSkinning));
-        // The remaining unimplemented GPU features stay inactive even where
-        // compute exists.
-        assert!(!gate2.active(Feature::GpuCulling));
+        // GPU culling ships on the compute foundation too: supported and
+        // active where compute exists (the frame knob is off by default —
+        // the gate reports what the engine ships, not what a frame runs).
+        assert!(gate2.active(Feature::GpuCulling));
+        // Clustered lighting is the remaining unimplemented GPU feature:
+        // inactive even where compute exists.
         assert!(!gate2.active(Feature::ClusteredLighting));
         // TAA ships: it needs nothing from the hardware, so even the poor
         // gate reports it active.

@@ -329,7 +329,7 @@ impl Engine {
 }
 
 impl Capabilities {
-    fn from_gpu(gpu: &Gpu) -> Capabilities {
+    pub(crate) fn from_gpu(gpu: &Gpu) -> Capabilities {
         let features = gpu.adapter.features();
         let limits = gpu.adapter.limits();
         Capabilities {

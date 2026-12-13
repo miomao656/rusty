@@ -7,6 +7,23 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **GPU culling.** `render/shaders/cull.wgsl` + `cull::GpuCull` cull the
+  frame's draws against the camera frustum in a compute pass: each draw's
+  world AABB (mesh bounds × model matrix) against the six planes
+  `Frustum::from_view_proj` extracts, positive-vertex test and inclusive edge
+  identical to the CPU `Frustum::intersects_aabb`. Visible draws get a
+  `DrawIndexedIndirectArgs` record (`index_count, 1, 0, 0, 0` — wgpu 31's
+  five-u32 layout, not the four the task card assumed) and the scene/depth
+  passes issue them through `multi_draw_indexed_indirect`; culled draws get
+  zero records and draw nothing. The visible set is index-set-equal to the
+  CPU frustum test and the indirect frame is pixel-identical to the direct
+  one (`tests/coverage_cull.rs`: cull≡CPU, indirect≡direct, culled-draws-
+  contribute-nothing). Records are fixed-slot per draw, not compacted — a
+  compacted list would need GPU-driven state grouping; the rationale is in
+  the module doc. The `Renderer::cull_enabled` knob is off by default, so
+  frames stay byte-identical; shadow draws are not culled.
+  `Feature::GpuCulling` flips to implemented and the gate lists moved;
+  `requires()` stays `caps.compute`.
 - **GPU skinning.** `render/shaders/skin.wgsl` + `anim::GpuSkin` run the CPU
   `skin()`'s exact scheme as a compute pass: weights normalised over the
   bones that exist, the bone matrices blended element-wise in k order, the

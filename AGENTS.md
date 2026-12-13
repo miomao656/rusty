@@ -114,14 +114,14 @@ gates under `xvfb-run` with lavapipe; it does **not** wipe
 - **`Renderer::scene_view` is a stub** (empty view, fixed sun/fog). Real
   consumers build their own `SceneView` and call `Engine::render_view`.
 - **Feature system:** every optional technology is a `Feature` variant behind
-  `FeatureGate` (`render/features.rs`). Implemented today (13): Bloom,
-  Exposure, Fxaa, Dof, Ssao, Ssr, Taa, GpuParticles, HotReload, Physics,
-  Audio, GltfImport, Overlay. Unimplemented (6): RayTracing, RayQuery,
-  MeshShaders, GpuCulling, ClusteredLighting, GpuSkinning. The CPU
-  references (cluster grid, meshlets, CPU ray traces, CPU particles) are
-  **diagnostics, not the rendering path**. Compute exists since P7a
-  (`render/compute.rs` + `shaders/particles.wgsl`: GPU≡CPU-verified
-  particle sim; the first compute pipelines in the workspace).
+  `FeatureGate` (`render/features.rs`). Implemented today (15): Bloom,
+  Exposure, Fxaa, Dof, Ssao, Ssr, Taa, GpuParticles, GpuSkinning,
+  GpuCulling, HotReload, Physics, Audio, GltfImport, Overlay.
+  Unimplemented (4): RayTracing, RayQuery, MeshShaders, ClusteredLighting.
+  The CPU references (cluster grid, meshlets, CPU ray traces, CPU particles)
+  are **diagnostics, not the rendering path**. Compute since P7a
+  (`render/compute.rs` + `shaders/particles.wgsl`, `skin.wgsl`, `cull.wgsl`:
+  GPU≡CPU-verified particle sim, skinning and frustum cull).
 - **Adding a technology** = new `Feature` variant + `requires()` + optional
   `fallback()`; every caller already asks `FeatureGate::active`. See
   `CONTRIBUTING.md` for the full seam recipes.

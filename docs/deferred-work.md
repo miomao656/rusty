@@ -93,10 +93,16 @@ baseline changed** — statistics/non-black checks only from here.
 dispatch, readback) and shipped **GPU particles** proven ≡ the CPU reference;
 `shaders/skin.wgsl` + `anim.rs::GpuSkin` (P7c) shipped **GPU skinning** proven
 ≡ the CPU `skin()` oracle (skeleton + per-vertex weights already existed —
-the "no joint representation" note below was wrong). Remaining:
+the "no joint representation" note below was wrong); `shaders/cull.wgsl` +
+`cull.rs::GpuCull` shipped **GPU culling** — the frame's draws culled against
+the camera frustum into per-draw indirect records, index-set-equal to the CPU
+frustum test and pixel-identical to direct draws (frame knob off by default;
+per-draw granularity, shadow draws not culled, fixed-slot records rather than
+a compacted list — the rationale is in the module doc). Remaining:
 
-- **GPU culling** — compute cull against the frustum + occlusion, feed an
-  indirect draw buffer. The CPU `meshlet::cull_clusters` is the reference.
+- **GPU culling, occlusion half** — the frustum half shipped above; occlusion
+  culling (hardware queries or a depth-based pass) is still open. The CPU
+  `meshlet::cull_clusters` is the per-cluster reference.
 - **Clustered lighting** — the cluster grid exists (`light_grid=4096` in the
   demo evidence) but is a CPU diagnostic; the lighting path would read cluster
   light lists instead of the current 16-light uniform block. This one also
@@ -179,7 +185,7 @@ Slots in anywhere — it is mechanical, not creative.
 
 ## Recommended order
 
-1. **Compute foundation → particles → skinning → culling → clustered lighting.**
+1. **Compute foundation → particles → skinning → culling — all shipped; clustered lighting is the remaining compute lane.**
 2. **RT / mesh shaders** — verify wgpu 31 RT support first.
 3. **Seam refactor** — anywhere; mechanical.
 
