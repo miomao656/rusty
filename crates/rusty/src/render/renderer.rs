@@ -79,6 +79,11 @@ pub struct Material {
     /// [`Material::splat`] and registered with
     /// [`Renderer::add_splat_material`], which uploads the weights texture.
     pub splat: Option<SplatSpec>,
+    /// Wind sway `(enabled, amplitude, frequency, pad)`, uploaded to
+    /// [`MaterialUniform::wind`]. Zero is off — the scene shader's
+    /// flag-off branch leaves the vertex path byte-identical. Set through
+    /// [`Material::wind`].
+    pub wind: [f32; 4],
 }
 
 impl Material {
@@ -91,6 +96,7 @@ impl Material {
             emissive: 0.0,
             alpha: 1.0,
             splat: None,
+            wind: [0.0; 4],
         }
     }
 
@@ -127,6 +133,19 @@ impl Material {
     #[must_use]
     pub fn splat(mut self, spec: SplatSpec) -> Material {
         self.splat = Some(spec);
+        self
+    }
+
+    /// Flag-gated wind sway for vegetation-like materials: the scene
+    /// shader's vertex stage offsets the vertex by
+    /// `amplitude · sin(time·frequency + hash(world_pos))` while the flag
+    /// is on. `amplitude` is in world ups and carries the height factor
+    /// (grass sways more than trees); `frequency` is in Hz. Off by
+    /// default — the flag-off path is byte-identical to the pre-wind
+    /// shader.
+    #[must_use]
+    pub fn wind(mut self, amplitude: f32, frequency: f32) -> Material {
+        self.wind = [1.0, amplitude, frequency, 0.0];
         self
     }
 }
@@ -220,6 +239,8 @@ pub struct MaterialUniform {
     pub params: [f32; 4],
     pub splat_flag: f32,
     pub _pad: [f32; 3],
+    /// Wind sway `(enabled, amplitude, frequency, pad)`; zero is off.
+    pub wind: [f32; 4],
 }
 
 /// Splat layer block, mirrored in WGSL: the four layer tints plus the layer
@@ -667,6 +688,10 @@ pub struct QualityKnobs {
 pub struct Renderer {
     pub gpu: Gpu,
     pub scene_pipeline: wgpu::RenderPipeline,
+    /// The wind-sway variant of `scene_pipeline` (same state, the
+    /// `scene_wind.wgsl` vertex stage): routed per draw for materials whose
+    /// `wind` flag is on.
+    pub scene_wind_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
     pub sky_pipeline: wgpu::RenderPipeline,
     pub composite_pipeline: wgpu::RenderPipeline,
@@ -1008,6 +1033,7 @@ impl Renderer {
                 params: [0.85, 0.0, 0.0, 1.0],
                 splat_flag: 0.0,
                 _pad: [0.0; 3],
+                wind: [0.0; 4],
             };
             let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("material params"),
@@ -1237,7 +1263,8 @@ impl Renderer {
         // block, then the terrain splat slots — four (albedo, normal) layer
         // textures, the weights texture and the layer block. Plain materials
         // bind dummy views in the splat slots; the flag in the parameter
-        // block gates every splat sample.
+        // block gates every splat sample. The parameter block is the one
+        // entry the vertex stage also reads (the wind flag).
         let mut material_entries = vec![
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -1267,7 +1294,9 @@ impl Renderer {
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                // The vertex stage reads `material.wind` (the flag-gated
+                // vegetation sway); the fragment stage reads the rest.
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -1672,79 +1701,100 @@ impl Renderer {
                 "shaders/scene.wgsl"
             ))),
         });
-        let scene_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("scene"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("scene layout"),
-                    bind_group_layouts: &[
-                        Some(&global_layout),
-                        Some(&material_layout),
-                        Some(&velocity_layout),
-                    ],
-                    immediate_size: 0,
-                }),
-            ),
-            vertex: wgpu::VertexState {
-                module: &scene_module,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(vertex_layout())],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &scene_module,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::SrcAlpha,
-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
-                            },
+        // The scene pipeline is built through a closure so the wind-sway
+        // variant (`scene_wind.wgsl` — identical to `scene.wgsl` except for
+        // the flag-gated vertex sway) shares every layout, target, blend,
+        // depth and MSAA state: off-flag draws keep the untouched scene
+        // shader, so their frames stay byte-identical by construction.
+        let make_scene_pipeline =
+            |module: &wgpu::ShaderModule, label: &'static str| -> wgpu::RenderPipeline {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(
+                        &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                            label: Some(label),
+                            bind_group_layouts: &[
+                                Some(&global_layout),
+                                Some(&material_layout),
+                                Some(&velocity_layout),
+                            ],
+                            immediate_size: 0,
                         }),
-                        write_mask: wgpu::ColorWrites::ALL,
+                    ),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some("vs_main"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        buffers: &[Some(vertex_layout())],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        entry_point: Some("fs_main"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        targets: &[
+                            Some(wgpu::ColorTargetState {
+                                format: wgpu::TextureFormat::Rgba16Float,
+                                blend: Some(wgpu::BlendState {
+                                    color: wgpu::BlendComponent {
+                                        src_factor: wgpu::BlendFactor::SrcAlpha,
+                                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                        operation: wgpu::BlendOperation::Add,
+                                    },
+                                    alpha: wgpu::BlendComponent {
+                                        src_factor: wgpu::BlendFactor::One,
+                                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                        operation: wgpu::BlendOperation::Add,
+                                    },
+                                }),
+                                write_mask: wgpu::ColorWrites::ALL,
+                            }),
+                            Some(wgpu::ColorTargetState {
+                                // The velocity attachment: written unblended,
+                                // resolved to the single-sample velocity buffer.
+                                format: wgpu::TextureFormat::Rg16Float,
+                                blend: None,
+                                write_mask: wgpu::ColorWrites::ALL,
+                            }),
+                        ],
                     }),
-                    Some(wgpu::ColorTargetState {
-                        // The velocity attachment: written unblended, resolved
-                        // to the single-sample velocity buffer.
-                        format: wgpu::TextureFormat::Rg16Float,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: Some(wgpu::Face::Back),
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: gpu.depth_format,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
                     }),
-                ],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: gpu.depth_format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: gpu.msaa_samples,
-                mask: !0,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: pipeline_cache.as_ref(),
+                    multisample: wgpu::MultisampleState {
+                        count: gpu.msaa_samples,
+                        mask: !0,
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: pipeline_cache.as_ref(),
+                })
+            };
+        let scene_pipeline = make_scene_pipeline(&scene_module, "scene");
+        // The wind-sway variant: routed per draw below, only for materials
+        // whose `wind` flag is on.
+        let scene_wind_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("scene wind shaders"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "shaders/scene_wind.wgsl"
+            ))),
         });
+        let scene_wind_pipeline = make_scene_pipeline(&scene_wind_module, "scene wind");
         // The depth-resolve pre-pass: the scene's vertex stage with no
         // fragment stage and no colour targets, writing single-sample depth.
         // The scene's vertices are already world-space, so the pre-pass needs
-        // only the camera/light globals — no material bindings.
+        // only the camera/light globals — no material bindings. Wind draws
+        // resolve their depth unswayed (the pre-pass runs the untouched
+        // `scene.wgsl` vertex stage); at vegetation amplitudes the mismatch
+        // is sub-pixel.
         let depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("depth resolve"),
             layout: Some(
@@ -2516,6 +2566,7 @@ impl Renderer {
         let mut renderer = Renderer {
             gpu,
             scene_pipeline,
+            scene_wind_pipeline,
             shadow_pipeline,
             sky_pipeline,
             composite_pipeline,
@@ -2685,6 +2736,7 @@ impl Renderer {
             params: [def.roughness, def.metallic, def.emissive, def.alpha],
             splat_flag: 0.0,
             _pad: [0.0; 3],
+            wind: def.wind,
         };
         let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material params"),
@@ -2723,6 +2775,7 @@ impl Renderer {
             params: [def.roughness, def.metallic, def.emissive, def.alpha],
             splat_flag: if def.splat.is_some() { 1.0 } else { 0.0 },
             _pad: [0.0; 3],
+            wind: def.wind,
         };
         self.gpu
             .queue
@@ -2748,6 +2801,7 @@ impl Renderer {
             params: [def.roughness, def.metallic, def.emissive, def.alpha],
             splat_flag: 1.0,
             _pad: [0.0; 3],
+            wind: def.wind,
         };
         let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material params"),
@@ -4066,7 +4120,6 @@ impl Renderer {
             pass.set_pipeline(&self.sky_pipeline);
             pass.set_bind_group(0, &self.sky_bind_group, &[]);
             pass.draw(0..3, 0..1);
-            pass.set_pipeline(&self.scene_pipeline);
             pass.set_bind_group(0, &self.global_bind_group, &[]);
             for (i, draw) in view.draws.iter().enumerate() {
                 let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
@@ -4075,6 +4128,15 @@ impl Renderer {
                 let Some(material) = self.materials.get(draw.material as usize) else {
                     continue;
                 };
+                // Wind-flagged draws go through the sway pipeline; every
+                // other draw keeps the untouched scene pipeline, so a frame
+                // with no wind material is byte-identical to the pre-wind
+                // path.
+                pass.set_pipeline(if material.def.wind[0] > 0.5 {
+                    &self.scene_wind_pipeline
+                } else {
+                    &self.scene_pipeline
+                });
                 pass.set_bind_group(
                     1,
                     material.bind_group.as_ref().expect("material bind group"),
@@ -4627,8 +4689,9 @@ mod tests {
         // Three mat4s + camera/sun/fog/time_res + light_count + prev_view_proj.
         assert_eq!(std::mem::size_of::<CameraUniform>(), 336);
         assert_eq!(std::mem::size_of::<LightBlockUniform>(), 64 + 16 * 32);
-        // tint vec4 + roughness/metallic/emissive/alpha + splat_flag + 3 pads.
-        assert_eq!(std::mem::size_of::<MaterialUniform>(), 48);
+        // tint vec4 + roughness/metallic/emissive/alpha + splat_flag + 3 pads
+        // + wind vec4 (the vegetation wind hook; 64 bytes, 16-aligned).
+        assert_eq!(std::mem::size_of::<MaterialUniform>(), 64);
         // Four tint vec4s + uv_scale + 3 pads.
         assert_eq!(std::mem::size_of::<SplatUniform>(), 80);
         // mat4 + camera, sun, fog, time_res, zenith, horizon, ground,

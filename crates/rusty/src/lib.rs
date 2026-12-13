@@ -48,6 +48,12 @@
 //!   shared-vertex mesh output for the renderer. The renderer's splat path
 //!   (`Material::splat` + `Renderer::add_splat_material`) draws it with four
 //!   blended, normal-mapped layers from a CPU-generated weights texture.
+//! - [`vegetation`] seeded procedural scatter over a [`terrain::Heightfield`]:
+//!   tree/grass/rock instance plans honouring height, slope and water-line
+//!   rules, merged world-space meshes per kind for the renderer (no
+//!   instancing seam exists — transforms bake at build time), and the
+//!   flag-gated wind-sway hook ([`render::renderer::Material::wind`], off by
+//!   default) the scene shader's vertex stage reads.
 //! - [`audio`] a cpal mixer over a synthesised sound bank.
 //! - [`jobs`], [`time`], [`input`] the supporting systems.
 //!
@@ -73,6 +79,7 @@ pub mod scene;
 pub mod settings;
 pub mod terrain;
 pub mod time;
+pub mod vegetation;
 
 pub use crate::engine::Engine;
 pub use crate::player::PlayerController;

@@ -7,6 +7,34 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **`rusty::vegetation` — engine-level procedural vegetation.** A seeded
+  scatter of trees, grass clumps and rocks over a `terrain::Heightfield`:
+  `VegetationPlan::generate(hf, cfg)` is pure (same seed → bit-equal
+  instances; different seed → different), rejects instances below the water
+  line, over the slope thresholds (`tree_slope_max` 0.35, `grass_slope_max`
+  0.55) or inside the configured plaza/lake exclusions, and caps counts at
+  their targets after `40 × target` attempts. `build_meshes()` bakes the
+  plan into one world-space `MeshBuilder` per kind (trunk box + 1–2 canopy
+  icos; crossed double-sided quads; seated icos) — merged meshes, not
+  instances: the renderer has no instancing seam and the scene shader
+  ignores `Draw::model`, so transforms bake at build time. Drawing adds a
+  flag-gated wind sway: `Material::wind(amplitude, frequency)` sets a new
+  `MaterialUniform::wind` vec4 (block 48 → 64 bytes, both size tests
+  updated), and the renderer routes wind-flagged draws through
+  `scene_wind.wgsl` — a copy of the scene shader whose vertex stage offsets
+  the vertex by `amplitude·sin(time·freq + hash(world_pos))`, the amplitude
+  carrying the height factor (grass > trees). The default scene shader is
+  byte-identical, so off-flag frames are untouched by construction (a
+  first attempt that branched inside `scene.wgsl` itself perturbed off-flag
+  frames by ±1–8/255 on the Metal backend — compilation of the added math
+  is not pixel-neutral, hence the separate module). Shadows do not sway
+  (documented trade). Tests: `vegetation.rs` (5) — determinism, rules and
+  counts on a real heightfield, mesh determinism, zero targets, hostile
+  config; `coverage_vegetation.rs` (4) — plan determinism through the
+  public API, terrain rules, wind-off byte-identity (including zero
+  amplitude ≡ off) and wind-on pixel delta; the demo landscape preset now
+  draws the module's three meshes and reports `veg=trees/G rocks/R grass=N`
+  (demo-local scatter removed).
 - **Public offscreen render + capture API.** `Renderer::render_offscreen(view,
   size)` renders any `SceneView` at an arbitrary size without a surface and
   returns RGBA8 bytes, top row first: it resizes the renderer (each component

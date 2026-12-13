@@ -587,7 +587,8 @@ fn the_reflection_trace_matches_the_capabilities() {
 }
 
 /// 11. The landscape preset renders a non-black frame and its evidence line
-///     reports the scatter, the water and the full post chain.
+///     reports the vegetation counts from the `rusty::vegetation` module,
+///     the water and the full post chain.
 #[test]
 fn landscape_preset_renders_non_black_with_evidence() {
     let dir = scratch("landscape");
@@ -613,8 +614,16 @@ fn landscape_preset_renders_non_black_with_evidence() {
         .lines()
         .find(|l| l.contains("demo: final=landscape "))
         .unwrap_or_else(|| panic!("no landscape final line in:\n{stdout}"));
+    assert!(
+        field(last, "veg").is_some(),
+        "no vegetation evidence in: {last}"
+    );
     let trees = int_field(last, "trees").expect("no tree count");
     assert!(trees >= 40, "only {trees} trees: {last}");
+    let rocks = int_field(last, "rocks").expect("no rock count");
+    assert!(rocks >= 16, "only {rocks} rocks: {last}");
+    let grass = int_field(last, "grass").expect("no grass count");
+    assert!(grass >= 300, "only {grass} grass clumps: {last}");
     assert_eq!(field(last, "water"), Some("on"), "water not on: {last}");
     let post = field(last, "post").expect("no post chain");
     for name in ["ssao", "ssr", "taa", "dof", "bloom", "fxaa"] {

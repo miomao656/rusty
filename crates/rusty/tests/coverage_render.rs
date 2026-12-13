@@ -2002,12 +2002,19 @@ fn splat_texture_binding_layout_is_valid() {
 }
 
 /// The scene uniform blocks keep their WGSL-mirrored sizes: the material
-/// block carries the splat flag, the splat block the four layer tints and
-/// the uv scale.
+/// block carries the splat flag and the wind vec4 (the vegetation sway —
+/// tint + params + flag + 3 pads + wind, 64 bytes), the splat block the
+/// four layer tints and the uv scale.
 #[test]
 fn scene_uniform_sizes_still_match_wgsl() {
     assert_eq!(
         std::mem::size_of::<rusty::render::renderer::MaterialUniform>(),
+        64
+    );
+    // The wind vec4 mirrors `MaterialParams::wind` in scene.wgsl: it starts
+    // right after the three pads, at byte 48.
+    assert_eq!(
+        std::mem::offset_of!(rusty::render::renderer::MaterialUniform, wind),
         48
     );
     assert_eq!(
