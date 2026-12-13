@@ -7,6 +7,21 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Compute foundation + GPU particle simulation.** `render::compute` is the
+  workspace's first compute infrastructure: a workgroup-size helper clamped to
+  `Capabilities::max_compute_workgroup_size` (baked into the shader source,
+  since `@workgroup_size` is compile-time), storage/uniform buffer helpers, a
+  dispatch wrapper and a synchronous copy→`map_async` readback.
+  `shaders/particles.wgsl` runs the CPU reference's exact scheme — gravity,
+  then drag, then position; ring-buffer emission with the same xorshift64
+  stream, cursor and accumulator — across two compute passes per step
+  (`integrate`, then `emit`); emission and kill are in-shader, no CPU
+  compaction. `GpuSim` (new/emit/step/positions/velocities/alive) is proven
+  equivalent to `ParticleSim` within 1e-3 per component over 120 steps,
+  deterministic across runs, and recycles dead slots without unbounded growth
+  (`tests/coverage_compute.rs`). `Feature::GpuParticles` flips to implemented
+  and the gate lists moved; rendering integration is a later card — this ships
+  the sim + readback only.
 - **Temporal antialiasing (TAA).** The scene pass writes a velocity buffer
   (screen-space motion vectors, `Rg16Float`, MSAA-resolved): every draw
   carries a CPU-computed translation delta (world units/s + dt) through a

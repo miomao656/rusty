@@ -1,11 +1,23 @@
 //! GPU compute particles, with a CPU mirror of the same simulation.
 //!
-//! [`ParticleSim`] is the reference implementation: the compute shader runs the
-//! same integration (gravity, then drag, then position, then a size ramp over
-//! the lifetime) over a ring buffer of `max_particles` slots, so a CPU-side
-//! emitter and the GPU path agree on where a particle ends up.
+//! [`ParticleSim`] is the reference implementation and [`GpuSim`] runs the
+//! same scheme on the GPU: gravity, then drag, then position, over a ring
+//! buffer of `max_particles` slots, with emission and kill in-shader and the
+//! xorshift64 stream, the ring cursor and the emission accumulator owned by
+//! the shader. A GPU run and a CPU run from the same seed agree slot for
+//! slot — the equivalence tests in `tests/coverage_compute.rs` hold the two
+//! paths to 1e-3 per component — so the CPU reference stays the oracle the
+//! GPU path is measured against.
+//!
+//! `GpuSim` is not wired into rendering yet: it ships the simulation and the
+//! readback seam ([`GpuSim::positions`] / [`GpuSim::velocities`] /
+//! [`GpuSim::alive`]); the draw path is a later card.
 
+use crate::engine::Capabilities;
 use crate::math::{Vec3, lerp};
+use crate::render::compute;
+use bytemuck::{Pod, Zeroable};
+use wgpu::util::DeviceExt;
 
 /// Every knob the particle system exposes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -229,6 +241,307 @@ impl ParticleSim {
     }
 }
 
+/// The xorshift64 seed the GPU sim starts from — the CPU reference's seed,
+/// so both paths draw the same random sequence. Asserted against
+/// [`ParticleSim`] by the unit tests below.
+const GPU_PARTICLE_RNG_SEED: u64 = 0x2545_F491_4F6C_DD1D;
+
+/// The per-step parameter block, mirrored by `ParticleUniform` in
+/// `shaders/particles.wgsl`: six `vec4`s, 96 bytes, no implicit padding
+/// (asserted by `uniform_layouts_match_the_wgsl_blocks`).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ParticleUniform {
+    emitter_origin: [f32; 4],
+    emitter_direction: [f32; 4],
+    /// xyz gravity, w drag.
+    gravity: [f32; 4],
+    /// dt, emit rate, lifetime, spread.
+    timing: [f32; 4],
+    /// speed, size start, size end, pad.
+    motion: [f32; 4],
+    /// max particles, armed, burst, pad.
+    counts: [u32; 4],
+}
+
+/// The emission bookkeeping the shader owns: the ring cursor, the fractional
+/// emission debt and the xorshift64 stream state. Mirrored by
+/// `EmissionState` in the shader (16 bytes, `rng` at offset 8).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct EmissionState {
+    cursor: u32,
+    emit_accum: f32,
+    rng: u64,
+}
+
+/// The GPU particle simulation: [`ParticleSim`]'s scheme executed by
+/// `shaders/particles.wgsl` over one storage buffer.
+///
+/// Layout: two `vec4`s per slot — `pos_life` (xyz position, w remaining
+/// life) and `vel_max_life` (xyz velocity, w max life). A slot with life
+/// `<= 0` is dead and reads back as all zeros, exactly like
+/// [`CpuParticle::dead`]; the size ramp is derived from life/max life at
+/// draw time (a later card), so no size field is stored. Emission and kill
+/// happen in-shader; the CPU never compacts.
+///
+/// One step runs two compute passes in the CPU's order — `integrate` (one
+/// invocation per slot) then `emit` (the burst or the armed continuous
+/// emission) — so the two paths agree slot for slot.
+pub struct GpuSim {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    max_particles: u32,
+    workgroup: u32,
+    particles: wgpu::Buffer,
+    uniform: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    integrate: wgpu::ComputePipeline,
+    emit: wgpu::ComputePipeline,
+    /// The parameter block staged for the next `queue.write_buffer`.
+    params: ParticleUniform,
+    /// Last readback snapshot; `None` once the sim has advanced.
+    cache: Option<Vec<u8>>,
+}
+
+impl GpuSim {
+    /// Build the simulation: buffers, bind group and the two pipelines.
+    /// `caps` supplies the adapter workgroup maximum that
+    /// [`compute::compute_workgroup_size`] clamps the shader's
+    /// `@workgroup_size` with.
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        caps: &Capabilities,
+        settings: ParticleSettings,
+    ) -> GpuSim {
+        let max_particles = settings.max_particles.max(1);
+        let workgroup = compute::compute_workgroup_size(caps.max_compute_workgroup_size);
+        let particles =
+            compute::storage_buffer(device, u64::from(max_particles) * 32, "particle state");
+        let state = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("emission state"),
+            contents: bytemuck::bytes_of(&EmissionState {
+                cursor: 0,
+                emit_accum: 0.0,
+                rng: GPU_PARTICLE_RNG_SEED,
+            }),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+        });
+        let uniform = compute::uniform_buffer(device, 96, "particle params");
+        let mut params = ParticleUniform::zeroed();
+        params.counts[0] = max_particles;
+        // Static settings from the config; dt and burst are written per call.
+        params.gravity = [
+            settings.gravity.x,
+            settings.gravity.y,
+            settings.gravity.z,
+            settings.drag,
+        ];
+        params.timing = [0.0, settings.emit_rate, settings.lifetime, settings.spread];
+        params.motion = [settings.speed, settings.size_start, settings.size_end, 0.0];
+        queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
+
+        let storage_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("particle layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                storage_entry(1),
+                storage_entry(2),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("particle pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("particle bind group"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: particles.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: state.as_entire_binding(),
+                },
+            ],
+        });
+        // The workgroup edge is baked into the source: `@workgroup_size` is
+        // fixed at compile time and the adapter may cap it below 64.
+        let source = include_str!("shaders/particles.wgsl")
+            .replace("@WORKGROUP_SIZE@", &workgroup.to_string());
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("particle compute"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(source)),
+        });
+        let pipeline = |label: &'static str, entry: &'static str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            })
+        };
+        let integrate = pipeline("particle integrate", "integrate");
+        let emit = pipeline("particle emit", "emit");
+        GpuSim {
+            device: device.clone(),
+            queue: queue.clone(),
+            max_particles,
+            workgroup,
+            particles,
+            uniform,
+            bind_group,
+            integrate,
+            emit,
+            params,
+            cache: None,
+        }
+    }
+
+    /// Emit `count` particles from `origin` along `direction`, arming the
+    /// continuous emission the way [`ParticleSim::emit`] arms it. The spawn
+    /// runs on the GPU (burst mode), so the RNG stream and the ring cursor
+    /// stay shader-owned. A zero count arms without spawning, like the CPU.
+    pub fn emit(&mut self, origin: Vec3, direction: Vec3, count: u32) {
+        self.params.emitter_origin = [origin.x, origin.y, origin.z, 0.0];
+        self.params.emitter_direction = [direction.x, direction.y, direction.z, 0.0];
+        self.params.counts[1] = 1;
+        self.params.counts[2] = count;
+        if count > 0 {
+            self.write_params();
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("particles emit"),
+                });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("emit burst"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.emit);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                compute::dispatch_workgroups(&mut pass, 1, 1);
+            }
+            self.queue.submit([encoder.finish()]);
+        }
+        self.cache = None;
+    }
+
+    /// Advance one step: integrate every slot, then emit — the CPU
+    /// reference's order. `dt <= 0` is a no-op, mirroring
+    /// [`ParticleSim::step`].
+    pub fn step(&mut self, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        self.params.timing[0] = dt;
+        self.params.counts[2] = 0;
+        self.write_params();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("particles step"),
+            });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("integrate"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.integrate);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            compute::dispatch_workgroups(&mut pass, self.max_particles, self.workgroup);
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("emit"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.emit);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            compute::dispatch_workgroups(&mut pass, 1, 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.cache = None;
+    }
+
+    /// Positions of every slot, dead slots included (they read back zero).
+    pub fn positions(&mut self) -> Vec<Vec3> {
+        let floats = self.slot_floats();
+        (0..self.max_particles as usize)
+            .map(|i| Vec3::new(floats[i * 8], floats[i * 8 + 1], floats[i * 8 + 2]))
+            .collect()
+    }
+
+    /// Velocities of every slot, dead slots included (they read back zero).
+    pub fn velocities(&mut self) -> Vec<Vec3> {
+        let floats = self.slot_floats();
+        (0..self.max_particles as usize)
+            .map(|i| Vec3::new(floats[i * 8 + 4], floats[i * 8 + 5], floats[i * 8 + 6]))
+            .collect()
+    }
+
+    /// How many slots are alive — the GPU readback's answer to
+    /// [`ParticleSim::alive`].
+    pub fn alive(&mut self) -> usize {
+        let floats = self.slot_floats();
+        (0..self.max_particles as usize)
+            .filter(|i| floats[i * 8 + 3] > 0.0)
+            .count()
+    }
+
+    fn write_params(&self) {
+        self.queue
+            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&self.params));
+    }
+
+    /// The particle buffer as `f32`s, read back on demand and cached until
+    /// the sim advances: eight floats per slot (`pos_life`, `vel_max_life`).
+    fn slot_floats(&mut self) -> Vec<f32> {
+        if self.cache.is_none() {
+            self.cache = Some(compute::readback(
+                &self.device,
+                &self.queue,
+                &self.particles,
+                u64::from(self.max_particles) * 32,
+            ));
+        }
+        let cache = self.cache.as_ref().expect("readback cache");
+        bytemuck::cast_slice::<u8, f32>(cache).to_vec()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,5 +748,24 @@ mod tests {
         let before = sim.particles.clone();
         sim.step(0.0);
         assert_eq!(sim.particles, before);
+    }
+
+    #[test]
+    fn uniform_layouts_match_the_wgsl_blocks() {
+        // The WGSL mirrors are six vec4s (96 B) and cursor + emit_accum +
+        // rng (16 B, rng at offset 8 under the u64's alignment). A silent
+        // padding change would fail at draw time, so the sizes are asserted
+        // here — the same discipline as the renderer's uniform-size tests.
+        assert_eq!(std::mem::size_of::<ParticleUniform>(), 96);
+        assert_eq!(std::mem::size_of::<EmissionState>(), 16);
+        assert_eq!(std::mem::offset_of!(EmissionState, rng), 8);
+    }
+
+    #[test]
+    fn the_gpu_sim_seeds_the_cpu_reference_rng() {
+        // Both paths must draw the same xorshift64 sequence; a refactor that
+        // moves the CPU seed must move the GPU one with it.
+        let cpu = ParticleSim::new(ParticleSettings::default());
+        assert_eq!(GPU_PARTICLE_RNG_SEED, cpu.rng);
     }
 }

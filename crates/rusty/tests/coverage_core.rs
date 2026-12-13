@@ -3686,10 +3686,13 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
         assert!(gate.supported(f), "{f:?} should need nothing");
         assert!(gate.active(f), "{f:?} is implemented and should be on");
     }
+    // GPU particles ship on the compute foundation; the poor machine has
+    // compute, so the feature is supported and active.
+    assert!(gate.supported(Feature::GpuParticles));
+    assert!(gate.active(Feature::GpuParticles));
     for f in [
         Feature::GpuCulling,
         Feature::ClusteredLighting,
-        Feature::GpuParticles,
         Feature::GpuSkinning,
     ] {
         assert!(gate.supported(f), "{f:?} needs at most compute");

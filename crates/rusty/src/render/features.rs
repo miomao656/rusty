@@ -119,8 +119,9 @@ impl Feature {
             Feature::RayQuery => caps.ray_query,
             Feature::MeshShaders => caps.mesh_shaders,
             // Compute is assumed everywhere wgpu runs; these report what the
-            // hardware could do. None of them is implemented in the renderer
-            // yet — `implemented` is what keeps the gate from claiming them.
+            // hardware could do. Most of them are not implemented in the
+            // renderer yet — `implemented` is what keeps the gate from
+            // claiming them (GPU particles ships; see below).
             Feature::GpuCulling
             | Feature::ClusteredLighting
             | Feature::GpuParticles
@@ -144,8 +145,8 @@ impl Feature {
     ///
     /// `requires` answers "could the hardware run it"; this answers "does the
     /// code run it". The two diverge for everything the renderer has not
-    /// implemented — no compute pipeline exists in the workspace, and the
-    /// ray-tracing and mesh-shader paths are absent. [`FeatureGate::active`]
+    /// implemented — the only compute path is the particle simulation, and
+    /// the ray-tracing and mesh-shader paths are absent. [`FeatureGate::active`]
     /// folds this in, so the gate never claims a technology that cannot run.
     /// Flip these to `true` as each technology ships.
     pub fn implemented(self) -> bool {
@@ -156,27 +157,29 @@ impl Feature {
             // kernel occlusion into the scene, the SSR pass ray-marches the
             // depth resolve for screen-space reflections, the TAA resolve
             // reprojects jittered history through the velocity buffer, and
-            // these are real CPU-side subsystems.
+            // these are real CPU-side subsystems. GPU particles ship on the
+            // compute foundation: the simulation is proven against the CPU
+            // reference (rendering integration is a later card).
             Feature::Bloom
             | Feature::Exposure
             | Feature::Fxaa
             | Feature::Dof
             | Feature::Ssao
             | Feature::Ssr
-            | Feature::Taa => true,
+            | Feature::Taa
+            | Feature::GpuParticles => true,
             Feature::HotReload | Feature::Physics | Feature::Audio => true,
             Feature::GltfImport | Feature::Overlay => true,
-            // Hardware paths the renderer does not implement: no compute
-            // pipeline, no RT pipeline, no mesh/task shaders. The CPU
-            // references (cluster grid, meshlet clustering, CPU ray traces)
-            // exist and are tested, but they are diagnostics, not the
-            // rendering path.
+            // Hardware paths the renderer does not implement: no RT pipeline,
+            // no mesh/task shaders, and no compute paths beyond the particle
+            // simulation. The CPU references (cluster grid, meshlet
+            // clustering, CPU ray traces, CPU particles) exist and are tested,
+            // but they are diagnostics, not the rendering path.
             Feature::RayTracing
             | Feature::RayQuery
             | Feature::MeshShaders
             | Feature::GpuCulling
             | Feature::ClusteredLighting
-            | Feature::GpuParticles
             | Feature::GpuSkinning => false,
         }
     }
@@ -330,8 +333,13 @@ mod tests {
         // Implemented features stay on regardless of the hardware.
         assert!(gate2.active(Feature::Bloom));
         assert!(gate2.active(Feature::HotReload));
-        // Unimplemented GPU features are inactive even where compute exists.
-        assert!(!gate2.active(Feature::GpuParticles));
+        // GPU particles ship and the poor gate has compute: active.
+        assert!(gate2.active(Feature::GpuParticles));
+        // The remaining unimplemented GPU features stay inactive even where
+        // compute exists.
+        assert!(!gate2.active(Feature::GpuCulling));
+        assert!(!gate2.active(Feature::ClusteredLighting));
+        assert!(!gate2.active(Feature::GpuSkinning));
         // TAA ships: it needs nothing from the hardware, so even the poor
         // gate reports it active.
         assert!(gate2.active(Feature::Taa));

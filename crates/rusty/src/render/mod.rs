@@ -6,6 +6,7 @@ pub mod anim;
 pub mod backend;
 pub mod camera;
 pub mod cluster;
+pub mod compute;
 pub mod features;
 pub mod material;
 pub mod mesh;

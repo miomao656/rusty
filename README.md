@@ -99,7 +99,8 @@ watcher.
 | TAA (velocity-buffer temporal resolve: jitter, motion-vector reprojection, neighborhood clamp, history) | selectable |
 | hot reload, physics, audio, glTF import, diagnostic overlay | always on |
 | ray-traced shadows/reflections, ray queries, mesh/task-shader draws | **not implemented** — CPU reference traces exist, are tested, and are diagnostics |
-| GPU culling, clustered lighting, GPU particles, GPU skinning | **not implemented** — the cluster grid and meshlet clustering are CPU diagnostics; there is no compute pipeline in the workspace |
+| GPU particles (compute simulation proven slot-for-slot against the CPU reference) | **implemented** — sim + readback ship; the draw pass lands with the particle rendering card |
+| GPU culling, clustered lighting, GPU skinning | **not implemented** — the cluster grid and meshlet clustering are CPU diagnostics |
 
 The capability gate (`render::features`) reports what the hardware supports and
 what the engine actually ships (`Feature::implemented`), so "active" always
@@ -151,8 +152,8 @@ crates/rusty/src/
   scene/        graph, serialize, gltf
   asset/        server, hot_reload, texture, font
   render/       backend, camera, mesh, meshlet, material, shadow, sky, cluster,
-                post, raytrace, particles, anim, profiler, render_graph,
-                overlay, renderer, and the WGSL shaders
+                compute, post, raytrace, particles, anim, profiler,
+                render_graph, overlay, renderer, and the WGSL shaders
   physics/      brush (convex solids), rapier (rigid bodies)
   audio/        mixer, synth
   jobs.rs       rayon scheduler and the engine log

@@ -38,13 +38,15 @@ and did the user leave it on — so "active" always means "runs". A feature the
 hardware cannot run reports `wants_but_unsupported`.
 
 `implemented()` is `false` for everything the renderer has not built: ray
-tracing, ray queries, mesh/task shaders, compute culling, clustered lighting,
-GPU particles and GPU skinning. TAA ships (velocity-buffer temporal resolve).
-The CPU references
-(cluster grid, meshlet clustering, CPU ray traces) exist and are tested, but
-they are diagnostics, not the render path. `fallback_for` is live: ray tracing
-names SSR, and SSR ships, so a gate without ray tracing resolves to the
-screen-space fallback.
+tracing, ray queries, mesh/task shaders, compute culling, clustered lighting
+and GPU skinning. TAA ships (velocity-buffer temporal resolve), and so does
+GPU particles: `render::compute` is the workspace's first compute foundation
+and `GpuSim` mirrors the CPU particle reference step for step — the
+equivalence tests in `tests/coverage_compute.rs` hold the two paths to 1e-3
+per component. The CPU references (cluster grid, meshlet clustering, CPU ray
+traces, CPU particles) exist and are tested, but they are diagnostics, not
+the render path. `fallback_for` is live: ray tracing names SSR, and SSR ships,
+so a gate without ray tracing resolves to the screen-space fallback.
 
 Adding a technology is the edits in `features.rs` (a variant, its `requires`,
 its `implemented` flag as it ships, and a `fallback` line if it has a

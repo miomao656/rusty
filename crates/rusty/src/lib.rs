@@ -25,10 +25,12 @@
 //!   edge-antialiasing resolve. CPU
 //!   reference implementations of the cluster grid, meshlet clustering and
 //!   ray-traced shadows/reflections exist and are tested, but they are
-//!   diagnostics, not the render path. The remaining GPU-driven variants —
-//!   compute culling, clustered lighting, GPU particles, GPU
-//!   skinning, mesh/task-shader draws — are not implemented; the
-//!   [`crate::render::features`] gate reports them inactive.
+//!   diagnostics, not the render path. The compute foundation
+//!   ([`render::compute`]) and the GPU particle simulation
+//!   ([`render::particles::GpuSim`], proven slot-for-slot against the CPU
+//!   reference) ship; the remaining GPU-driven variants — compute culling,
+//!   clustered lighting, GPU skinning, mesh/task-shader draws — are not
+//!   implemented; the [`crate::render::features`] gate reports them inactive.
 //! - [`physics`] rapier rigid bodies plus the convex brush world for static
 //!   level geometry.
 //! - [`player`] a CPU-only first-person player controller: input → look,

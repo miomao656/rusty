@@ -101,13 +101,17 @@ impl Gpu {
         }))
         .expect("no wgpu adapter");
 
-        // The pipeline cache needs an explicit device feature; request it
-        // where the adapter has it and degrade without one elsewhere.
-        let features = if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
-            wgpu::Features::PIPELINE_CACHE
-        } else {
-            wgpu::Features::empty()
-        };
+        // Device features the engine negotiates: the pipeline cache, and the
+        // 64-bit integer shaders the GPU particle simulation's xorshift64
+        // emission state needs. Request each where the adapter has it and
+        // degrade without it elsewhere.
+        let mut features = wgpu::Features::empty();
+        if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
+            features |= wgpu::Features::PIPELINE_CACHE;
+        }
+        if adapter.features().contains(wgpu::Features::SHADER_INT64) {
+            features |= wgpu::Features::SHADER_INT64;
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("quake3rs device"),
             required_features: features,
