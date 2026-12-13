@@ -236,6 +236,15 @@ const EYE_CLEAR: f32 = 8.0;
 fn clamp_eye_above(eye: Vec3, terrain_z: f32, clear: f32) -> Vec3 {
     Vec3::new(eye.x, eye.y, eye.z.max(terrain_z + clear))
 }
+
+/// Clear the input edges once per windowed frame. The windowed path clones
+/// `InputState` and reads `mouse_delta`/`pressed` directly, and nothing else
+/// clears them (`Engine::frame`, the other caller of `end_frame`, is not on
+/// this path) — without this the deltas accumulate frame over frame and the
+/// camera spins on its own. Same clear walk's windowed loop performs.
+fn consume_input_frame(engine: &mut Engine) {
+    engine.input.state_mut().end_frame();
+}
 /// Splat uv scale: ~200 ups per layer tile across the 4000-up map, matching
 /// the Sand layer's 192-up world tile.
 const LAND_SPLAT_UV_SCALE: f32 = 20.0;
@@ -3793,6 +3802,7 @@ impl ApplicationHandler for App {
             s.frame += 1;
             s.profiler = profiler;
         }
+        consume_input_frame(engine);
         if let Some(window) = engine.window.as_ref() {
             window.request_redraw();
         }
@@ -3970,5 +3980,22 @@ mod tests {
         assert!((below.x - 10.0).abs() < 1e-6 && (below.y - 20.0).abs() < 1e-6);
         let above = clamp_eye_above(Vec3::new(10.0, 20.0, 90.0), 12.0, 8.0);
         assert!((above.z - 90.0).abs() < 1e-6, "untouched {}", above.z);
+    }
+
+    /// The windowed frame clears the input edges: without it the cloned
+    /// `InputState`'s mouse deltas accumulate frame over frame and the camera
+    /// spins on its own (the bug this seam replaces).
+    #[test]
+    fn consume_input_frame_clears_deltas_and_edges() {
+        let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+        {
+            let input = engine.input.state_mut();
+            input.mouse_delta = (12.0, -7.0);
+            input.pressed.push(Key::W);
+        }
+        consume_input_frame(&mut engine);
+        let state = engine.input.state();
+        assert_eq!(state.mouse_delta, (0.0, 0.0), "delta survived the clear");
+        assert!(state.pressed.is_empty(), "pressed edge survived the clear");
     }
 }
