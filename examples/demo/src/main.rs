@@ -582,7 +582,10 @@ fn terrain_layer_pixels(engine: &mut Engine, file: &str) -> (Vec<u8>, u32, u32) 
         "{}/../../assets/textures/{file}",
         env!("CARGO_MANIFEST_DIR")
     );
-    let handle = engine.assets.load_png(&path).unwrap_or_else(|e| fail(&e));
+    let handle = engine
+        .assets
+        .load_file_image(&path)
+        .unwrap_or_else(|e| fail(&e));
     let data = engine
         .assets
         .texture(handle)

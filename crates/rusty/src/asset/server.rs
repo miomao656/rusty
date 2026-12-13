@@ -179,17 +179,19 @@ impl AssetServer {
         handle
     }
 
-    /// Read a PNG file and register it as a texture.
+    /// Read an image file and register it as a texture.
     ///
-    /// Delegates to [`AssetServer::load_file_texture`], which caches one
-    /// texture per canonicalized file; the name is kept for the editor's
-    /// content import.
+    /// The decoder sniffs the format (PNG and JPEG under the current
+    /// `image` features) — the name is format-agnostic because it always
+    /// was sniffing. Delegates to [`AssetServer::load_file_texture`], which
+    /// caches one texture per canonicalized file; the name is kept for the
+    /// editor's content import.
     ///
     /// # Errors
     ///
     /// Returns a message naming the problem when the file cannot be read or
     /// decoded.
-    pub fn load_png(&mut self, path: &str) -> Result<TextureHandle, String> {
+    pub fn load_file_image(&mut self, path: &str) -> Result<TextureHandle, String> {
         self.load_file_texture(path)
     }
 
@@ -620,7 +622,9 @@ mod tests {
         write_png(&path, 2, 2, [255, 0, 0, 255]);
 
         let mut server = AssetServer::new();
-        let handle = server.load_png(path.to_str().unwrap()).expect("png loaded");
+        let handle = server
+            .load_file_image(path.to_str().unwrap())
+            .expect("png loaded");
         assert_eq!(server.name_of(handle), "patch");
         assert_eq!(
             server.texture(handle).expect("texture").get(0, 0),

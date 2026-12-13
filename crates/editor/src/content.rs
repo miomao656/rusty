@@ -120,7 +120,7 @@ fn clip_name(assets: &AssetServer, handle: SoundHandle) -> String {
 
 /// Import a PNG file as a texture, returning its handle.
 pub fn import_png(assets: &mut AssetServer, path: &str) -> Result<TextureHandle, String> {
-    assets.load_png(path)
+    assets.load_file_image(path)
 }
 
 /// Import a glTF file, returning the root scene node it produced.

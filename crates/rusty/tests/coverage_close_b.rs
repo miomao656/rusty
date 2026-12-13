@@ -428,13 +428,13 @@ fn write_png(path: &std::path::Path, colour: [u8; 4]) {
 /// Every way a PNG can fail to load names its stage: the file cannot be opened,
 /// its extension cannot be guessed, or its bytes are not an image.
 #[test]
-fn load_png_names_the_stage_that_failed() {
+fn load_file_image_names_the_stage_that_failed() {
     let dir = temp_dir("png_errors");
 
     // The file is not there.
     let missing = dir.join("absent.png");
     let err = AssetServer::new()
-        .load_png(missing.to_str().unwrap())
+        .load_file_image(missing.to_str().unwrap())
         .unwrap_err();
     assert!(err.contains("could not open texture"), "{err}");
     assert!(err.contains("absent.png"), "{err}");
@@ -442,7 +442,7 @@ fn load_png_names_the_stage_that_failed() {
     // The path opens but cannot be read as a stream: a directory has no bytes
     // to sniff for a format.
     let err = AssetServer::new()
-        .load_png(dir.to_str().unwrap())
+        .load_file_image(dir.to_str().unwrap())
         .unwrap_err();
     assert!(err.contains("could not read texture"), "{err}");
 
@@ -450,7 +450,7 @@ fn load_png_names_the_stage_that_failed() {
     let broken = dir.join("broken.png");
     std::fs::write(&broken, b"not an image at all").expect("temp file written");
     let err = AssetServer::new()
-        .load_png(broken.to_str().unwrap())
+        .load_file_image(broken.to_str().unwrap())
         .unwrap_err();
     assert!(err.contains("could not decode texture"), "{err}");
     assert!(err.contains("broken.png"), "{err}");
@@ -465,7 +465,9 @@ fn a_removed_png_stops_resolving_and_an_unwatched_poll_is_empty() {
     write_png(&path, [255, 0, 0, 255]);
 
     let mut server = AssetServer::new();
-    let handle = server.load_png(path.to_str().unwrap()).expect("png loaded");
+    let handle = server
+        .load_file_image(path.to_str().unwrap())
+        .expect("png loaded");
     assert_eq!(server.name_of(handle), "patch");
     assert_eq!(
         server.texture(handle).expect("texture").get(0, 0),

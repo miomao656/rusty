@@ -52,7 +52,9 @@ fn poll_hot_reload_reports_a_changed_path_that_is_not_a_png_texture() {
     write_png(&png, 2, 2, [255, 0, 0, 255]);
 
     let mut server = AssetServer::new();
-    let handle = server.load_png(png.to_str().unwrap()).expect("png loaded");
+    let handle = server
+        .load_file_image(png.to_str().unwrap())
+        .expect("png loaded");
     assert_eq!(
         server.texture(handle).expect("texture").get(0, 0),
         [255, 0, 0, 255]
