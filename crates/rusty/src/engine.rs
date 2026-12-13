@@ -220,6 +220,12 @@ impl Engine {
         for _ in 0..steps {
             self.simulate(self.step);
         }
+        // Dynamic resolution: feed the frame's wall time to the controller
+        // before the draw; when the scale moved it already recreated the
+        // internal targets, so the frame draws at the new size.
+        if self.renderer.dynamic_resolution {
+            self.renderer.update_dynamic_res(self.clock.time.frame_ms);
+        }
         // Plugin hooks run once per frame, after the simulation and before
         // the draw — the architecture's step 3.
         self.update_plugins(self.window.is_none(), self.clock.time.delta);

@@ -82,7 +82,16 @@ One rendered frame (`Engine::frame`):
    reflections when enabled — all driven by a single-sample depth pre-pass —
    bright extract, separable bloom, tonemap, vignette, exposure, and the FXAA
    resolve when enabled), then
-   the HUD overlay. The engine's own world→scene-view assembly
+   the HUD overlay. Every scene and post target is rendered at the internal
+   size — the surface times the resolution scale (default 1.0, range
+   0.5–1.0); only the last resolve (the composite, or the FXAA pass after it)
+   and the offscreen target are full surface size, and the fullscreen
+   triangle's UV-based linear sampling does the upscale, so no shader change
+   ships with scaling. The dynamic-resolution controller (pure, in
+   `renderer.rs`) steps the scale by ±0.1 toward the 60 fps budget with
+   hysteresis while the knob is on; the engine feeds it the frame time each
+   frame and the renderer recreates the internal targets on a scale change.
+   The engine's own world→scene-view assembly
    (`Renderer::scene_view`) is a documented placeholder returning an empty
    view — every real consumer (the examples, the editor) builds its own
    `SceneView` and calls `Renderer::render_view`.

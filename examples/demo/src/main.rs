@@ -84,6 +84,13 @@
 //! camera (the overlay preset is the wide camera with the diagnostic overlay
 //! drawn; landscape swaps in the terrain scene), and `--no-post` captures the
 //! raw scene: unit exposure, no bloom, no vignette.
+//! `--quality low|medium|high|ultra` applies the renderer's quality preset
+//! (scale, shadow size, bloom iterations, SSR steps, TAA/SSAO) *after* the
+//! scene preset, so an explicit `--quality` wins over the preset's own post
+//! knobs; the default applies nothing and frames stay on the renderer's
+//! shipped defaults. The ESC menu's Quality page carries the same three
+//! controls at runtime: the preset choice, the dynamic-resolution toggle and
+//! the resolution-scale slider.
 //! `--save-scene PATH` and `--load-scene PATH` round-trip the scene graph through
 //! RON.
 //!
@@ -110,7 +117,7 @@ use rusty::render::particles::{ParticleSettings, ParticleSim};
 use rusty::render::post::{PostSettings, Tonemap};
 use rusty::render::profiler::{ProfileScope, Profiler};
 use rusty::render::raytrace::{self, TlasData};
-use rusty::render::renderer::SplatSpec;
+use rusty::render::renderer::{QualityPreset, Renderer, SplatSpec};
 use rusty::render::sky::{self, SkySettings};
 use rusty::render::{Camera, Draw, Material, PointLightGpu, SceneView};
 use rusty::rng::Rng;
@@ -150,11 +157,6 @@ const MESHLET_TRIANGLES: u32 = 8;
 const COLUMN_TOP: f32 = 352.0;
 /// Height of the ember emitters above the floor.
 const EMBER_Z: f32 = 396.0;
-/// The renderer's directional shadow map is a single 2048^2 layer; this is the
-/// same number the renderer builds it with, reported so the evidence line names
-/// the map the shadows actually come from.
-const RENDERER_SHADOW_MAP: u32 = 2048;
-
 // ---- particles ------------------------------------------------------------
 
 /// Ring-buffer capacity of one ember emitter.
@@ -229,6 +231,9 @@ struct Args {
     no_post: bool,
     save_scene: Option<String>,
     load_scene: Option<String>,
+    /// The quality preset to apply after the scene preset; `None` applies
+    /// nothing (the renderer's shipped defaults stay).
+    quality: Option<QualityPreset>,
 }
 
 /// The fixed offscreen cameras, the overlay variant of the wide one, and the
@@ -291,6 +296,7 @@ impl Args {
             no_post: false,
             save_scene: None,
             load_scene: None,
+            quality: None,
         };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
@@ -307,6 +313,7 @@ impl Args {
                 "--seed" => a.seed = value().parse().unwrap_or_else(|_| fail("--seed N")),
                 "--preset" => a.preset = Preset::parse(&value()),
                 "--no-post" => a.no_post = true,
+                "--quality" => a.quality = Some(parse_quality(&value())),
                 "--save-scene" => a.save_scene = Some(value()),
                 "--load-scene" => a.load_scene = Some(value()),
                 other => fail(&format!("unknown argument {other}")),
@@ -319,6 +326,18 @@ impl Args {
 fn fail(msg: &str) -> ! {
     eprintln!("{NAME}: {msg}");
     std::process::exit(2);
+}
+
+/// Parse a `--quality` value; an unknown name fails with exit 2, the same
+/// convention as an unknown argument.
+fn parse_quality(name: &str) -> QualityPreset {
+    match name {
+        "low" => QualityPreset::Low,
+        "medium" => QualityPreset::Medium,
+        "high" => QualityPreset::High,
+        "ultra" => QualityPreset::Ultra,
+        other => fail(&format!("unknown quality preset {other}")),
+    }
 }
 
 fn ensure_parent(path: &str) {
@@ -2251,6 +2270,10 @@ enum MenuPage {
     /// The engine's own control settings, which live on `Settings` rather than
     /// in a group because every game built on the engine has them.
     Controls,
+    /// The renderer's scaling knobs: quality preset, dynamic resolution and
+    /// resolution scale. Demo-local state on the renderer, not a registry
+    /// group, so the page reads the renderer directly.
+    Quality,
     /// A page from the registry, by group id.
     Group(&'static str),
 }
@@ -2282,13 +2305,14 @@ enum MenuRow {
 }
 
 /// The menu's rows for the page currently open.
-fn menu_rows(page: &MenuPage, settings: &Settings) -> Vec<MenuRow> {
+fn menu_rows(page: &MenuPage, settings: &Settings, renderer: &Renderer) -> Vec<MenuRow> {
     match page {
         MenuPage::Main => vec![
             MenuRow::Resume,
             MenuRow::Open(MenuPage::Controls, "Controls"),
             MenuRow::Open(MenuPage::Group("audio"), "Audio"),
             MenuRow::Open(MenuPage::Group("video"), "Video"),
+            MenuRow::Open(MenuPage::Quality, "Quality"),
             MenuRow::Preset,
             MenuRow::Quit,
         ],
@@ -2331,6 +2355,33 @@ fn menu_rows(page: &MenuPage, settings: &Settings) -> Vec<MenuRow> {
                 value: SettingValue::Float(settings.fov),
             },
         ],
+        MenuPage::Quality => vec![
+            MenuRow::Back,
+            MenuRow::Adjust {
+                key: "quality_preset".into(),
+                label: "Quality preset".into(),
+                control: Control::Choice {
+                    options: &["Low", "Medium", "High", "Ultra"],
+                },
+                value: SettingValue::Choice(renderer.quality().index()),
+            },
+            MenuRow::Adjust {
+                key: "dynamic_res".into(),
+                label: "Dynamic resolution".into(),
+                control: Control::Toggle,
+                value: SettingValue::Bool(renderer.dynamic_resolution),
+            },
+            MenuRow::Adjust {
+                key: "resolution_scale".into(),
+                label: "Resolution scale".into(),
+                control: Control::Slider {
+                    min: 0.5,
+                    max: 1.0,
+                    step: 0.05,
+                },
+                value: SettingValue::Float(renderer.resolution_scale()),
+            },
+        ],
         MenuPage::Group(id) => {
             let mut rows = vec![MenuRow::Back];
             if let Some(group) = settings.registry.group(id) {
@@ -2353,6 +2404,7 @@ fn menu_title(page: &MenuPage) -> &'static str {
     match page {
         MenuPage::Main => "PAUSED",
         MenuPage::Controls => "CONTROLS",
+        MenuPage::Quality => "QUALITY",
         MenuPage::Group("audio") => "AUDIO",
         MenuPage::Group("video") => "VIDEO",
         MenuPage::Group(_) => "SETTINGS",
@@ -2420,9 +2472,10 @@ fn draw_menu(
     page: &MenuPage,
     settings: &Settings,
     preset: Preset,
+    renderer: &Renderer,
 ) {
     let (w, h) = (cmds.width(), cmds.height());
-    let rows = menu_rows(page, settings);
+    let rows = menu_rows(page, settings, renderer);
     let (px, py, pw, _ph) = menu_panel(w, h, rows.len());
 
     // Dim everything behind the panel so the menu reads as modal.
@@ -2722,7 +2775,10 @@ fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
         y,
         &format!(
             "reflections={} shadows=ortho {}x{} cascade_bands={} (overlay diag)",
-            demo.reflection_path, RENDERER_SHADOW_MAP, RENDERER_SHADOW_MAP, bands
+            demo.reflection_path,
+            engine.renderer.shadow_size(),
+            engine.renderer.shadow_size(),
+            bands
         ),
     );
     y = line(
@@ -2774,10 +2830,13 @@ fn print_capabilities(engine: &Engine) {
     );
 }
 
-fn print_paths(demo: &Demo) {
+/// `shadow_size` is the renderer's live shadow map edge — a quality preset
+/// can shrink it, so the evidence names the map the shadows actually come
+/// from, not a constant.
+fn print_paths(demo: &Demo, shadow_size: u32) {
     println!(
         "demo: reflections={} shadows=ortho({}x{})",
-        demo.reflection_path, RENDERER_SHADOW_MAP, RENDERER_SHADOW_MAP,
+        demo.reflection_path, shadow_size, shadow_size,
     );
 }
 
@@ -2799,25 +2858,28 @@ fn print_scene_nodes(engine: &Engine, args: &Args) {
     }
 }
 
-/// The landscape evidence's post chain, in the order the passes run.
-fn landscape_post_chain(post: &PostSettings) -> String {
+/// The landscape evidence's post chain, in the order the passes run. It reads
+/// the renderer's live knobs, not the demo's `PostSettings`: a `--quality`
+/// preset applied after the scene preset can switch ssao/ssr/taa off, and the
+/// evidence must name the chain the frame actually runs.
+fn landscape_post_chain(renderer: &Renderer) -> String {
     let mut parts: Vec<&'static str> = Vec::new();
-    if post.ssao_enabled {
+    if renderer.ssao_enabled {
         parts.push("ssao");
     }
-    if post.ssr_enabled {
+    if renderer.ssr_enabled {
         parts.push("ssr");
     }
-    if post.taa_enabled {
+    if renderer.taa_enabled {
         parts.push("taa");
     }
-    if post.dof_enabled {
+    if renderer.dof_enabled {
         parts.push("dof");
     }
-    if post.bloom_iterations > 0 {
+    if renderer.bloom_iterations > 0 {
         parts.push("bloom");
     }
-    if post.fxaa_enabled {
+    if renderer.fxaa_enabled {
         parts.push("fxaa");
     }
     if parts.is_empty() {
@@ -2828,13 +2890,22 @@ fn landscape_post_chain(post: &PostSettings) -> String {
 }
 
 /// The per-second and final evidence line.
-fn print_evidence(demo: &Demo, frames: u32, sim_time: f32, avg_ms: f64, worst_ms: f32, tag: &str) {
+fn print_evidence(
+    demo: &Demo,
+    renderer: &Renderer,
+    frames: u32,
+    sim_time: f32,
+    avg_ms: f64,
+    worst_ms: f32,
+    tag: &str,
+) {
+    let shadow_size = renderer.shadow_size();
     if let Some(land) = &demo.landscape {
         println!(
             "demo: {tag}=landscape trees={} rocks={} water=on mountains=no post={} lights={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms",
             land.scatter.trees,
             land.scatter.rocks,
-            landscape_post_chain(&demo.post),
+            landscape_post_chain(renderer),
             demo.lights.len(),
             frames,
             sim_time,
@@ -2845,8 +2916,8 @@ fn print_evidence(demo: &Demo, frames: u32, sim_time: f32, avg_ms: f64, worst_ms
         "demo: {tag}={}s reflections={} shadows=ortho({}x{}) particles=embers={} dust={} anim=banner {} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} light_grid={} light_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
         sim_time,
         demo.reflection_path,
-        RENDERER_SHADOW_MAP,
-        RENDERER_SHADOW_MAP,
+        shadow_size,
+        shadow_size,
         demo.embers_alive(),
         demo.last_dust,
         demo.clip_name,
@@ -2984,6 +3055,11 @@ fn run_offscreen(args: &Args) {
     engine.renderer.ensure_offscreen();
     let demo = Demo::new(&mut engine, args);
     apply_preset(&mut engine, args.preset);
+    // The quality preset goes last: an explicit `--quality` wins over the
+    // scene preset's own post knobs.
+    if let Some(q) = args.quality {
+        engine.renderer.set_quality(q);
+    }
     if let Some(path) = &args.load_scene {
         match engine.load_scene(path) {
             Ok(()) => println!(
@@ -3004,7 +3080,7 @@ fn run_offscreen(args: &Args) {
     }
     print_scene_nodes(&engine, args);
     print_capabilities(&engine);
-    print_paths(&demo);
+    print_paths(&demo, engine.renderer.shadow_size());
 
     let state = Arc::new(Mutex::new(demo));
     engine
@@ -3034,6 +3110,7 @@ fn run_offscreen(args: &Args) {
             if sim_time >= next_evidence {
                 print_evidence(
                     &s,
+                    &engine.renderer,
                     done,
                     sim_time,
                     total_ms / f64::from(done),
@@ -3057,6 +3134,7 @@ fn run_offscreen(args: &Args) {
     let s = state.lock().unwrap();
     print_evidence(
         &s,
+        &engine.renderer,
         frames,
         sim_time,
         total_ms / f64::from(frames),
@@ -3117,7 +3195,7 @@ impl App {
             return;
         };
         let (w, h) = (engine.width as f32, engine.height as f32);
-        let rows = menu_rows(&self.menu_page, &self.settings);
+        let rows = menu_rows(&self.menu_page, &self.settings, &engine.renderer);
         let Some((row, fx)) = menu_hit(pos, w, h, rows.len()) else {
             // A click outside the panel resumes.
             self.capture_cursor();
@@ -3168,6 +3246,29 @@ impl App {
     /// for and the menu still draws them.
     fn adjust_setting(&mut self, key: &str, control: &Control, dir: f32) {
         match key {
+            // The Quality page's three keys live on the renderer, not the
+            // registry: the preset cycles, the toggle flips, the slider moves
+            // by the menu's step. Each write goes through the renderer's
+            // setter, so a scale move recreates the internal targets.
+            "quality_preset" => {
+                if let Some(engine) = self.engine.as_mut() {
+                    let n = QualityPreset::ALL.len() as i64;
+                    let cur = engine.renderer.quality().index() as i64;
+                    let next = (cur + dir as i64).rem_euclid(n) as usize;
+                    engine.renderer.set_quality(QualityPreset::from_index(next));
+                }
+            }
+            "dynamic_res" => {
+                if let Some(engine) = self.engine.as_mut() {
+                    engine.renderer.dynamic_resolution = !engine.renderer.dynamic_resolution;
+                }
+            }
+            "resolution_scale" => {
+                if let Some(engine) = self.engine.as_mut() {
+                    let s = engine.renderer.resolution_scale() + dir * 0.05;
+                    engine.renderer.set_resolution_scale(s);
+                }
+            }
             "mouse_sensitivity" => {
                 let step = dir * 0.0001;
                 self.settings.mouse_sensitivity =
@@ -3428,6 +3529,9 @@ impl ApplicationHandler for App {
         engine.resize(size.width.max(1), size.height.max(1));
         let demo = Demo::new(&mut engine, &self.args);
         apply_preset(&mut engine, self.preset);
+        if let Some(q) = self.args.quality {
+            engine.renderer.set_quality(q);
+        }
         let (eye, target) = self.preset.pose();
         self.orbit_target = target;
         self.orbit_dist = (eye - target).length();
@@ -3440,7 +3544,7 @@ impl ApplicationHandler for App {
             .world
             .schedule_system("demo", vec![], demo_system(Arc::clone(&state)));
         print_capabilities(&engine);
-        print_paths(&state.lock().unwrap());
+        print_paths(&state.lock().unwrap(), engine.renderer.shadow_size());
         self.engine = Some(engine);
         self.state = Some(state);
         self.overlay = Some(overlay);
@@ -3518,7 +3622,15 @@ impl ApplicationHandler for App {
                 } else {
                     0.0
                 };
-                print_evidence(&s, self.frames, self.sim_time, avg, self.worst_ms, "t");
+                print_evidence(
+                    &s,
+                    &engine.renderer,
+                    self.frames,
+                    self.sim_time,
+                    avg,
+                    self.worst_ms,
+                    "t",
+                );
                 self.next_evidence += 1.0;
             }
             profiler.end();
@@ -3562,7 +3674,14 @@ impl App {
             // The menu is drawn from the settings themselves, so a page the
             // registry gained shows up without the demo knowing about it.
             let page = self.menu_page.clone();
-            draw_menu(overlay, mouse, &page, &self.settings, self.preset);
+            draw_menu(
+                overlay,
+                mouse,
+                &page,
+                &self.settings,
+                self.preset,
+                &engine.renderer,
+            );
             engine.render_view_with_overlay(view, overlay);
         } else if self.overlay_on || self.grid_on {
             overlay.begin(engine.width as f32, engine.height as f32);
@@ -3594,6 +3713,7 @@ fn run_windowed(args: &Args) {
             no_post: args.no_post,
             save_scene: args.save_scene.clone(),
             load_scene: args.load_scene.clone(),
+            quality: args.quality,
         },
         sim_time: 0.0,
         next_evidence: 1.0,

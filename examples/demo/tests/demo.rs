@@ -659,3 +659,54 @@ fn landscape_is_deterministic() {
         "two identical landscape runs differ"
     );
 }
+
+/// 13. `--quality low` applies the Low preset: the run succeeds, writes a
+///     BMP of the requested size, and prints the evidence lines.
+#[test]
+fn the_quality_flag_applies_a_preset() {
+    let dir = scratch("quality");
+    let path = dir.join("low.bmp");
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "30",
+        "--width",
+        "160",
+        "--height",
+        "120",
+        "--preset",
+        "wide",
+        "--quality",
+        "low",
+        "--screenshot",
+        path.to_str().unwrap(),
+    ]);
+    assert!(
+        stdout.contains("frames=30"),
+        "missing frame count in:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("demo: final="),
+        "missing final evidence line in:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("demo: profiler "),
+        "missing profiler line in:\n{stdout}"
+    );
+    let bmp = read_bmp(&path);
+    assert_eq!((bmp.width, bmp.height), (160, 120));
+    assert!(!bmp.pixels.is_empty(), "bmp has no pixel data");
+}
+
+/// 14. An unknown quality name fails with exit 2, the same convention as an
+///     unknown argument.
+#[test]
+fn an_unknown_quality_fails_with_exit_two() {
+    let out = run(&["--offscreen", "--frames", "1", "--quality", "potato"]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

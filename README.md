@@ -97,7 +97,16 @@ watcher.
 | SSAO (hemisphere-kernel occlusion over the depth pre-pass) | selectable |
 | SSR (screen-space reflection ray march over the depth pre-pass) | selectable |
 | TAA (velocity-buffer temporal resolve: jitter, motion-vector reprojection, neighborhood clamp, history) | selectable |
+| performance scaling: internal resolution scale (0.5–1.0), dynamic resolution (frame-time controller with hysteresis), quality presets | selectable — default scale 1.0 / dynamic off; the High preset is the shipped default knob set |
 | hot reload, physics, audio, glTF import, diagnostic overlay | always on |
+
+Quality presets (`QualityPreset` in `render::renderer`): **Low** 0.75 scale /
+1024 shadow / 1 bloom / 8 SSR steps / TAA+SSAO off; **Medium** 0.9 / 2048 / 2 /
+16 / on+on; **High** 1.0 / 2048 / 1 / 32 / off+off (the defaults — applying it
+changes nothing); **Ultra** 1.0 / 2048 / 4 / 32 / on+on. MSAA stays 4x on every
+preset. The demo applies one with `--quality low|medium|high|ultra` (after the
+scene preset) and carries the same three controls — preset, dynamic-resolution
+toggle, scale slider — on the ESC menu's Quality page.
 | ray-traced shadows/reflections, ray queries, mesh/task-shader draws | **not implemented** — CPU reference traces exist, are tested, and are diagnostics |
 | GPU particles (compute simulation proven slot-for-slot against the CPU reference) | **implemented** — sim + readback ship; the draw pass lands with the particle rendering card |
 | GPU skinning (compute pass proven against the CPU `skin()` oracle) | **implemented** — pass + readback ship; the draw path wires it in a later card |

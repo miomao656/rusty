@@ -7,6 +7,26 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Performance scaling: resolution scale, dynamic resolution, quality
+  presets.** The renderer grows a resolution scale (0.5–1.0, default 1.0):
+  every scene and post target — scene, MSAA, velocity, depth resolve, DoF,
+  SSAO, SSR, TAA + history, bloom, the FXAA intermediate — is created at the
+  internal size (surface × scale), and only the last resolve (the composite,
+  or the FXAA pass after it) and the offscreen target are full surface size;
+  the fullscreen triangle's UV-based linear sampling upscales, so no shader
+  changes. `Engine::frame` feeds the wall frame time to a pure
+  `DynamicRes` controller (±0.1 steps toward a 60 fps budget, hysteresis
+  enter/exit bands, clamped [0.5, 1.0]) while the `dynamic_resolution` knob
+  is on; the internal targets recreate on a scale change only. `QualityPreset`
+  (Low/Medium/High/Ultra) is a documented knob set — scale, shadow map size,
+  bloom iterations, SSR steps, TAA/SSAO — applied explicitly; High *is* the
+  shipped default knob set, so default frames are byte-identical (control
+  test + pre-change BMP comparison). The demo gains `--quality
+  low|medium|high|ultra` (applied after the scene preset; unknown name exits
+  2 like an unknown argument) and a Quality page on the ESC menu: preset
+  choice, dynamic-resolution toggle, scale slider. No new `Feature` variant —
+  scaling is knobs, not a technology. Tests: `coverage_scaling.rs` (8) + two
+  demo CLI tests.
 - **Landscape demo preset.** `--preset landscape` swaps the courtyard for the
   photorealistic showcase: a `rusty::terrain::Heightfield` (extent 2000,
   amplitude 300, six octaves, ridge weight 0.6, flatten 1.0) drawn as one

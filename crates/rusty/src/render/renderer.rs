@@ -441,6 +441,228 @@ pub struct ShadowUniform {
     pub view_proj: [f32; 16],
 }
 
+/// Dynamic-resolution scale clamps: the controller never renders below half
+/// resolution or above the surface's own.
+pub const DYN_SCALE_MIN: f32 = 0.5;
+pub const DYN_SCALE_MAX: f32 = 1.0;
+
+/// The pure dynamic-resolution controller: maps frame times to a resolution
+/// scale with hysteresis, so a frame time hovering at the target cannot
+/// oscillate the scale. No GPU state lives here — the convergence test feeds
+/// it a synthetic frame-time sequence directly.
+///
+/// The state machine has three states. In band it watches for an *entry*:
+/// slower than `target_ms * slow_enter` enters `TooSlow`, faster than
+/// `target_ms * fast_enter` enters `TooFast`. While `TooSlow` it keeps
+/// dropping the scale by `step` until a frame is at or below
+/// `target_ms * slow_exit`; while `TooFast` it keeps raising it until a frame
+/// reaches `target_ms * fast_exit`. The exit thresholds sit strictly inside
+/// the entry thresholds — that gap is the hysteresis: once slow, the scale
+/// only climbs back after frames are clearly *under* budget, and vice versa.
+/// [`DynamicRes::update`] returns `Some(new_scale)` only on a frame that
+/// actually moved the scale, `None` when the controller is stable (in band,
+/// or clamped at a limit).
+#[derive(Clone, Copy, Debug)]
+pub struct DynamicRes {
+    /// The current scale, within `[min, max]`.
+    pub scale: f32,
+    /// Lower clamp.
+    pub min: f32,
+    /// Upper clamp.
+    pub max: f32,
+    /// The frame-time budget in milliseconds.
+    pub target_ms: f32,
+    /// The scale step, in units of full resolution.
+    pub step: f32,
+    /// Enter `TooSlow` above `target_ms * slow_enter`.
+    slow_enter: f32,
+    /// Leave `TooSlow` at or below `target_ms * slow_exit`.
+    slow_exit: f32,
+    /// Enter `TooFast` below `target_ms * fast_enter`.
+    fast_enter: f32,
+    /// Leave `TooFast` at or above `target_ms * fast_exit`.
+    fast_exit: f32,
+    too_slow: bool,
+    too_fast: bool,
+}
+
+impl Default for DynamicRes {
+    fn default() -> Self {
+        Self {
+            scale: DYN_SCALE_MAX,
+            min: DYN_SCALE_MIN,
+            max: DYN_SCALE_MAX,
+            // 60 fps: the budget every knob table quotes.
+            target_ms: 1000.0 / 60.0,
+            step: 0.1,
+            slow_enter: 1.2,
+            slow_exit: 1.05,
+            fast_enter: 0.8,
+            fast_exit: 0.95,
+            too_slow: false,
+            too_fast: false,
+        }
+    }
+}
+
+impl DynamicRes {
+    /// Feed one frame time; returns the new scale when this frame moved it.
+    pub fn update(&mut self, frame_ms: f32) -> Option<f32> {
+        let t = self.target_ms;
+        if self.too_slow {
+            if frame_ms > t * self.slow_exit {
+                return self.move_scale(-self.step);
+            }
+            self.too_slow = false;
+        } else if self.too_fast {
+            if frame_ms < t * self.fast_exit {
+                return self.move_scale(self.step);
+            }
+            self.too_fast = false;
+        }
+        // In band: only the entry thresholds act here, so a frame between an
+        // exit and its entry threshold moves nothing (the hysteresis gap).
+        if frame_ms > t * self.slow_enter {
+            self.too_slow = true;
+            return self.move_scale(-self.step);
+        }
+        if frame_ms < t * self.fast_enter {
+            self.too_fast = true;
+            return self.move_scale(self.step);
+        }
+        None
+    }
+
+    /// Move the scale by `d`, clamped; `None` when the clamp held it.
+    fn move_scale(&mut self, d: f32) -> Option<f32> {
+        let next = (self.scale + d).clamp(self.min, self.max);
+        if next == self.scale {
+            return None;
+        }
+        self.scale = next;
+        Some(next)
+    }
+}
+
+/// A documented quality preset: a fixed knob set plus the renderer's
+/// resolution scale. Presets are pure data ([`QualityPreset::knobs`]) and an
+/// explicit [`QualityPreset::apply`]; nothing applies one unless the caller
+/// does, so default frames stay on the renderer's own defaults.
+///
+/// | preset | scale | shadow | bloom | ssr steps | taa | ssao |
+/// | --- | --- | --- | --- | --- | --- | --- |
+/// | Low | 0.75 | 1024 | 1 | 8 | off | off |
+/// | Medium | 0.9 | 2048 | 2 | 16 | on | on |
+/// | High | 1.0 | 2048 | 1 | 32 | off | off |
+/// | Ultra | 1.0 | 2048 | 4 | 32 | on | on |
+///
+/// High is the renderer's shipped default knob set exactly, so applying it
+/// is a no-op and default frames are byte-identical to the pre-preset path.
+/// MSAA stays fixed at 4 samples on every preset (`backend.rs`); a preset
+/// does not touch it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum QualityPreset {
+    Low,
+    Medium,
+    #[default]
+    High,
+    Ultra,
+}
+
+impl QualityPreset {
+    /// Every preset, in menu order.
+    pub const ALL: [QualityPreset; 4] = [
+        QualityPreset::Low,
+        QualityPreset::Medium,
+        QualityPreset::High,
+        QualityPreset::Ultra,
+    ];
+
+    /// The preset's knob set, pure data — the same values [`apply`] writes.
+    #[must_use]
+    pub const fn knobs(self) -> QualityKnobs {
+        match self {
+            Self::Low => QualityKnobs {
+                resolution_scale: 0.75,
+                shadow_size: 1024,
+                bloom_iterations: 1,
+                ssr_steps: 8,
+                taa_enabled: false,
+                ssao_enabled: false,
+            },
+            Self::Medium => QualityKnobs {
+                resolution_scale: 0.9,
+                shadow_size: 2048,
+                bloom_iterations: 2,
+                ssr_steps: 16,
+                taa_enabled: true,
+                ssao_enabled: true,
+            },
+            Self::High => QualityKnobs {
+                resolution_scale: 1.0,
+                shadow_size: 2048,
+                bloom_iterations: 1,
+                ssr_steps: 32,
+                taa_enabled: false,
+                ssao_enabled: false,
+            },
+            Self::Ultra => QualityKnobs {
+                resolution_scale: 1.0,
+                shadow_size: 2048,
+                bloom_iterations: 4,
+                ssr_steps: 32,
+                taa_enabled: true,
+                ssao_enabled: true,
+            },
+        }
+    }
+
+    /// The preset's index in [`QualityPreset::ALL`], for menu cycling.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Low => 0,
+            Self::Medium => 1,
+            Self::High => 2,
+            Self::Ultra => 3,
+        }
+    }
+
+    /// The preset at `index` in [`QualityPreset::ALL`], wrapping.
+    #[must_use]
+    pub const fn from_index(index: usize) -> Self {
+        Self::ALL[index % Self::ALL.len()]
+    }
+
+    /// Apply the knob set to `renderer`: the plain knobs are written, the
+    /// shadow map is recreated when its size differs, and the resolution
+    /// scale goes through the setter that recreates the internal targets on
+    /// a change. Calling it twice is idempotent.
+    pub fn apply(self, renderer: &mut Renderer) {
+        let k = self.knobs();
+        renderer.bloom_iterations = k.bloom_iterations;
+        renderer.ssr_steps = k.ssr_steps;
+        renderer.taa_enabled = k.taa_enabled;
+        renderer.ssao_enabled = k.ssao_enabled;
+        if renderer.shadow_size != k.shadow_size {
+            renderer.recreate_shadow(k.shadow_size);
+        }
+        renderer.set_resolution_scale(k.resolution_scale);
+        renderer.quality = self;
+    }
+}
+
+/// One preset's documented knob values (see [`QualityPreset`]'s table).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QualityKnobs {
+    pub resolution_scale: f32,
+    pub shadow_size: u32,
+    pub bloom_iterations: u32,
+    pub ssr_steps: u32,
+    pub taa_enabled: bool,
+    pub ssao_enabled: bool,
+}
+
 /// The renderer.
 pub struct Renderer {
     pub gpu: Gpu,
@@ -482,8 +704,8 @@ pub struct Renderer {
     pub bloom_a_view: wgpu::TextureView,
     pub bloom_b: wgpu::Texture,
     pub bloom_b_view: wgpu::TextureView,
-    /// The full-resolution intermediate the composite writes when FXAA runs;
-    /// the resolve reads it and writes the final target.
+    /// The intermediate the composite writes when FXAA runs, at the internal
+    /// (scaled) size; the resolve reads it and writes the full-size final target.
     pub fxaa_texture: wgpu::Texture,
     pub fxaa_view: wgpu::TextureView,
     pub fxaa_pipeline: wgpu::RenderPipeline,
@@ -609,6 +831,29 @@ pub struct Renderer {
     pub font_view: wgpu::TextureView,
     pub font_sampler: wgpu::Sampler,
     pub size: wgpu::Extent3d,
+    /// The internal target size: `size` (the surface) times
+    /// [`Self::resolution_scale`], at least 1px. Every scene/post target is
+    /// created at this size; only the final composite/FXAA resolve and the
+    /// offscreen target are full surface size. Equal to `size` at the default
+    /// scale of 1.0.
+    internal_size: wgpu::Extent3d,
+    /// Internal render scale in `[DYN_SCALE_MIN, DYN_SCALE_MAX]`; 1.0 (the
+    /// default) renders at the surface's own resolution. Change it through
+    /// [`Self::set_resolution_scale`], which recreates the internal targets
+    /// when the scaled size actually moves.
+    resolution_scale: f32,
+    /// Whether the dynamic-resolution controller drives the scale from frame
+    /// times. Off by default; the engine feeds [`Self::update_dynamic_res`]
+    /// each frame while it is on.
+    pub dynamic_resolution: bool,
+    /// The dynamic-resolution controller state (pure; see [`DynamicRes`]).
+    dynamic_res: DynamicRes,
+    /// The quality preset last applied; [`QualityPreset::default`] (High) is
+    /// the renderer's shipped knob set, so nothing is applied by default.
+    quality: QualityPreset,
+    /// The shadow map's edge length in pixels. Fixed at 2048 unless a preset
+    /// shrinks it ([`QualityPreset::apply`]).
+    shadow_size: u32,
     /// The offscreen colour target, in the swapchain format. Created lazily by
     /// `ensure_offscreen` so the offscreen path matches the composite pass.
     pub offscreen: Option<wgpu::Texture>,
@@ -1091,45 +1336,69 @@ impl Renderer {
 
         // ---- render targets ------------------------------------------------
         let size = gpu.size;
-        let scene_texture =
-            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
+        // Construction is always scale 1.0, so the internal size equals the
+        // surface size here; `resize` recomputes it from the live scale.
+        let internal = size;
+        let scene_texture = gpu.color_texture(
+            internal.width,
+            internal.height,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+        );
         let scene_view = scene_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        // The full-resolution intermediate the composite writes when FXAA
-        // runs; the resolve reads it and writes the final target.
-        let fxaa_texture =
-            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
+        // The intermediate the composite writes when FXAA runs (at the
+        // internal size); the resolve reads it and writes the full-size final
+        // target.
+        let fxaa_texture = gpu.color_texture(
+            internal.width,
+            internal.height,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+        );
         let fxaa_view = fxaa_texture.create_view(&wgpu::TextureViewDescriptor::default());
         // Single-sample depth for the DoF pre-pass: MSAA depth can be neither
         // resolved nor sampled, so a fragment-less pass writes this directly.
-        let depth_resolve_texture = gpu.depth_texture(size.width, size.height, 1);
+        let depth_resolve_texture = gpu.depth_texture(internal.width, internal.height, 1);
         let depth_resolve_view =
             depth_resolve_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        // The DoF output: full-resolution linear colour, read by the post
+        // The DoF output: internal-resolution linear colour, read by the post
         // chain when DoF runs.
-        let dof_texture =
-            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
+        let dof_texture = gpu.color_texture(
+            internal.width,
+            internal.height,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+        );
         let dof_view = dof_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        // The SSAO output: full-resolution `scene * occlusion`, read by the
+        // The SSAO output: internal-resolution `scene * occlusion`, read by the
         // post chain when SSAO runs.
-        let ssao_texture =
-            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
+        let ssao_texture = gpu.color_texture(
+            internal.width,
+            internal.height,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+        );
         let ssao_view = ssao_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        // The SSR output: full-resolution scene + reflections, read by the
+        // The SSR output: internal-resolution scene + reflections, read by the
         // post chain when SSR runs.
-        let ssr_texture =
-            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
+        let ssr_texture = gpu.color_texture(
+            internal.width,
+            internal.height,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+        );
         let ssr_view = ssr_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let msaa_texture = gpu.color_texture(
-            size.width,
-            size.height,
+            internal.width,
+            internal.height,
             wgpu::TextureFormat::Rgba16Float,
             gpu.msaa_samples,
         );
         let msaa_view = msaa_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let depth_texture = gpu.depth_texture(size.width, size.height, gpu.msaa_samples);
+        let depth_texture = gpu.depth_texture(internal.width, internal.height, gpu.msaa_samples);
         let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bloom_w = (size.width / 2).max(1);
-        let bloom_h = (size.height / 2).max(1);
+        let bloom_w = (internal.width / 2).max(1);
+        let bloom_h = (internal.height / 2).max(1);
         let bloom_a = gpu.color_texture(bloom_w, bloom_h, wgpu::TextureFormat::Rgba16Float, 1);
         let bloom_a_view = bloom_a.create_view(&wgpu::TextureViewDescriptor::default());
         let bloom_b = gpu.color_texture(bloom_w, bloom_h, wgpu::TextureFormat::Rgba16Float, 1);
@@ -2068,12 +2337,16 @@ impl Renderer {
         // The velocity buffer: screen-space motion vectors, written by the
         // scene pass's MSAA attachment and resolved here (single sample,
         // sampleable by the TAA resolve and copyable for the tests).
-        let velocity_texture =
-            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rg16Float, 1);
+        let velocity_texture = gpu.color_texture(
+            internal.width,
+            internal.height,
+            wgpu::TextureFormat::Rg16Float,
+            1,
+        );
         let velocity_view = velocity_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let msaa_velocity_texture = gpu.color_texture(
-            size.width,
-            size.height,
+            internal.width,
+            internal.height,
             wgpu::TextureFormat::Rg16Float,
             gpu.msaa_samples,
         );
@@ -2081,12 +2354,26 @@ impl Renderer {
             msaa_velocity_texture.create_view(&wgpu::TextureViewDescriptor::default());
         // The TAA output the bloom/composite read, and the history
         // ping-pong the resolve alternates between.
-        let taa_texture =
-            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1);
+        let taa_texture = gpu.color_texture(
+            internal.width,
+            internal.height,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+        );
         let taa_view = taa_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let taa_history = [
-            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1),
-            gpu.color_texture(size.width, size.height, wgpu::TextureFormat::Rgba16Float, 1),
+            gpu.color_texture(
+                internal.width,
+                internal.height,
+                wgpu::TextureFormat::Rgba16Float,
+                1,
+            ),
+            gpu.color_texture(
+                internal.width,
+                internal.height,
+                wgpu::TextureFormat::Rgba16Float,
+                1,
+            ),
         ];
         let taa_history_views = [
             taa_history[0].create_view(&wgpu::TextureViewDescriptor::default()),
@@ -2325,6 +2612,12 @@ impl Renderer {
             font_view,
             font_sampler,
             size,
+            internal_size: internal,
+            resolution_scale: 1.0,
+            dynamic_resolution: false,
+            dynamic_res: DynamicRes::default(),
+            quality: QualityPreset::default(),
+            shadow_size,
             offscreen: None,
             offscreen_view_cached: None,
             post_layout,
@@ -2578,53 +2871,51 @@ impl Renderer {
             height: height.max(1),
             depth_or_array_layers: 1,
         };
+        // The internal targets follow the surface times the live scale; at
+        // the default 1.0 they are the surface size itself.
+        self.internal_size = wgpu::Extent3d {
+            width: ((self.size.width as f32) * self.resolution_scale)
+                .round()
+                .max(1.0) as u32,
+            height: ((self.size.height as f32) * self.resolution_scale)
+                .round()
+                .max(1.0) as u32,
+            depth_or_array_layers: 1,
+        };
+        let iw = self.internal_size.width;
+        let ih = self.internal_size.height;
         let device = &self.gpu.device;
-        self.scene_texture = self.gpu.color_texture(
-            self.size.width,
-            self.size.height,
-            wgpu::TextureFormat::Rgba16Float,
-            1,
-        );
+        self.scene_texture = self
+            .gpu
+            .color_texture(iw, ih, wgpu::TextureFormat::Rgba16Float, 1);
         self.scene_view = self
             .scene_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.fxaa_texture = self.gpu.color_texture(
-            self.size.width,
-            self.size.height,
-            wgpu::TextureFormat::Rgba16Float,
-            1,
-        );
+        self.fxaa_texture = self
+            .gpu
+            .color_texture(iw, ih, wgpu::TextureFormat::Rgba16Float, 1);
         self.fxaa_view = self
             .fxaa_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.depth_resolve_texture = self.gpu.depth_texture(self.size.width, self.size.height, 1);
+        self.depth_resolve_texture = self.gpu.depth_texture(iw, ih, 1);
         self.depth_resolve_view = self
             .depth_resolve_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.dof_texture = self.gpu.color_texture(
-            self.size.width,
-            self.size.height,
-            wgpu::TextureFormat::Rgba16Float,
-            1,
-        );
+        self.dof_texture = self
+            .gpu
+            .color_texture(iw, ih, wgpu::TextureFormat::Rgba16Float, 1);
         self.dof_view = self
             .dof_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.ssao_texture = self.gpu.color_texture(
-            self.size.width,
-            self.size.height,
-            wgpu::TextureFormat::Rgba16Float,
-            1,
-        );
+        self.ssao_texture = self
+            .gpu
+            .color_texture(iw, ih, wgpu::TextureFormat::Rgba16Float, 1);
         self.ssao_view = self
             .ssao_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.ssr_texture = self.gpu.color_texture(
-            self.size.width,
-            self.size.height,
-            wgpu::TextureFormat::Rgba16Float,
-            1,
-        );
+        self.ssr_texture = self
+            .gpu
+            .color_texture(iw, ih, wgpu::TextureFormat::Rgba16Float, 1);
         self.ssr_view = self
             .ssr_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -2632,46 +2923,32 @@ impl Renderer {
         // history ping-pong is recreated with them, and the accumulation
         // ramp restarts so the first frame after a resize is the untouched
         // current image (the old history is gone with the old size).
-        self.velocity_texture = self.gpu.color_texture(
-            self.size.width,
-            self.size.height,
-            wgpu::TextureFormat::Rg16Float,
-            1,
-        );
+        self.velocity_texture = self
+            .gpu
+            .color_texture(iw, ih, wgpu::TextureFormat::Rg16Float, 1);
         self.velocity_view = self
             .velocity_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         self.msaa_velocity_texture = self.gpu.color_texture(
-            self.size.width,
-            self.size.height,
+            iw,
+            ih,
             wgpu::TextureFormat::Rg16Float,
             self.gpu.msaa_samples,
         );
         self.msaa_velocity_view = self
             .msaa_velocity_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.taa_texture = self.gpu.color_texture(
-            self.size.width,
-            self.size.height,
-            wgpu::TextureFormat::Rgba16Float,
-            1,
-        );
+        self.taa_texture = self
+            .gpu
+            .color_texture(iw, ih, wgpu::TextureFormat::Rgba16Float, 1);
         self.taa_view = self
             .taa_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         self.taa_history = [
-            self.gpu.color_texture(
-                self.size.width,
-                self.size.height,
-                wgpu::TextureFormat::Rgba16Float,
-                1,
-            ),
-            self.gpu.color_texture(
-                self.size.width,
-                self.size.height,
-                wgpu::TextureFormat::Rgba16Float,
-                1,
-            ),
+            self.gpu
+                .color_texture(iw, ih, wgpu::TextureFormat::Rgba16Float, 1),
+            self.gpu
+                .color_texture(iw, ih, wgpu::TextureFormat::Rgba16Float, 1),
         ];
         self.taa_history_views = [
             self.taa_history[0].create_view(&wgpu::TextureViewDescriptor::default()),
@@ -2679,20 +2956,18 @@ impl Renderer {
         ];
         self.taa_frame = 0;
         self.msaa_texture = self.gpu.color_texture(
-            self.size.width,
-            self.size.height,
+            iw,
+            ih,
             wgpu::TextureFormat::Rgba16Float,
             self.gpu.msaa_samples,
         );
         self.msaa_view = self
             .msaa_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let depth =
-            self.gpu
-                .depth_texture(self.size.width, self.size.height, self.gpu.msaa_samples);
+        let depth = self.gpu.depth_texture(iw, ih, self.gpu.msaa_samples);
         self.depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
-        let bw = (self.size.width / 2).max(1);
-        let bh = (self.size.height / 2).max(1);
+        let bw = (iw / 2).max(1);
+        let bh = (ih / 2).max(1);
         self.bloom_a = self
             .gpu
             .color_texture(bw, bh, wgpu::TextureFormat::Rgba16Float, 1);
@@ -2735,6 +3010,85 @@ impl Renderer {
                 .as_ref()
                 .map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
         }
+    }
+
+    /// The internal target size (surface × [`Self::resolution_scale`]).
+    #[must_use]
+    pub fn internal_size(&self) -> (u32, u32) {
+        (self.internal_size.width, self.internal_size.height)
+    }
+
+    /// The current resolution scale, in `[DYN_SCALE_MIN, DYN_SCALE_MAX]`.
+    #[must_use]
+    pub fn resolution_scale(&self) -> f32 {
+        self.resolution_scale
+    }
+
+    /// Set the resolution scale, clamped to `[DYN_SCALE_MIN, DYN_SCALE_MAX]`.
+    /// When the scaled internal size actually moves, every internal target is
+    /// recreated (a `resize` at the current surface size); the offscreen and
+    /// swapchain targets stay at the surface size. The dynamic controller's
+    /// current scale follows the new value, so a manual change and the
+    /// controller never fight over it.
+    pub fn set_resolution_scale(&mut self, scale: f32) {
+        let s = scale.clamp(DYN_SCALE_MIN, DYN_SCALE_MAX);
+        if s == self.resolution_scale {
+            return;
+        }
+        self.resolution_scale = s;
+        self.dynamic_res.scale = s;
+        self.resize(self.size.width, self.size.height);
+    }
+
+    /// The quality preset last applied (High by default — the renderer's own
+    /// shipped knobs).
+    #[must_use]
+    pub fn quality(&self) -> QualityPreset {
+        self.quality
+    }
+
+    /// Apply a quality preset's knob set (see [`QualityPreset`]'s table).
+    pub fn set_quality(&mut self, preset: QualityPreset) {
+        preset.apply(self);
+    }
+
+    /// The shadow map's current edge length in pixels.
+    #[must_use]
+    pub fn shadow_size(&self) -> u32 {
+        self.shadow_size
+    }
+
+    /// Feed one frame time to the dynamic-resolution controller. Only acts
+    /// while [`Self::dynamic_resolution`] is on; returns true when the scale
+    /// moved, in which case the internal targets were already recreated at
+    /// the new size (the controller applies at frame boundaries, and a scale
+    /// step is rare — the recreation cost is one resize, not per frame).
+    pub fn update_dynamic_res(&mut self, frame_ms: f32) -> bool {
+        if !self.dynamic_resolution {
+            return false;
+        }
+        match self.dynamic_res.update(frame_ms) {
+            Some(s) => {
+                self.resolution_scale = s;
+                self.resize(self.size.width, self.size.height);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Recreate the shadow map at `size`, rebuilding the global bind group
+    /// that carries its view. A preset's smaller shadow map is the only
+    /// caller; window resizes never touch it. The rebuild is the IBL-aware
+    /// one the cubemap builder uses, so a built IBL survives the swap.
+    fn recreate_shadow(&mut self, size: u32) {
+        let size = size.max(1);
+        self.shadow_texture = self.gpu.depth_texture(size, size, 1);
+        self.shadow_view = self
+            .shadow_texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        self.shadow_size = size;
+        self.rebuild_global_bind_group();
     }
 
     /// Rebuild every post-processing bind group against the current textures.
@@ -3300,7 +3654,12 @@ impl Renderer {
         let vp = if self.taa_enabled {
             let jitter = taa_jitter_offset(
                 self.taa_frame,
-                Vec2::new(self.size.width as f32, self.size.height as f32),
+                // The jitter is sub-texel: the texel is the internal target's,
+                // not the surface's (equal at the default scale of 1.0).
+                Vec2::new(
+                    self.internal_size.width as f32,
+                    self.internal_size.height as f32,
+                ),
             );
             jitter_view_proj(
                 vp_raw,
@@ -3331,8 +3690,8 @@ impl Renderer {
             ],
             time_res: [
                 view.time,
-                self.size.width as f32,
-                self.size.height as f32,
+                self.internal_size.width as f32,
+                self.internal_size.height as f32,
                 0.0,
             ],
             light_count: [view.lights.len().min(MAX_LIGHTS) as u32, 0, 0, 0],
@@ -3400,8 +3759,8 @@ impl Renderer {
             ],
             time_res: [
                 view.time,
-                self.size.width as f32,
-                self.size.height as f32,
+                self.internal_size.width as f32,
+                self.internal_size.height as f32,
                 0.0,
             ],
             zenith: [sky.zenith[0], sky.zenith[1], sky.zenith[2], 0.0],
@@ -3827,7 +4186,12 @@ impl Renderer {
                 &self.taa_buffer,
                 0,
                 bytemuck::bytes_of(&TaaParams {
-                    resolution: [self.size.width as f32, self.size.height as f32],
+                    // The resolve's texel is the internal target's; the
+                    // reprojection is UV-based, so the scale cancels out.
+                    resolution: [
+                        self.internal_size.width as f32,
+                        self.internal_size.height as f32,
+                    ],
                     accumulation,
                     _pad0: 0.0,
                 }),
@@ -3870,7 +4234,12 @@ impl Renderer {
         // ---- pass 3: bloom + composite -------------------------------------
         {
             let post_uniform = PostUniform {
-                resolution: [self.size.width as f32, self.size.height as f32],
+                // Unused by the post shaders (they query textureDimensions),
+                // kept at the internal size for consistency.
+                resolution: [
+                    self.internal_size.width as f32,
+                    self.internal_size.height as f32,
+                ],
                 exposure: self.exposure,
                 bloom_threshold: self.bloom_threshold,
                 bloom_intensity: self.bloom_intensity,
@@ -3954,7 +4323,11 @@ impl Renderer {
                 }
             }
             // Composite into the requested target — or into the intermediate
-            // when the FXAA resolve runs after it.
+            // when the FXAA resolve runs after it. The requested target is
+            // always the full surface size: at a scale below 1.0 the
+            // fullscreen triangle's UV-based linear sampling upscales the
+            // internal scene/bloom on the way out, so no shader change is
+            // needed for the upscale.
             {
                 let view_ref = if self.fxaa_enabled {
                     &self.fxaa_view
@@ -3986,8 +4359,12 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
             // FXAA resolve: edge-antialias the composited image into the
-            // final target. Flat areas pass through the shader's threshold
-            // untouched, so this only costs where edges exist.
+            // final target — the one pass that always writes the full surface
+            // size (its input is the internal-size intermediate; the shader's
+            // texel comes from `textureDimensions`, so it antialiases at the
+            // internal resolution and upscales in the same step). Flat areas
+            // pass through the shader's threshold untouched, so this only
+            // costs where edges exist.
             if self.fxaa_enabled {
                 let final_view = target.expect("FXAA needs a render target to write");
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
