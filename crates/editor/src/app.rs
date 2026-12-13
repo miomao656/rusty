@@ -291,6 +291,32 @@ impl EditorApp {
         self.engine.tick();
     }
 
+    /// Advance the clock by a fixed virtual delta, for the offscreen evidence
+    /// loop ([`run_offscreen`]).
+    ///
+    /// The windowed loop advances the wall clock; that is right for an
+    /// interactive editor but wrong for a screenshot that must reproduce: the
+    /// wall clock feeds `time.elapsed` (the sky's cloud animation and the
+    /// renderer's per-draw velocity delta, via `SceneView::time`) and
+    /// `frame_ms` (the profiler panel's timeline), so two processes running
+    /// the same binary and the same frame sequence wrote different BMPs.
+    /// A fixed [`OFFSCREEN_DT`] delta makes every offscreen frame a pure
+    /// function of the frame index. The simulation never steps in the editor
+    /// loop either way (`Engine::tick` only consumes the accumulator), so
+    /// pausing changes nothing here.
+    pub fn tick_offscreen(&mut self) {
+        self.engine.clock.time.time_scale = if self.viewport.playing {
+            self.viewport.time_scale
+        } else {
+            0.0
+        };
+        self.engine
+            .clock
+            .time
+            .advance(OFFSCREEN_DT, OFFSCREEN_DT * 1000.0);
+        self.engine.clock.time.consume_steps();
+    }
+
     /// Render the engine's 3D scene into the wgpu 31 scene texture.
     pub fn render_scene(&mut self) {
         let mut view = self
@@ -496,6 +522,9 @@ impl EditorApp {
 pub const DEFAULT_WIDTH: u32 = 1600;
 /// The default window height when none is given.
 pub const DEFAULT_HEIGHT: u32 = 900;
+/// The fixed virtual clock delta of the offscreen evidence loop, seconds.
+/// Matches the `1.0 / 60.0` the loop passes to egui as `predicted_dt`.
+pub const OFFSCREEN_DT: f32 = 1.0 / 60.0;
 
 /// The parsed command line.
 pub struct Args {
@@ -888,4 +917,210 @@ pub fn windowed_event(
     };
     events.push(winit::event::Event::WindowEvent { event, window_id });
     exit
+}
+
+/// Build an engine and app for the offscreen evidence path, run `frames`
+/// frames on the fixed [`OFFSCREEN_DT`] virtual clock, and write the
+/// screenshot when asked.
+///
+/// Lives here rather than in the binary so the integration tests can run the
+/// whole evidence path twice and compare the screenshots byte for byte
+/// (`tests/offscreen_determinism.rs`); the wall-clock loop would make that
+/// comparison meaningless and, more importantly, is what made two processes
+/// disagree.
+pub fn run_offscreen(args: &Args) {
+    let engine = Engine::new(None, None, args.width, args.height, OFFSCREEN_DT, 4);
+    let mut app = EditorApp::new(engine, (args.width, args.height), true, None);
+    let mut dock: DockState<tab::Tab> = tab::build_dock_state();
+    if let Some(scene) = &args.scene
+        && let Err(e) = app.open_scene(scene)
+    {
+        app.engine
+            .log
+            .error(format!("could not load scene: {e}"), 0.0);
+    }
+    seed_demo_scene(&mut app);
+    let _ = app.watcher.watch(".");
+
+    for frame in 0..args.frames {
+        app.tick_offscreen();
+        // Debounced: one save can emit a burst of events; react once, after
+        // the file system has been quiet for a moment.
+        if app.watcher.poll_settled(0.4) {
+            app.engine
+                .log
+                .info("content changed", app.engine.clock.time.elapsed);
+        }
+        app.render_scene();
+        app.upload_viewport();
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(args.width as f32, args.height as f32),
+            )),
+            predicted_dt: OFFSCREEN_DT,
+            ..egui::RawInput::default()
+        };
+        app.ctx.begin_pass(raw);
+        ui::run_ui(&mut app, &mut dock);
+        let output = app.ctx.end_pass();
+        let pixels_per_point = output.pixels_per_point;
+
+        if let Some(view) = app.screen_view.clone() {
+            render_egui(
+                &mut app,
+                output,
+                &view,
+                (args.width, args.height),
+                pixels_per_point,
+                [0.1, 0.11, 0.12, 1.0],
+            );
+        }
+        app.record_profiler_frame();
+
+        if frame + 1 >= args.frames
+            && let Some(path) = &args.screenshot
+            && let Err(e) = capture_screenshot(&mut app, path, args.width, args.height)
+        {
+            eprintln!("editor: screenshot failed: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Read the offscreen wgpu 30 screenshot target back and write it as a BMP.
+fn capture_screenshot(
+    app: &mut EditorApp,
+    path: &str,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let Some(screen) = app.screen_texture.as_ref() else {
+        return Err("no offscreen target to capture".to_string());
+    };
+    let device = app.ui_device.clone();
+    let queue = app.ui_queue.clone();
+    // Same 256-byte row alignment wgpu enforces on bytes_per_row as the
+    // engine's readback; arbitrary capture widths are not multiples of 64.
+    let row_bytes = (width * 4) as usize;
+    let bytes_per_row = row_bytes.div_ceil(256) * 256;
+    let buffer = device.create_buffer(&wgpu30::BufferDescriptor {
+        label: Some("screenshot"),
+        size: bytes_per_row as u64 * u64::from(height),
+        usage: wgpu30::BufferUsages::COPY_DST | wgpu30::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu30::CommandEncoderDescriptor {
+        label: Some("screenshot encoder"),
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu30::TexelCopyTextureInfo {
+            texture: screen,
+            mip_level: 0,
+            origin: wgpu30::Origin3d::ZERO,
+            aspect: wgpu30::TextureAspect::All,
+        },
+        wgpu30::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu30::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row as u32),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu30::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu30::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+    let _ = device.poll(wgpu30::PollType::wait_indefinitely());
+    rx.recv()
+        .map_err(|e| format!("screenshot map failed: {e}"))?
+        .map_err(|e| format!("screenshot map failed: {e:?}"))?;
+    let mapped = buffer
+        .slice(..)
+        .get_mapped_range()
+        .expect("screenshot mapped");
+    // Strip the row padding.
+    let mut rgba = vec![0u8; row_bytes * height as usize];
+    for row in 0..height {
+        let src = row as usize * bytes_per_row;
+        let dst = row as usize * row_bytes;
+        rgba[dst..dst + row_bytes].copy_from_slice(&mapped[src..src + row_bytes]);
+    }
+    drop(mapped);
+    buffer.unmap();
+    crate::screenshot::write_bmp(path, width, height, &rgba)
+}
+
+/// Spawn a small demo scene so the offscreen screenshot shows a populated
+/// editor: a few nodes, a light and a selected node with a transform.
+pub fn seed_demo_scene(app: &mut EditorApp) {
+    if !app.engine.scene.nodes().is_empty() {
+        return;
+    }
+    let root = crate::scene_ops::add_node(
+        &mut app.engine.scene,
+        &mut app.engine.world,
+        &mut app.undo,
+        "Root",
+        None,
+    );
+    let cube = crate::scene_ops::add_node(
+        &mut app.engine.scene,
+        &mut app.engine.world,
+        &mut app.undo,
+        "Cube",
+        Some(root),
+    );
+    crate::scene_ops::set_position(
+        &mut app.engine.scene,
+        &mut app.engine.world,
+        &mut app.undo,
+        cube,
+        Vec3::new(0.0, 0.5, 0.0),
+    );
+    crate::scene_ops::add_component(
+        &mut app.engine.scene,
+        &mut app.engine.world,
+        &mut app.undo,
+        &app.engine.registry,
+        cube,
+        "MeshHandle",
+    );
+    let light = crate::scene_ops::add_node(
+        &mut app.engine.scene,
+        &mut app.engine.world,
+        &mut app.undo,
+        "Light",
+        Some(root),
+    );
+    crate::scene_ops::set_position(
+        &mut app.engine.scene,
+        &mut app.engine.world,
+        &mut app.undo,
+        light,
+        Vec3::new(3.0, 4.0, 3.0),
+    );
+    crate::scene_ops::add_component(
+        &mut app.engine.scene,
+        &mut app.engine.world,
+        &mut app.undo,
+        &app.engine.registry,
+        light,
+        "Light",
+    );
+    app.select(Some(cube));
+    app.undo.clear();
+    app.dirty = false;
 }

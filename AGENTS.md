@@ -262,9 +262,12 @@ GPU particles/skinning/culling/clustered lighting); what remains:
    SSR fix; derivatives now in uniform control flow; the horizon-band boundary
    pixels change ≤15/255 as the SSR fix's did — interior bit-identical,
    deterministic across processes).
-4. **Editor binary cross-process nondeterminism** (pre-existing; verify
-   checks BMP sanity only) and **GPU-driven draw compaction** (fixed-slot
-   records today) — both recorded, neither blocking.
+4. ~~Editor binary cross-process nondeterminism~~ **FIXED** (ED1: the
+   offscreen loop advanced the wall clock and wall time reached pixels via
+   the sky phase, the profiler histogram and TAA's dt; the offscreen tick is
+   now a fixed 1/60 step, regression-tested in-process and cmp-identical
+   cross-process). **GPU-driven draw compaction** (fixed-slot records today)
+   remains, recorded, not blocking.
 
 **Closed decisions — do not reopen** (all six recorded in
 `docs/deferred-work.md`): resolve-target load ops N/A; MSAA depth → Discard;

@@ -562,6 +562,19 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **The offscreen editor evidence path is deterministic across processes.**
+  Two runs of the same unchanged binary wrote different BMPs (~3.7k pixels at
+  1600×900×8 frames): the headless loop advanced the wall clock, and the wall
+  clock feeds `time.elapsed` — which the renderer reads as `SceneView::time`
+  for the sky's cloud animation and the per-draw velocity delta — and
+  `frame_ms`, which the profiler panel draws as its timeline. The loop now
+  advances a fixed 1/60 s virtual clock (`EditorApp::tick_offscreen`,
+  `app::OFFSCREEN_DT`); the loop itself moved to `app::run_offscreen` so the
+  integration tests can drive it. Regression test
+  `tests/offscreen_determinism.rs::two_offscreen_runs_write_byte_identical_bmps`
+  runs the whole path twice in one process at 1280×720 and compares the
+  screenshots byte for byte: it fails on the wall clock and passes on the
+  virtual one. The windowed loop keeps the wall clock.
 - **ssao.wgsl derivatives hoisted above the sky branch.** Same UB class as the
   SSR fix: `dpdx`/`dpdy` after a non-uniform early return are undefined where a
   2x2 quad's helper lanes straddle the sky/geometry boundary. Latent on this
