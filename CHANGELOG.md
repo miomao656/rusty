@@ -7,6 +7,23 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Renderer seams for imported content: per-material texture override and
+  vertex colours.** `Material::override_textures` / `override_albedo` /
+  `override_normal` + `Renderer::add_material_override` replace a material's
+  `TexId` albedo/normal slots with uploaded RGBA8 bytes (the splat path's
+  registration precedent: the def carries only the hookup, the pixels are
+  uploaded at registration; plain `add_material` ignores the hookup and
+  renders the `TexId` slots byte-identically). The vertex format gains a
+  `color` attribute (60-byte vertices, white by default at every construction
+  site) multiplied into albedo by `scene.wgsl`/`scene_wind.wgsl` — white is
+  the identity, so every existing draw stays byte-identical. glTF `COLOR_0`
+  now decodes into `GltfMesh::colors` (float and normalised integer samples,
+  the spec's VEC2/VEC3/VEC4 channel fills), closing the "packs' own
+  baseColorTexture and vertex colours stay unbound" trade the landscape entry
+  above recorded. Tests: `coverage_seam.rs` (override replaces the slot,
+  white-is-identity control), `coverage_gltf.rs`
+  (`gltf_import_delivers_colors_and_images` against the vendored packs),
+  in-crate `read_colors` decoder arms.
 - **Open-source glb models in the landscape preset.** `--preset landscape` now
   places CC0 models from `assets/models/` (`forest.glb` + `nature.glb`, Kay
   Lousberg + Kenney — credits in the packs' own `CREDITS.md`, kept untouched)

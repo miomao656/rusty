@@ -13,6 +13,10 @@
 //! handed back. Materials carry their name, `baseColorFactor` and the name of
 //! the image behind `baseColorTexture`; [`crate::scene::graph::SceneGraph::import_gltf`]
 //! registers those images as textures and the material names as components.
+//! Meshes carry positions, normals, UV set 0 and — when the file has them —
+//! `COLOR_0` vertex colours ([`GltfMesh::colors`], RGBA with the spec's
+//! channel fills: alpha 1 unless present, blue 0 for VEC2; integer samples
+//! divide by their maximum).
 
 use gltf::{Semantic, buffer::Data};
 
@@ -72,6 +76,10 @@ pub struct GltfMesh {
     pub normals: Vec<[f32; 3]>,
     /// Texture coordinates of UV set 0; empty when the file carries none.
     pub uvs: Vec<[f32; 2]>,
+    /// Vertex colours from `COLOR_0`, RGBA with the spec's channel fills
+    /// (alpha 1 unless present, blue 0 for VEC2); empty when the file
+    /// carries none.
+    pub colors: Vec<[f32; 4]>,
     /// Triangle indices into [`GltfMesh::positions`].
     pub indices: Vec<u32>,
     /// Material name of the first primitive — defaulting to `material<index>`
@@ -104,6 +112,7 @@ impl GltfMesh {
             positions: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),
+            colors: Vec::new(),
             indices: Vec::new(),
             material: None,
         }
@@ -312,6 +321,23 @@ fn read_mesh(mesh: &gltf::Mesh, buffers: &[Data]) -> Result<GltfMesh, String> {
             let (slice, stride) = accessor_bytes(uvs, buffers)?;
             out.uvs.extend(pairs(slice, stride, uv_count));
         }
+        if let Some(color_attr) = prim.get(&Semantic::Colors(0)) {
+            let color_count = color_attr.count();
+            // The accessor is not Copy and `accessor_bytes` consumes it, so
+            // the decode metadata is captured first.
+            let data_type = color_attr.data_type();
+            let dimensions = color_attr.dimensions();
+            let index = color_attr.index();
+            let (slice, stride) = accessor_bytes(color_attr, buffers)?;
+            out.colors.extend(read_colors(
+                slice,
+                stride,
+                color_count,
+                data_type,
+                dimensions,
+                index,
+            )?);
+        }
         if let Some(indices) = prim.indices() {
             let index_size = indices.size();
             let index_count = indices.count();
@@ -392,6 +418,74 @@ fn pairs(slice: &[u8], stride: usize, count: usize) -> Vec<[f32; 2]> {
         ]);
     }
     out
+}
+
+/// Decode `count` glTF `COLOR_0` elements into RGBA. The spec allows VEC2,
+/// VEC3 and VEC4 of float or (normalised) byte/short; missing channels fill
+/// per the spec — blue 0 and alpha 1 for VEC2, alpha 1 for VEC3 — and
+/// integer samples divide by their maximum (the spec's integer colour types
+/// are always normalised).
+fn read_colors(
+    slice: &[u8],
+    stride: usize,
+    count: usize,
+    data_type: gltf::accessor::DataType,
+    dimensions: gltf::accessor::Dimensions,
+    index: usize,
+) -> Result<Vec<[f32; 4]>, String> {
+    use gltf::accessor::{DataType, Dimensions};
+    let channels = match dimensions {
+        Dimensions::Vec2 => 2,
+        Dimensions::Vec3 => 3,
+        Dimensions::Vec4 => 4,
+        other => {
+            return Err(format!(
+                "COLOR_0 accessor {index} has type {other:?}, which is not a vector"
+            ));
+        }
+    };
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let at = i * stride;
+        let mut texel = [0.0f32; 4];
+        for (c, slot) in texel.iter_mut().enumerate() {
+            if c >= channels {
+                break;
+            }
+            let offset = at + c * sample_size(data_type);
+            let Some(chunk) = slice.get(offset..offset + sample_size(data_type)) else {
+                break;
+            };
+            *slot = match data_type {
+                DataType::F32 => f32::from_le_bytes(chunk.try_into().unwrap()),
+                DataType::U8 => chunk[0] as f32 / 255.0,
+                DataType::U16 => u16::from_le_bytes(chunk.try_into().unwrap()) as f32 / 65535.0,
+                other => {
+                    return Err(format!(
+                        "COLOR_0 accessor {index} has component type {other:?}, which the importer cannot decode"
+                    ));
+                }
+            };
+        }
+        // The spec's fills: alpha 1 unless present (VEC2/VEC3), blue 0 for
+        // VEC2 (the default above).
+        if channels < 4 {
+            texel[3] = 1.0;
+        }
+        out.push(texel);
+    }
+    Ok(out)
+}
+
+/// Bytes one sample of `data_type` occupies.
+fn sample_size(data_type: gltf::accessor::DataType) -> usize {
+    match data_type {
+        gltf::accessor::DataType::F32
+        | gltf::accessor::DataType::U32
+        | gltf::accessor::DataType::I16 => 4,
+        gltf::accessor::DataType::U8 | gltf::accessor::DataType::I8 => 1,
+        gltf::accessor::DataType::U16 => 2,
+    }
 }
 
 /// Decode `count` little-endian indices of `size` bytes each (1, 2 or 4) into
@@ -561,5 +655,166 @@ pub(crate) mod tests {
         assert!(err.contains("cannot widen"), "{err}");
         let err = widen(gltf::image::Format::R8G8B8A8, vec![1, 2, 3]).unwrap_err();
         assert!(err.contains("expected 4"), "{err}");
+    }
+
+    /// Write `text` (referencing `mesh.bin`) plus `bin` to a temp dir, parse
+    /// it, and hand back the result.
+    fn parse_with_buffer(text: &str, bin: &[u8], tag: &str) -> Result<GltfImport, String> {
+        let dir = std::env::temp_dir().join(format!("engine_gltf_color_{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir created");
+        std::fs::write(dir.join("mesh.bin"), bin).expect("bin written");
+        let path = dir.join("scene.gltf");
+        std::fs::write(&path, text).expect("gltf written");
+        let result = parse(path.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
+    /// A one-triangle glTF whose COLOR_0 accessor is
+    /// `(component_type, type, normalized)`, with `colors` as the raw bytes
+    /// appended after positions and indices. Returns the document and the
+    /// buffer.
+    fn color_fixture(
+        component_type: u32,
+        color_type: &str,
+        normalized: bool,
+        colors: &[u8],
+    ) -> (String, Vec<u8>) {
+        let mut bin = Vec::new();
+        for v in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for c in v {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        for i in 0u16..3 {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        let color_offset = bin.len();
+        bin.extend_from_slice(colors);
+        let text = format!(
+            r#"{{
+  "asset": {{ "version": "2.0" }},
+  "scene": 0,
+  "scenes": [ {{ "nodes": [0] }} ],
+  "nodes": [ {{ "name": "n", "mesh": 0 }} ],
+  "meshes": [ {{ "name": "m", "primitives": [ {{ "attributes": {{ "POSITION": 0, "COLOR_0": 2 }}, "indices": 1 }} ] }} ],
+  "accessors": [
+    {{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0] }},
+    {{ "bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR" }},
+    {{ "bufferView": 2, "componentType": {component_type}, "count": 3, "type": "{color_type}", "normalized": {normalized} }}
+  ],
+  "bufferViews": [
+    {{ "buffer": 0, "byteOffset": 0, "byteLength": 36 }},
+    {{ "buffer": 0, "byteOffset": 36, "byteLength": 6 }},
+    {{ "buffer": 0, "byteOffset": {color_offset}, "byteLength": {} }}
+  ],
+  "buffers": [ {{ "byteLength": {}, "uri": "mesh.bin" }} ]
+}}"#,
+            colors.len(),
+            bin.len()
+        );
+        (text, bin)
+    }
+
+    /// Float COLOR_0 arrives verbatim, VEC4 and VEC3 alike: missing channels
+    /// fill per the spec (alpha 1, blue 0 for VEC2).
+    #[test]
+    fn reads_float_colors() {
+        let mut colors = Vec::new();
+        for c in [
+            [1.0f32, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+            [0.25, 0.5, 0.75, 1.0],
+        ] {
+            for s in c {
+                colors.extend_from_slice(&s.to_le_bytes());
+            }
+        }
+        let (text, bin) = color_fixture(5126, "VEC4", false, &colors);
+        let import = parse_with_buffer(&text, &bin, "float4").expect("parses");
+        assert_eq!(
+            import.meshes[0].colors,
+            vec![
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [0.25, 0.5, 0.75, 1.0]
+            ]
+        );
+
+        // VEC3: alpha fills to 1.
+        let mut colors = Vec::new();
+        for c in [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+            for s in c {
+                colors.extend_from_slice(&s.to_le_bytes());
+            }
+        }
+        let (text, bin) = color_fixture(5126, "VEC3", false, &colors);
+        let import = parse_with_buffer(&text, &bin, "float3").expect("parses");
+        assert_eq!(
+            import.meshes[0].colors,
+            vec![
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0, 1.0]
+            ]
+        );
+
+        // VEC2: blue fills to 0, alpha to 1.
+        let mut colors = Vec::new();
+        for c in [[1.0f32, 0.0], [0.0, 1.0], [0.0, 0.0]] {
+            for s in c {
+                colors.extend_from_slice(&s.to_le_bytes());
+            }
+        }
+        let (text, bin) = color_fixture(5126, "VEC2", false, &colors);
+        let import = parse_with_buffer(&text, &bin, "float2").expect("parses");
+        assert_eq!(
+            import.meshes[0].colors,
+            vec![
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0]
+            ]
+        );
+    }
+
+    /// Normalised integer COLOR_0 divides by the sample maximum: the spec's
+    /// integer colour types are always normalised.
+    #[test]
+    fn reads_normalized_integer_colors() {
+        let colors: Vec<u8> = vec![255, 0, 0, 0, 255, 0, 0, 0, 255];
+        let (text, bin) = color_fixture(5121, "VEC3", true, &colors);
+        let import = parse_with_buffer(&text, &bin, "ubyte").expect("parses");
+        assert_eq!(
+            import.meshes[0].colors,
+            vec![
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0, 1.0]
+            ]
+        );
+
+        let mut colors = Vec::new();
+        for c in [0u16, 65535, 32768] {
+            colors.extend_from_slice(&c.to_le_bytes());
+            colors.extend_from_slice(&0u16.to_le_bytes());
+            colors.extend_from_slice(&c.to_le_bytes());
+        }
+        let (text, bin) = color_fixture(5123, "VEC3", true, &colors);
+        let import = parse_with_buffer(&text, &bin, "ushort").expect("parses");
+        assert_eq!(import.meshes[0].colors[0], [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(import.meshes[0].colors[1][0], 1.0);
+        assert!((import.meshes[0].colors[2][2] - 0.5).abs() < 1e-4);
+    }
+
+    /// A component type the spec does not allow for COLOR_0 is refused with a
+    /// message naming the attribute — never a panic.
+    #[test]
+    fn refuses_unsupported_color_component_type() {
+        let colors = vec![0u8; 12];
+        let (text, bin) = color_fixture(5120, "VEC4", false, &colors);
+        let err = parse_with_buffer(&text, &bin, "i8").unwrap_err();
+        assert!(err.contains("COLOR_0"), "{err}");
     }
 }

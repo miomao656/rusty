@@ -130,3 +130,12 @@ procedural-only (no file/png load); offscreen target + headless exist
 | V5 | Plugin end-to-end — example plugin crate (render pass + asset loader) + editor plugin panel + docs | agent-24 | **done — committed `0e8db08`** | Lead re-ran: fmt ✓ clippy ✓ workspace **1011/0** ✓ verify **21/21** ✓ | plugin_demo gate added (20→21); editor dev-dep path-only; panic-in-build semantics tested+documented, no engine change |
 | V6 | Final docs/ledger/verify/commit | lead | **in progress** | AGENTS.md state/gates/shaders/test-layout refreshed; ledger close | docs-only delta; full verify then commit |
 | V7 | Demo landscape on open-source glb models (forest.glb KayKit CC0 + nature.glb Kenney CC0, vendored in assets/models with their CREDITS.md): seeded terrain-aware placement, TexId materials per kind (renderer material seam deferred), evidence+tests | agent-25 | in-progress | ≥24 trees/≥12 rocks/≥200 grass/≥6 bushes placed; non-black+deterministic; node-selection test; verify 21/21 | assets already downloaded (untracked); CREDITS.md kept verbatim |
+
+## Campaign 4: photoreal push (goal-e5c48ce3, active 2026-12-13)
+
+| # | task | lane | status | acceptance | notes |
+|---|------|------|--------|------------|-------|
+| W1 | Renderer seam: glb textures + vertex colors bind to imported meshes — material texture override (bytes/file per slot) + vertex-color attribute (default white ⇒ byte-identical); gltf COLOR_0 + images wired | impl-w1 | pending | red→green pixel tests both seams; white-default control byte-identical; coverage ≥95 both crates; verify 21/21 | mesh.rs Vertex layout change is mechanical across builders |
+| W2 | Demo landscape per-kind material tuning + closer camera pose (demo-only) | impl-w2 | pending | pose shows models at readable scale; evidence unchanged fields; tests green | after W1 (uses its seam for tints/texture) |
+| W3 | CC0 PBR terrain textures (Poly Haven/ambientCG grass/rock/dirt/snow albedo+normal 1k) wired into splat layers via W1 seam; vendored with credits | impl-w3 | pending | splat layers sample file textures; determinism; verify 21/21 | textures, not models; credits file |
+| W4 | Build + run + screenshot + show; docs/ledger sweep | lead | pending | verify 21/21; show image | |

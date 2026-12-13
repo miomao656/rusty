@@ -362,3 +362,61 @@ fn gltf_import_defaults_unnamed_image_and_material() {
     assert!(assets.find("image0").is_some(), "embedded image registered");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The vendored packs carry the seam data the imported-content lane needs:
+/// `nature.glb` is vertex-baked (COLOR_0 arrives, non-white where authored)
+/// and `forest.glb` carries one image whose bytes the import registers as a
+/// resolvable texture.
+#[test]
+fn gltf_import_delivers_colors_and_images() {
+    let nature_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/models/nature.glb"
+    );
+    let forest_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/models/forest.glb"
+    );
+
+    let nature = rusty::scene::gltf::parse(nature_path).expect("nature.glb parses");
+    let colored = nature
+        .meshes
+        .iter()
+        .flat_map(|m| m.colors.iter())
+        .filter(|c| **c != [1.0, 1.0, 1.0, 1.0])
+        .count();
+    assert!(
+        colored > 0,
+        "nature.glb carries no non-white vertex colours"
+    );
+
+    let forest = rusty::scene::gltf::parse(forest_path).expect("forest.glb parses");
+    assert_eq!(forest.images.len(), 1, "forest.glb carries one image");
+    let textured = forest
+        .materials
+        .iter()
+        .find(|m| m.texture.is_some())
+        .expect("forest material is textured");
+    let name = textured.texture.as_deref().unwrap();
+    assert!(
+        forest.images.iter().any(|i| i.name == name),
+        "the material's texture reference resolves: {name}"
+    );
+
+    // The import path registers the image as a bytes texture and the handle
+    // resolves to the decoded pixels.
+    let mut graph = SceneGraph::new();
+    let mut world = World::new();
+    let mut assets = AssetServer::new();
+    graph
+        .import_gltf(forest_path, &mut world, &mut assets)
+        .expect("forest.glb imported");
+    let handle = assets.find(name).expect("image registered by name");
+    let data = assets.texture(handle).expect("texture resolves");
+    let image = forest.images.iter().find(|i| i.name == name).unwrap();
+    assert_eq!((data.width, data.height), (image.width, image.height));
+    assert_eq!(
+        data.rgba, image.rgba,
+        "the registered bytes are the decoded image"
+    );
+}

@@ -43,9 +43,9 @@ struct MaterialParams {
   emissive : f32,
   alpha : f32,
   splat_flag : f32,
+  override_flag : f32,
   pad0 : f32,
   pad1 : f32,
-  pad2 : f32,
 };
 
 // Terrain splat layers: the four tinted layer textures plus the uv scale
@@ -98,6 +98,11 @@ struct IrradianceParams {
 @group(1) @binding(11) var splat_normal_3 : texture_2d<f32>;
 @group(1) @binding(12) var splat_tex : texture_2d<f32>;
 @group(1) @binding(13) var<uniform> splat : SplatParams;
+// Per-material override slots: the uploaded albedo and normal textures. A
+// plain material binds its TexId views here; the flag in `material` gates
+// every override sample, so non-overridden draws are untouched.
+@group(1) @binding(14) var override_albedo_tex : texture_2d<f32>;
+@group(1) @binding(15) var override_normal_tex : texture_2d<f32>;
 
 // Per-draw velocity, bound through a dynamic-offset uniform in group 2:
 // `velocity.xyz` is the draw's world-space translation velocity in units
@@ -161,6 +166,9 @@ struct VertexInput {
   @location(1) normal : vec3<f32>,
   @location(2) uv : vec2<f32>,
   @location(3) tangent : vec3<f32>,
+  // Per-vertex colour (glTF COLOR_0); white by default, so meshes built
+  // without it multiply the albedo by one.
+  @location(4) color : vec4<f32>,
 };
 
 struct VertexOutput {
@@ -170,6 +178,7 @@ struct VertexOutput {
   @location(2) uv : vec2<f32>,
   @location(3) tangent : vec3<f32>,
   @location(4) light_uv : vec4<f32>,
+  @location(5) color : vec4<f32>,
 };
 
 // The scene pass writes two attachments: the lit colour and the velocity
@@ -192,6 +201,7 @@ fn vs_main(input : VertexInput) -> VertexOutput {
   out.normal = input.normal;
   out.uv = input.uv;
   out.tangent = input.tangent;
+  out.color = input.color;
   out.clip = camera.view_proj * vec4<f32>(world, 1.0);
   let lp = light_block.shadow_view_proj * vec4<f32>(world, 1.0);
   out.light_uv = vec4<f32>(lp.xyz * 0.5 + vec3<f32>(0.5), lp.w);
@@ -240,7 +250,13 @@ fn fs_main(input : VertexOutput) -> FragmentOutput {
   var albedo = vec4<f32>(0.0);
   // Tangent-space normal before the TBN transform below.
   var nm = vec3<f32>(0.0);
-  if (material.splat_flag > 0.5) {
+  if (material.override_flag > 0.5) {
+    // Per-material override: the uploaded albedo and normal replace the
+    // TexId slots; a slot the material did not override keeps its TexId
+    // view through the dummy binding.
+    albedo = textureSample(override_albedo_tex, linear_sampler, input.uv) * material.tint;
+    nm = textureSample(override_normal_tex, linear_sampler, input.uv).xyz * 2.0 - vec3<f32>(1.0);
+  } else if (material.splat_flag > 0.5) {
     // Terrain: four layers blended by the splat weights, sampled by the
     // mesh's world-XY uv; the layer tints live in the splat block. The
     // normals blend with the same weights (weighted sum, renormalised),
@@ -259,6 +275,9 @@ fn fs_main(input : VertexOutput) -> FragmentOutput {
     albedo = textureSample(albedo_tex, linear_sampler, input.uv) * material.tint;
     nm = textureSample(normal_tex, linear_sampler, input.uv).xyz * 2.0 - vec3<f32>(1.0);
   }
+  // Per-vertex colour: white by default, so this multiply is the identity
+  // for every mesh built without COLOR_0.
+  albedo *= input.color;
   if albedo.a * material.alpha < 0.02 {
     discard;
   }

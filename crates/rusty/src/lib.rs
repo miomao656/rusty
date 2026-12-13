@@ -39,6 +39,11 @@
 //!   knob is off by default) ship; the remaining GPU-driven variant —
 //!   mesh/task-shader draws — is not implemented; the
 //!   [`crate::render::features`] gate reports it inactive.
+//!   Materials also carry two import seams: a per-material texture override
+//!   ([`render::renderer::Material::override_textures`] +
+//!   [`render::renderer::Renderer::add_material_override`], uploaded bytes
+//!   replacing the `TexId` slot) and a vertex-colour attribute (white by
+//!   default, multiplied into albedo) that glTF `COLOR_0` fills.
 //! - [`physics`] rapier rigid bodies plus the convex brush world for static
 //!   level geometry.
 //! - [`player`] a CPU-only first-person player controller: input → look,

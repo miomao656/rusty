@@ -84,6 +84,25 @@ pub struct Material {
     /// flag-off branch leaves the vertex path byte-identical. Set through
     /// [`Material::wind`].
     pub wind: [f32; 4],
+    /// The per-material texture override hookup: which slots the material
+    /// replaces with uploaded bytes. Set through [`Material::override_textures`],
+    /// [`Material::override_albedo`] or [`Material::override_normal`] and
+    /// registered with [`Renderer::add_material_override`], which uploads the
+    /// pixels. `None` is a plain material; a def registered through plain
+    /// [`Renderer::add_material`] ignores the hookup (the flag stays off and
+    /// the material renders its [`TexId`] slots).
+    pub overrides: Option<OverrideSpec>,
+}
+
+/// Which texture slots a material override replaces. The pixels travel to the
+/// renderer at registration through [`Renderer::add_material_override`]; the
+/// def itself carries only the hookup, like [`SplatSpec`].
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct OverrideSpec {
+    /// Replace the albedo slot with uploaded bytes.
+    pub albedo: bool,
+    /// Replace the normal slot with uploaded bytes.
+    pub normal: bool,
 }
 
 impl Material {
@@ -97,6 +116,7 @@ impl Material {
             alpha: 1.0,
             splat: None,
             wind: [0.0; 4],
+            overrides: None,
         }
     }
 
@@ -148,6 +168,40 @@ impl Material {
         self.wind = [1.0, amplitude, frequency, 0.0];
         self
     }
+
+    /// Mark both texture slots as overridden. The RGBA8 bytes are uploaded
+    /// when the material is registered through
+    /// [`Renderer::add_material_override`].
+    #[must_use]
+    pub fn override_textures(mut self) -> Material {
+        self.overrides = Some(OverrideSpec {
+            albedo: true,
+            normal: true,
+        });
+        self
+    }
+
+    /// Mark the albedo slot as overridden; the normal slot keeps its
+    /// [`TexId`] texture.
+    #[must_use]
+    pub fn override_albedo(mut self) -> Material {
+        self.overrides = Some(OverrideSpec {
+            albedo: true,
+            normal: false,
+        });
+        self
+    }
+
+    /// Mark the normal slot as overridden; the albedo slot keeps its
+    /// [`TexId`] texture.
+    #[must_use]
+    pub fn override_normal(mut self) -> Material {
+        self.overrides = Some(OverrideSpec {
+            albedo: false,
+            normal: true,
+        });
+        self
+    }
 }
 
 /// GPU-side material: uploaded textures plus the parameter buffer.
@@ -164,6 +218,12 @@ pub struct MaterialGpu {
     pub splat_view: Option<wgpu::TextureView>,
     /// The splat layer tints and uv scale; zeroed for plain materials.
     pub splat_params: wgpu::Buffer,
+    /// The overridden albedo texture view; `None` for plain materials, whose
+    /// bind group binds the [`TexId`] albedo view in its place (never sampled
+    /// while the flag is off).
+    pub override_albedo_view: Option<wgpu::TextureView>,
+    /// The overridden normal texture view; `None` keeps the [`TexId`] normal.
+    pub override_normal_view: Option<wgpu::TextureView>,
 }
 
 /// A draw the game asks for: one mesh, one material, one transform.
@@ -232,13 +292,19 @@ pub struct LightBlockUniform {
 /// Material parameter block, mirrored in WGSL. `splat_flag` is 1.0 for a
 /// registered splat material and 0.0 for a plain one; the WGSL branch must
 /// leave every plain-material draw pixel-identical.
+///
+/// `override_flag` is 1.0 for a material registered through
+/// [`Renderer::add_material_override`] with at least one overridden slot;
+/// the WGSL override branch reads the dedicated bindings only while it is
+/// on.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct MaterialUniform {
     pub tint: [f32; 4],
     pub params: [f32; 4],
     pub splat_flag: f32,
-    pub _pad: [f32; 3],
+    pub override_flag: f32,
+    pub _pad: [f32; 2],
     /// Wind sway `(enabled, amplitude, frequency, pad)`; zero is off.
     pub wind: [f32; 4],
 }
@@ -1032,7 +1098,8 @@ impl Renderer {
                 tint: [1.0, 1.0, 1.0, 1.0],
                 params: [0.85, 0.0, 0.0, 1.0],
                 splat_flag: 0.0,
-                _pad: [0.0; 3],
+                override_flag: 0.0,
+                _pad: [0.0; 2],
                 wind: [0.0; 4],
             };
             let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1049,6 +1116,8 @@ impl Renderer {
                 def: Material::new(*id),
                 splat_view: None,
                 splat_params: empty_splat.clone(),
+                override_albedo_view: None,
+                override_normal_view: None,
             });
             let _ = a_tex;
         }
@@ -1323,6 +1392,21 @@ impl Renderer {
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     }
+                },
+                count: None,
+            });
+        }
+        // 14..=15: the per-material override albedo and normal textures. A
+        // plain material binds its `TexId` views here; the flag in the
+        // parameter block gates every override sample.
+        for binding in 14..=15 {
+            material_entries.push(wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
                 },
                 count: None,
             });
@@ -2724,8 +2808,14 @@ impl Renderer {
         // Reuse the slot for this texture when one exists. Splatted slots
         // are excluded: a plain def must never hijack (and silently
         // disable) a registered splat material.
+        // Override defs are excluded too: the hookup is ignored here (the
+        // flag stays off) — it is registered through `add_material_override`.
         if let Some(idx) = self.materials.iter().position(|m| {
-            m.def.splat.is_none() && m.def.albedo == def.albedo && m.def.tint == def.tint
+            m.def.splat.is_none()
+                && m.def.overrides.is_none()
+                && def.overrides.is_none()
+                && m.def.albedo == def.albedo
+                && m.def.tint == def.tint
         }) {
             self.update_material(idx as u32, def);
             return idx as u32;
@@ -2735,7 +2825,8 @@ impl Renderer {
             tint: def.tint,
             params: [def.roughness, def.metallic, def.emissive, def.alpha],
             splat_flag: 0.0,
-            _pad: [0.0; 3],
+            override_flag: 0.0,
+            _pad: [0.0; 2],
             wind: def.wind,
         };
         let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2758,6 +2849,8 @@ impl Renderer {
             def,
             splat_view: None,
             splat_params,
+            override_albedo_view: None,
+            override_normal_view: None,
         });
         let idx = (self.materials.len() - 1) as u32;
         let bind_group = self.material_bind_group(&self.materials[idx as usize]);
@@ -2774,7 +2867,17 @@ impl Renderer {
             tint: def.tint,
             params: [def.roughness, def.metallic, def.emissive, def.alpha],
             splat_flag: if def.splat.is_some() { 1.0 } else { 0.0 },
-            _pad: [0.0; 3],
+            // The override flag follows the def only while the slot really
+            // carries uploaded views; a plain def on an override slot keeps
+            // the slot's uploaded textures sampled (the flag stays on).
+            override_flag: if def.overrides.is_some()
+                && (m.override_albedo_view.is_some() || m.override_normal_view.is_some())
+            {
+                1.0
+            } else {
+                0.0
+            },
+            _pad: [0.0; 2],
             wind: def.wind,
         };
         self.gpu
@@ -2800,7 +2903,11 @@ impl Renderer {
             tint: def.tint,
             params: [def.roughness, def.metallic, def.emissive, def.alpha],
             splat_flag: 1.0,
-            _pad: [0.0; 3],
+            // A splat material never carries an override hookup: the splat
+            // path owns the albedo/normal slots, so the override flag stays
+            // off even if the def set one.
+            override_flag: 0.0,
+            _pad: [0.0; 2],
             wind: def.wind,
         };
         let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2827,6 +2934,78 @@ impl Renderer {
             def,
             splat_view: Some(weights_view),
             splat_params,
+            override_albedo_view: None,
+            override_normal_view: None,
+        });
+        let idx = (self.materials.len() - 1) as u32;
+        let bind_group = self.material_bind_group(&self.materials[idx as usize]);
+        self.materials[idx as usize].bind_group = Some(bind_group);
+        idx
+    }
+
+    /// Register a material whose texture slots are replaced by uploaded
+    /// bytes — the per-material override seam. `albedo` and `normal` are
+    /// `(rgba, width, height)` of decoded RGBA8 texels; `None` keeps the
+    /// def's [`TexId`] slot for that texture. A def without an override
+    /// hookup degrades to [`Self::add_material`].
+    pub fn add_material_override(
+        &mut self,
+        def: Material,
+        albedo: Option<(&[u8], u32, u32)>,
+        normal: Option<(&[u8], u32, u32)>,
+    ) -> u32 {
+        if def.overrides.is_none() {
+            return self.add_material(def);
+        }
+        let device = &self.gpu.device;
+        let override_albedo_view = albedo.map(|(rgba, w, h)| {
+            let (_, _, view) = self
+                .gpu
+                .upload_texture(w, h, rgba, "material override albedo");
+            view
+        });
+        let override_normal_view = normal.map(|(rgba, w, h)| {
+            let (_, _, view) = self
+                .gpu
+                .upload_texture(w, h, rgba, "material override normal");
+            view
+        });
+        // A hookup that uploaded nothing renders its `TexId` slots.
+        let flag = if override_albedo_view.is_some() || override_normal_view.is_some() {
+            1.0
+        } else {
+            0.0
+        };
+        let params = MaterialUniform {
+            tint: def.tint,
+            params: [def.roughness, def.metallic, def.emissive, def.alpha],
+            splat_flag: 0.0,
+            override_flag: flag,
+            _pad: [0.0; 2],
+            wind: def.wind,
+        };
+        let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("material params"),
+            contents: bytemuck::bytes_of(&params),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let splat_params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("empty splat params"),
+            contents: bytemuck::bytes_of(&SplatUniform::zeroed()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let source = self.materials[def.albedo.index()].clone_views();
+        self.materials.push(MaterialGpu {
+            albedo_view: source.albedo,
+            normal_view: source.normal,
+            sampler: source.sampler,
+            params: params_buffer,
+            bind_group: None,
+            def,
+            splat_view: None,
+            splat_params,
+            override_albedo_view,
+            override_normal_view,
         });
         let idx = (self.materials.len() - 1) as u32;
         let bind_group = self.material_bind_group(&self.materials[idx as usize]);
@@ -2837,7 +3016,9 @@ impl Renderer {
     /// Build one material bind group. A splat material binds its four layer
     /// textures plus the weights texture; a plain material binds its own
     /// albedo/normal views in the splat slots — the same dummy pattern the
-    /// FXAA bind group uses for the binding it never samples.
+    /// FXAA bind group uses for the binding it never samples. The override
+    /// slots follow the same rule: an uploaded view when the material
+    /// registered one, the `TexId` view otherwise.
     fn material_bind_group(&self, m: &MaterialGpu) -> wgpu::BindGroup {
         let device = &self.gpu.device;
         let mut albedos: [wgpu::TextureView; 4] = core::array::from_fn(|_| m.albedo_view.clone());
@@ -2846,6 +3027,14 @@ impl Renderer {
             .splat_view
             .clone()
             .unwrap_or_else(|| m.albedo_view.clone());
+        let override_albedo = m
+            .override_albedo_view
+            .clone()
+            .unwrap_or_else(|| m.albedo_view.clone());
+        let override_normal = m
+            .override_normal_view
+            .clone()
+            .unwrap_or_else(|| m.normal_view.clone());
         if let Some(spec) = m.def.splat {
             for (i, layer) in spec.layers.iter().enumerate() {
                 let views = self.materials[layer.index()].clone_views();
@@ -2912,6 +3101,14 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 13,
                     resource: m.splat_params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: wgpu::BindingResource::TextureView(&override_albedo),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: wgpu::BindingResource::TextureView(&override_normal),
                 },
             ],
         })
@@ -4689,8 +4886,9 @@ mod tests {
         // Three mat4s + camera/sun/fog/time_res + light_count + prev_view_proj.
         assert_eq!(std::mem::size_of::<CameraUniform>(), 336);
         assert_eq!(std::mem::size_of::<LightBlockUniform>(), 64 + 16 * 32);
-        // tint vec4 + roughness/metallic/emissive/alpha + splat_flag + 3 pads
-        // + wind vec4 (the vegetation wind hook; 64 bytes, 16-aligned).
+        // tint vec4 + roughness/metallic/emissive/alpha + splat_flag +
+        // override_flag + 2 pads + wind vec4 (the vegetation wind hook;
+        // 64 bytes, 16-aligned).
         assert_eq!(std::mem::size_of::<MaterialUniform>(), 64);
         // Four tint vec4s + uv_scale + 3 pads.
         assert_eq!(std::mem::size_of::<SplatUniform>(), 80);
@@ -4725,6 +4923,28 @@ mod tests {
         ] {
             assert_eq!(size % 16, 0, "size {size} is not 16-byte aligned");
         }
+    }
+
+    /// The override hookup defaults off; each builder marks the slots it
+    /// replaces.
+    #[test]
+    fn material_override_flags_default_off() {
+        assert!(Material::new(TexId::Rock).overrides.is_none());
+        let both = Material::new(TexId::Rock)
+            .override_textures()
+            .overrides
+            .unwrap();
+        assert!(both.albedo && both.normal);
+        let albedo = Material::new(TexId::Rock)
+            .override_albedo()
+            .overrides
+            .unwrap();
+        assert!(albedo.albedo && !albedo.normal);
+        let normal = Material::new(TexId::Rock)
+            .override_normal()
+            .overrides
+            .unwrap();
+        assert!(!normal.albedo && normal.normal);
     }
 
     /// The TAA jitter translates the projection exactly in NDC: every point

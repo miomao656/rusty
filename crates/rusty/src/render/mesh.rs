@@ -6,7 +6,11 @@ use crate::physics::brush::Brush;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-/// One vertex: position, normal, uv and tangent. 44 bytes.
+/// One vertex: position, normal, uv, tangent and vertex colour. 60 bytes.
+///
+/// The colour defaults to white at every construction site, so meshes built
+/// without it multiply the albedo by one — the pre-attribute frames stay
+/// byte-identical.
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct Vertex {
@@ -14,6 +18,7 @@ pub struct Vertex {
     pub normal: [f32; 3],
     pub uv: [f32; 2],
     pub tangent: [f32; 3],
+    pub color: [f32; 4],
 }
 
 impl Vertex {
@@ -23,6 +28,22 @@ impl Vertex {
             normal: [normal.x, normal.y, normal.z],
             uv,
             tangent: [tangent.x, tangent.y, tangent.z],
+            color: [1.0, 1.0, 1.0, 1.0],
+        }
+    }
+
+    /// A vertex with an explicit colour, multiplied into the albedo by the
+    /// scene shader. glTF `COLOR_0` arrives here.
+    pub fn colored(
+        pos: Vec3,
+        normal: Vec3,
+        uv: [f32; 2],
+        tangent: Vec3,
+        color: [f32; 4],
+    ) -> Vertex {
+        Vertex {
+            color,
+            ..Vertex::new(pos, normal, uv, tangent)
         }
     }
 
@@ -57,6 +78,11 @@ pub fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
                 offset: 32,
                 shader_location: 3,
                 format: wgpu::VertexFormat::Float32x3,
+            },
+            wgpu::VertexAttribute {
+                offset: 44,
+                shader_location: 4,
+                format: wgpu::VertexFormat::Float32x4,
             },
         ],
     }
@@ -501,8 +527,38 @@ mod tests {
     fn vertex_layout_matches_the_struct() {
         let layout = vertex_layout();
         assert_eq!(layout.array_stride, std::mem::size_of::<Vertex>() as u64);
-        assert_eq!(layout.attributes.len(), 4);
-        assert_eq!(std::mem::size_of::<Vertex>(), 44);
+        assert_eq!(layout.attributes.len(), 5);
+        assert_eq!(std::mem::size_of::<Vertex>(), 60);
+        // The colour attribute: offset 44, location 4, Float32x4.
+        let color = layout
+            .attributes
+            .iter()
+            .find(|a| a.shader_location == 4)
+            .expect("colour attribute");
+        assert_eq!(color.offset, 44);
+        assert_eq!(color.format, wgpu::VertexFormat::Float32x4);
+    }
+
+    /// The colour attribute defaults to white at every construction site:
+    /// `new`, `plain` and the explicit `colored`.
+    #[test]
+    fn vertex_colour_defaults_to_white() {
+        assert_eq!(
+            Vertex::new(Vec3::ZERO, Vec3::Z, [0.0, 0.0], Vec3::X).color,
+            [1.0, 1.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            Vertex::plain(Vec3::ZERO, Vec3::Z).color,
+            [1.0, 1.0, 1.0, 1.0]
+        );
+        let v = Vertex::colored(
+            Vec3::ZERO,
+            Vec3::Z,
+            [0.0, 0.0],
+            Vec3::X,
+            [0.25, 0.5, 0.75, 1.0],
+        );
+        assert_eq!(v.color, [0.25, 0.5, 0.75, 1.0]);
     }
 
     #[test]
