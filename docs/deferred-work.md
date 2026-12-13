@@ -103,10 +103,11 @@ a compacted list — the rationale is in the module doc). Remaining:
 - **GPU culling, occlusion half** — the frustum half shipped above; occlusion
   culling (hardware queries or a depth-based pass) is still open. The CPU
   `meshlet::cull_clusters` is the per-cluster reference.
-- **Clustered lighting** — the cluster grid exists (`light_grid=4096` in the
-  demo evidence) but is a CPU diagnostic; the lighting path would read cluster
-  light lists instead of the current 16-light uniform block. This one also
-  needs a scene-shader lighting rewrite.
+
+Clustered lighting shipped above: `lightgrid::GpuLightGrid` builds the
+per-cluster light lists in a compute pass (proven index-set-equal to the CPU
+`cluster::ClusterGrid` reference) and the scene shader's flag-gated path
+replaces the 16-light forward loop, un-clamped beyond it.
 
 Each is a few hundred lines after the foundation. The foundation itself is
 shared infrastructure — do it once, deliberately.
@@ -185,7 +186,7 @@ Slots in anywhere — it is mechanical, not creative.
 
 ## Recommended order
 
-1. **Compute foundation → particles → skinning → culling — all shipped; clustered lighting is the remaining compute lane.**
+1. **Compute foundation → particles → skinning → culling → clustered lighting — all shipped.**
 2. **RT / mesh shaders** — verify wgpu 31 RT support first.
 3. **Seam refactor** — anywhere; mechanical.
 

@@ -7,6 +7,26 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Clustered forward lighting.** `render/shaders/lightgrid.wgsl` +
+  `lightgrid::GpuLightGrid` build the per-cluster light lists in a compute
+  pass: one invocation per cluster (16×16 screen tiles × 16 logarithmic depth
+  slices over `[1, 10_000]` — the CPU `cluster::ClusterGrid` reference's
+  default shape, pinned by a test) tests the cluster's volume against every
+  point light and appends the overlapping light indices in ascending order.
+  The scene shader's flag-gated clustered path (`Renderer::clustered_lighting_enabled`,
+  default off) replaces the fixed ≤16-light forward loop, reading the lists and
+  the full light records (no 16-light clamp). The two paths run the same
+  per-light math in the same order, so a ≤16-light scene is bit-identical and
+  the clustered path is un-clamped beyond 16 (`tests/coverage_lighting.rs`:
+  clustered≡forward, un-clamped-beyond-16, lists≡CPU reference). The compute
+  build mirrors `ClusterGrid::cull_lights`' sphere test — including its
+  centre-depth NDC extent — with one fix to the reference: `cull_lights` mapped
+  the light's NDC y extent unflipped, so a light above the view axis was marked
+  into bottom-half tiles; it now maps to texture-space rows (v = 0 at the top),
+  the convention `cluster_index` and the scene shader's `screen_uv` use
+  (regression test in `cluster.rs`). `Feature::ClusteredLighting` flips to
+  implemented and the gate lists moved (4→3 unimplemented); `requires()` stays
+  `caps.compute`.
 - **GPU culling.** `render/shaders/cull.wgsl` + `cull::GpuCull` cull the
   frame's draws against the camera frustum in a compute pass: each draw's
   world AABB (mesh bounds × model matrix) against the six planes

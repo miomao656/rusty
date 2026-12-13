@@ -3686,26 +3686,24 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
         assert!(gate.supported(f), "{f:?} should need nothing");
         assert!(gate.active(f), "{f:?} is implemented and should be on");
     }
-    // GPU particles, GPU skinning and GPU culling ship on the compute
-    // foundation; the poor machine has compute, so all three are supported
-    // and active (culling's frame knob is off by default — the gate reports
-    // what the engine ships, not what a frame runs).
+    // GPU particles, GPU skinning, GPU culling and clustered lighting ship on
+    // the compute foundation; the poor machine has compute, so all four are
+    // supported and active (culling's and clustered lighting's frame knobs
+    // are off by default — the gate reports what the engine ships, not what
+    // a frame runs).
     assert!(gate.supported(Feature::GpuParticles));
     assert!(gate.active(Feature::GpuParticles));
     assert!(gate.supported(Feature::GpuSkinning));
     assert!(gate.active(Feature::GpuSkinning));
     assert!(gate.supported(Feature::GpuCulling));
     assert!(gate.active(Feature::GpuCulling));
-    // Clustered lighting is the remaining unimplemented GPU feature: it
-    // needs at most compute, and must not report active.
+    // Clustered lighting ships on the compute foundation: it needs at most
+    // compute, and reports active where compute exists.
     assert!(
         gate.supported(Feature::ClusteredLighting),
         "ClusteredLighting needs at most compute"
     );
-    assert!(
-        !gate.active(Feature::ClusteredLighting),
-        "ClusteredLighting is not implemented and must not report active"
-    );
+    assert!(gate.active(Feature::ClusteredLighting));
     // Nothing is wanted-but-unsupported on a fresh gate.
     assert!(!gate.wants_but_unsupported(Feature::RayTracing));
 

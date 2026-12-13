@@ -20,6 +20,7 @@ use crate::engine::Capabilities;
 use crate::math::{Aabb, Mat4, Vec2, Vec3};
 use crate::render::backend::{Camera, Gpu};
 use crate::render::cull::{self, MAX_CULL_DRAWS, world_bounds};
+use crate::render::lightgrid::{self, ClusterLightParams, MAX_CLUSTERED_LIGHTS};
 use crate::render::mesh::{GpuMesh, Vertex, vertex_layout};
 use crate::render::post::taa_jitter_offset;
 use crate::render::sky::{SkySettings, build_irradiance, build_prefiltered};
@@ -568,6 +569,16 @@ pub struct Renderer {
     cull_supported: bool,
     /// CPU scratch for the per-frame cull input.
     cull_scratch: Vec<(Aabb, u32)>,
+    /// The clustered-lighting light-list pass: a compute pass that builds
+    /// per-cluster light lists from the frame's point lights
+    /// (`render::lightgrid`).
+    pub light_grid: lightgrid::GpuLightGrid,
+    /// Whether the scene pass reads the clustered light lists instead of the
+    /// fixed ≤16-light forward loop. Off by default, so frames stay
+    /// byte-identical to the pre-clustered path. `Feature::ClusteredLighting`
+    /// reports the feature as shipped (implemented, active where compute
+    /// exists); this knob is what turns the path on.
+    pub clustered_lighting_enabled: bool,
     /// Whether the temporal resolve runs. Mirrors `PostSettings::taa_enabled`;
     /// off by default, so the pre-TAA frame stays the baseline.
     pub taa_enabled: bool,
@@ -720,6 +731,8 @@ impl Renderer {
             .flags
             .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
         let cull = cull::GpuCull::new(&device, &_queue, &caps);
+        // The clustered-lighting pass: same capability clamp as the cull.
+        let light_grid = lightgrid::GpuLightGrid::new(&device, &_queue, &caps);
 
         // ---- textures ----------------------------------------------------
         let mut materials = Vec::new();
@@ -938,6 +951,40 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // Clustered-lighting slots: the flag block, the light records
+                // and the per-cluster light lists. Bound unconditionally; the
+                // flag in the parameter block gates every read, so a
+                // clustered-off frame never samples them.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -1124,6 +1171,18 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: wgpu::BindingResource::Sampler(&cube_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: light_grid.params_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: light_grid.lights_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: light_grid.lists_buffer().as_entire_binding(),
                 },
             ],
         });
@@ -2248,6 +2307,8 @@ impl Renderer {
             cull_enabled: false,
             cull_supported,
             cull_scratch: Vec::new(),
+            light_grid,
+            clustered_lighting_enabled: false,
             taa_enabled: false,
             taa_jitter: 1.0,
             taa_frame: 0,
@@ -2995,6 +3056,18 @@ impl Renderer {
                         binding: 7,
                         resource: wgpu::BindingResource::Sampler(&sampler),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: self.light_grid.params_buffer().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: self.light_grid.lights_buffer().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: self.light_grid.lists_buffer().as_entire_binding(),
+                    },
                 ],
             });
     }
@@ -3373,6 +3446,35 @@ impl Renderer {
             }
             self.cull.record(&mut encoder, vp, &self.cull_scratch);
         }
+
+        // ---- clustered lighting (knob, default off) -----------------------
+        // The light-list compute runs in the frame encoder before the scene
+        // pass: per-cluster light lists from the frame's point lights, with
+        // no 16-light clamp (the forward path's clamp stays for the
+        // clustered-off path). The flag uniform gates the scene shader's
+        // clustered point-light path; off, the forward loop runs unchanged
+        // and the frame is byte-identical.
+        let clustered = self.clustered_lighting_enabled;
+        if clustered {
+            let records: Vec<lightgrid::ClusterLightData> = view
+                .lights
+                .iter()
+                .take(MAX_CLUSTERED_LIGHTS)
+                .map(|l| lightgrid::ClusterLightData {
+                    position: [l.position.x, l.position.y, l.position.z, l.radius],
+                    color: [l.color[0], l.color[1], l.color[2], l.intensity],
+                })
+                .collect();
+            self.light_grid.record(&mut encoder, vp, &records);
+        }
+        queue.write_buffer(
+            self.light_grid.params_buffer(),
+            0,
+            bytemuck::bytes_of(&ClusterLightParams {
+                enabled: if clustered { 1.0 } else { 0.0 },
+                _pad: [0.0; 3],
+            }),
+        );
 
         // ---- pass 1: shadow map -------------------------------------------
         {

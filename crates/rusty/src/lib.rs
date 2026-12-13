@@ -32,9 +32,12 @@
 //!   for component against the CPU `skin()` oracle) and GPU culling
 //!   ([`render::cull::GpuCull`], index-set-equal to the CPU frustum test and
 //!   pixel-identical to direct draws; the frame knob is off by default)
-//!   ship; the remaining GPU-driven variants — clustered lighting,
-//!   mesh/task-shader draws — are not implemented; the
-//!   [`crate::render::features`] gate reports them inactive.
+//!   and clustered lighting ([`render::lightgrid::GpuLightGrid`], light lists
+//!   index-set-equal to the CPU cluster-grid reference, the scene shader's
+//!   flag-gated path un-clamped past the forward loop's 16 lights; the frame
+//!   knob is off by default) ship; the remaining GPU-driven variant —
+//!   mesh/task-shader draws — is not implemented; the
+//!   [`crate::render::features`] gate reports it inactive.
 //! - [`physics`] rapier rigid bodies plus the convex brush world for static
 //!   level geometry.
 //! - [`player`] a CPU-only first-person player controller: input → look,

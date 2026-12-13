@@ -178,10 +178,15 @@ impl ClusterGrid {
             let tx1 = (((max_x * 0.5 + 0.5) * self.settings.xy_tiles as f32)
                 .ceil()
                 .clamp(0.0, self.settings.xy_tiles as f32 - 1.0)) as u32;
-            let ty0 = (((min_y * 0.5 + 0.5) * self.settings.xy_tiles as f32)
+            // Texture-space rows: v = 0 is the top row (the convention
+            // `cluster_index` counts pixel rows in, and the scene shader's
+            // `screen_uv` samples by), so the NDC y axis is flipped here —
+            // the sphere's NDC y extent [min_y, max_y] maps to texture v
+            // [(1 - max_y)/2, (1 - min_y)/2].
+            let ty0 = (((1.0 - max_y) * 0.5 * self.settings.xy_tiles as f32)
                 .floor()
                 .clamp(0.0, self.settings.xy_tiles as f32 - 1.0)) as u32;
-            let ty1 = (((max_y * 0.5 + 0.5) * self.settings.xy_tiles as f32)
+            let ty1 = (((1.0 - min_y) * 0.5 * self.settings.xy_tiles as f32)
                 .ceil()
                 .clamp(0.0, self.settings.xy_tiles as f32 - 1.0)) as u32;
             for slice in slice0..=slice1 {
@@ -253,6 +258,43 @@ mod tests {
         // A light behind the camera returns nothing.
         let behind = g.cull_lights(&[(Vec3::new(-50.0, 0.0, 0.0), 8.0)], vp, inv_vp, Vec3::ZERO);
         assert!(behind.is_empty(), "behind-camera light marked: {behind:?}");
+    }
+
+    /// Regression: `cull_lights` maps the light's NDC y extent to
+    /// texture-space rows (v = 0 at the top) — the convention `cluster_index`
+    /// counts pixel rows in and the scene shader's `screen_uv` samples by.
+    /// The pre-fix mapping ran the NDC y axis unflipped, so a light above the
+    /// view axis was marked into bottom-half tiles.
+    #[test]
+    fn cull_lights_maps_ndc_y_to_texture_rows_top_down() {
+        let cam = Camera::new(Vec3::ZERO, 0.0, 0.0, 1.0);
+        let vp = cam.view_proj();
+        let inv_vp = vp.inverse();
+        let g = grid();
+        // A light above the view axis: world +Z is the camera's up for a
+        // yaw-0 camera looking down +X, so (50, 0, 30) sits at view y = 30,
+        // depth 50 -> NDC y = 0.6 (p11 = 1 at the 90° fov), the top half of
+        // the screen.
+        let light_pos = Vec3::new(50.0, 0.0, 30.0);
+        let pairs = g.cull_lights(&[(light_pos, 8.0)], vp, inv_vp, Vec3::ZERO);
+        assert!(!pairs.is_empty(), "the light should land in some cluster");
+        // The light's own tile by `cluster_index`'s convention: NDC y 0.6 ->
+        // texture v 0.2 -> row 12 of 64 -> ty = 3; NDC x 0 -> tx = 8.
+        let own = g.cluster_index(32, 12, 50.0);
+        assert!(
+            pairs.contains(&(own, 0)),
+            "own tile {own} missing from {pairs:?}"
+        );
+        // Every marked cluster is in the top half (texture rows 0..7); the
+        // unflipped mapping produced rows 11..15 instead.
+        let per_slice = g.settings.xy_tiles * g.settings.xy_tiles;
+        for &(idx, _) in &pairs {
+            let ty = (idx % per_slice) / g.settings.xy_tiles;
+            assert!(
+                ty < 8,
+                "light above the axis marked bottom-half tile ty={ty}"
+            );
+        }
     }
 
     #[test]

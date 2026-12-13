@@ -9,6 +9,7 @@ pub mod cluster;
 pub mod compute;
 pub mod cull;
 pub mod features;
+pub mod lightgrid;
 pub mod material;
 pub mod mesh;
 pub mod meshlet;

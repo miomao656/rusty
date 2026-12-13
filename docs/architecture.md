@@ -38,9 +38,9 @@ and did the user leave it on — so "active" always means "runs". A feature the
 hardware cannot run reports `wants_but_unsupported`.
 
 `implemented()` is `false` for everything the renderer has not built: ray
-tracing, ray queries, mesh/task shaders and clustered lighting. TAA ships
-(velocity-buffer temporal resolve), and so do GPU particles, GPU skinning and
-GPU culling: `render::compute` is the workspace's first compute foundation,
+tracing, ray queries and mesh/task shaders. TAA ships
+(velocity-buffer temporal resolve), and so do GPU particles, GPU skinning,
+GPU culling and clustered lighting: `render::compute` is the workspace's first compute foundation,
 `GpuSim` mirrors the CPU particle reference step for step — the equivalence
 tests in `tests/coverage_compute.rs` hold the two paths to 1e-3 per
 component — `anim::GpuSkin` mirrors the CPU `skin()` oracle component for
@@ -49,10 +49,15 @@ divide guard and inverse-transpose normal handling; 1e-4 in the same tests),
 and `cull::GpuCull` culls the frame's draws against the camera frustum into
 an indirect draw buffer — index-set-equal to `camera::Frustum::intersects_aabb`
 and pixel-identical to direct draws (`tests/coverage_cull.rs`; the frame
-knob is off by default, so frames stay byte-identical). The frame draw path
-still skins on the CPU; wiring `GpuSkin` in is a later card. The CPU
-references (cluster grid, meshlet clustering, CPU ray traces, CPU particles)
-exist and are tested, but they are diagnostics, not the render path.
+knob is off by default, so frames stay byte-identical), and
+`lightgrid::GpuLightGrid` builds per-cluster light lists in a compute pass —
+index-set-equal to the CPU `cluster::ClusterGrid::cull_lights` reference and
+bit-identical to the forward loop within 16 lights, un-clamped beyond them
+(`tests/coverage_lighting.rs`; the frame knob is off by default). The frame
+draw path still skins on the CPU; wiring `GpuSkin` in is a later card. The CPU
+references (meshlet clustering, CPU ray traces, CPU particles) exist and are
+tested, but they are diagnostics, not the render path; the cluster grid is now
+the proven reference behind the clustered-lighting path.
 `fallback_for` is live: ray tracing names SSR, and SSR ships, so a gate
 without ray tracing resolves to the screen-space fallback.
 

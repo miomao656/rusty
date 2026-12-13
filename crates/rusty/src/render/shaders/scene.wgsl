@@ -111,6 +111,51 @@ struct DrawVelocity {
 
 @group(2) @binding(0) var<uniform> draw_velocity : DrawVelocity;
 
+// Clustered forward lighting: the per-cluster light lists the compute pass
+// builds (`render::lightgrid` + `shaders/lightgrid.wgsl`). `cluster.enabled`
+// gates the clustered point-light path; off, the fixed forward loop runs
+// unchanged and the frame is byte-identical. The grid shape (16×16 tiles ×
+// 16 log depth slices, capacity 64 lights per cluster) mirrors
+// `render::lightgrid`'s constants and the CPU reference's defaults.
+struct ClusterLightParams {
+  enabled : f32,
+  pad0 : f32,
+  pad1 : f32,
+  pad2 : f32,
+};
+
+struct ClusterLightData {
+  position : vec4<f32>, // xyz + radius
+  color : vec4<f32>,    // rgb + intensity
+};
+
+struct ClusterList {
+  count : u32,
+  pad0 : u32,
+  pad1 : u32,
+  pad2 : u32,
+  indices : array<u32, 64>,
+};
+
+@group(0) @binding(8) var<uniform> cluster : ClusterLightParams;
+@group(0) @binding(9) var<storage, read> cluster_lights : array<ClusterLightData>;
+@group(0) @binding(10) var<storage, read> cluster_lists : array<ClusterList>;
+
+const CLUSTER_TILES_U : u32 = 16u;
+const CLUSTER_TILES_F : f32 = 16.0;
+const CLUSTER_SLICES : f32 = 16.0;
+const CLUSTER_NEAR : f32 = 1.0;
+const CLUSTER_FAR : f32 = 10000.0;
+const CLUSTER_MAX_LIGHTS : u32 = 64u;
+
+// The CPU reference's `depth_to_slice` (cluster.rs): logarithmic between
+// NEAR and FAR — the slice a view-space depth lands in.
+fn cluster_depth_to_slice(z : f32) -> u32 {
+  let zz = clamp(z, CLUSTER_NEAR, CLUSTER_FAR);
+  let t = (log(zz) - log(CLUSTER_NEAR)) / (log(CLUSTER_FAR) - log(CLUSTER_NEAR));
+  return u32(clamp(floor(t * CLUSTER_SLICES), 0.0, CLUSTER_SLICES - 1.0));
+}
+
 struct VertexInput {
   @location(0) pos : vec3<f32>,
   @location(1) normal : vec3<f32>,
@@ -257,20 +302,56 @@ fn fs_main(input : VertexOutput) -> FragmentOutput {
   let spec = pow(max(dot(n, half_dir), 0.0), shininess) * (1.0 - material.roughness);
   radiance = radiance + spec * ndl * vec3<f32>(1.0, 0.95, 0.85) * 0.6;
 
-  // Dynamic point lights.
-  for (var i = 0u; i < camera.light_count; i = i + 1u) {
-    let l = light_block.lights[i];
-    let to_light = l.position - input.world;
-    let dist = length(to_light);
-    if dist > l.radius {
-      continue;
+  // Dynamic point lights: the fixed ≤16-light forward loop, or — with the
+  // clustered flag on — the per-cluster light lists the compute pass built.
+  // Both accumulate in ascending light index with the same per-light math
+  // (the cluster list is a coarse prefilter; the `dist > radius` reject is
+  // the same), so a ≤16-light scene is identical either way and the
+  // clustered path is not clamped past 16 lights.
+  if (cluster.enabled > 0.5) {
+    // The fragment's cluster: screen tile from the clip position, slice from
+    // the view-space depth through the camera's view matrix (the same depth
+    // `cluster.rs` culls with — clip.w for this projection).
+    let cur_clip = camera.view_proj * vec4<f32>(input.world, 1.0);
+    let uv = screen_uv(cur_clip);
+    let view_depth = -(camera.view * vec4<f32>(input.world, 1.0)).z;
+    let tx = u32(clamp(floor(uv.x * CLUSTER_TILES_F), 0.0, CLUSTER_TILES_F - 1.0));
+    let ty = u32(clamp(floor(uv.y * CLUSTER_TILES_F), 0.0, CLUSTER_TILES_F - 1.0));
+    let slice = cluster_depth_to_slice(view_depth);
+    let idx = slice * (CLUSTER_TILES_U * CLUSTER_TILES_U) + ty * CLUSTER_TILES_U + tx;
+    let list = cluster_lists[idx];
+    for (var i = 0u; i < CLUSTER_MAX_LIGHTS; i = i + 1u) {
+      if (i >= list.count) {
+        break;
+      }
+      let l = cluster_lights[list.indices[i]];
+      let to_light = l.position.xyz - input.world;
+      let dist = length(to_light);
+      if dist > l.position.w {
+        continue;
+      }
+      let dir = to_light / max(dist, 0.001);
+      let atten = 1.0 - dist / l.position.w;
+      let lambert = max(dot(n, dir), 0.0);
+      let h = normalize(dir + view_dir);
+      let s = pow(max(dot(n, h), 0.0), shininess) * atten * lambert;
+      radiance = radiance + (albedo.rgb * lambert + vec3<f32>(s)) * l.color.xyz * l.color.w * atten * atten;
     }
-    let dir = to_light / max(dist, 0.001);
-    let atten = 1.0 - dist / l.radius;
-    let lambert = max(dot(n, dir), 0.0);
-    let h = normalize(dir + view_dir);
-    let s = pow(max(dot(n, h), 0.0), shininess) * atten * lambert;
-    radiance = radiance + (albedo.rgb * lambert + vec3<f32>(s)) * l.color * l.intensity * atten * atten;
+  } else {
+    for (var i = 0u; i < camera.light_count; i = i + 1u) {
+      let l = light_block.lights[i];
+      let to_light = l.position - input.world;
+      let dist = length(to_light);
+      if dist > l.radius {
+        continue;
+      }
+      let dir = to_light / max(dist, 0.001);
+      let atten = 1.0 - dist / l.radius;
+      let lambert = max(dot(n, dir), 0.0);
+      let h = normalize(dir + view_dir);
+      let s = pow(max(dot(n, h), 0.0), shininess) * atten * lambert;
+      radiance = radiance + (albedo.rgb * lambert + vec3<f32>(s)) * l.color * l.intensity * atten * atten;
+    }
   }
 
   radiance = radiance + albedo.rgb * material.emissive;
