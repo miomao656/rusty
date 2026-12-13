@@ -100,7 +100,8 @@ watcher.
 | hot reload, physics, audio, glTF import, diagnostic overlay | always on |
 | ray-traced shadows/reflections, ray queries, mesh/task-shader draws | **not implemented** — CPU reference traces exist, are tested, and are diagnostics |
 | GPU particles (compute simulation proven slot-for-slot against the CPU reference) | **implemented** — sim + readback ship; the draw pass lands with the particle rendering card |
-| GPU culling, clustered lighting, GPU skinning | **not implemented** — the cluster grid and meshlet clustering are CPU diagnostics |
+| GPU skinning (compute pass proven against the CPU `skin()` oracle) | **implemented** — pass + readback ship; the draw path wires it in a later card |
+| GPU culling, clustered lighting | **not implemented** — the cluster grid and meshlet clustering are CPU diagnostics |
 
 The capability gate (`render::features`) reports what the hardware supports and
 what the engine actually ships (`Feature::implemented`), so "active" always

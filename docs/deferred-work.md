@@ -88,13 +88,13 @@ baseline changed** — statistics/non-black checks only from here.
 
 ### 4. Compute foundation → the GPU quadfecta
 
-**The workspace has zero compute pipelines.** The first one establishes the
-pattern (storage buffers, workgroup sizing, dispatch, readback) and unblocks:
+**Compute landed 2026-12-12/13**: `render/compute.rs` + `shaders/particles.wgsl`
+(P7a, `49ceec6`) established the pattern (storage buffers, workgroup sizing,
+dispatch, readback) and shipped **GPU particles** proven ≡ the CPU reference;
+`shaders/skin.wgsl` + `anim.rs::GpuSkin` (P7c) shipped **GPU skinning** proven
+≡ the CPU `skin()` oracle (skeleton + per-vertex weights already existed —
+the "no joint representation" note below was wrong). Remaining:
 
-- **GPU particles** — simulate ember/dust positions in a compute shader
-  instead of the CPU update; the demo's particle counts are the target.
-- **GPU skinning** — skin transforms in compute; needs a skeleton/joint
-  representation that does not exist yet (meshes are baked world-space).
 - **GPU culling** — compute cull against the frustum + occlusion, feed an
   indirect draw buffer. The CPU `meshlet::cull_clusters` is the reference.
 - **Clustered lighting** — the cluster grid exists (`light_grid=4096` in the

@@ -26,11 +26,13 @@
 //!   reference implementations of the cluster grid, meshlet clustering and
 //!   ray-traced shadows/reflections exist and are tested, but they are
 //!   diagnostics, not the render path. The compute foundation
-//!   ([`render::compute`]) and the GPU particle simulation
+//!   ([`render::compute`]), the GPU particle simulation
 //!   ([`render::particles::GpuSim`], proven slot-for-slot against the CPU
-//!   reference) ship; the remaining GPU-driven variants — compute culling,
-//!   clustered lighting, GPU skinning, mesh/task-shader draws — are not
-//!   implemented; the [`crate::render::features`] gate reports them inactive.
+//!   reference) and GPU skinning ([`render::anim::GpuSkin`], proven component
+//!   for component against the CPU `skin()` oracle) ship; the remaining
+//!   GPU-driven variants — compute culling, clustered lighting,
+//!   mesh/task-shader draws — are not implemented; the
+//!   [`crate::render::features`] gate reports them inactive.
 //! - [`physics`] rapier rigid bodies plus the convex brush world for static
 //!   level geometry.
 //! - [`player`] a CPU-only first-person player controller: input → look,

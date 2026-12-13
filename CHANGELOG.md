@@ -7,6 +7,18 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **GPU skinning.** `render/shaders/skin.wgsl` + `anim::GpuSkin` run the CPU
+  `skin()`'s exact scheme as a compute pass: weights normalised over the
+  bones that exist, the bone matrices blended element-wise in k order, the
+  position through the homogeneous divide guard, the normal through the
+  inverse transpose of the blend and renormalised — so the two paths agree
+  component for component (1e-4 in `tests/coverage_compute.rs`, alongside
+  determinism and unnormalized-weight tests). Rest pose, weights and bone
+  matrices upload through storage buffers; the skinned output mirrors the
+  dynamic vertex buffer's pos/normal order, and `GpuSkin::skin_into` feeds
+  straight into `GpuMesh::update_vertices`. `Feature::GpuSkinning` flips to
+  implemented and the gate lists moved; the frame draw path is unchanged —
+  the animation example keeps using the CPU `skin()`, wiring is a later card.
 - **Compute foundation + GPU particle simulation.** `render::compute` is the
   workspace's first compute infrastructure: a workgroup-size helper clamped to
   `Capabilities::max_compute_workgroup_size` (baked into the shader source,

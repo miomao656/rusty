@@ -43,8 +43,10 @@ pub enum Feature {
     Exposure,
     /// GPU particle simulation.
     GpuParticles,
-    /// GPU skeletal skinning. Not implemented: animation and skinning run on
-    /// the CPU (see [`crate::render::anim`]).
+    /// GPU skeletal skinning: a compute pass over the bone matrices, proven
+    /// component for component against the CPU [`crate::render::anim::skin`]
+    /// oracle. The frame draw path is not wired yet — the pass ships with
+    /// its readback seam.
     GpuSkinning,
     /// Asset hot reloading.
     HotReload,
@@ -121,7 +123,7 @@ impl Feature {
             // Compute is assumed everywhere wgpu runs; these report what the
             // hardware could do. Most of them are not implemented in the
             // renderer yet — `implemented` is what keeps the gate from
-            // claiming them (GPU particles ships; see below).
+            // claiming them (GPU particles and skinning ship; see below).
             Feature::GpuCulling
             | Feature::ClusteredLighting
             | Feature::GpuParticles
@@ -145,10 +147,11 @@ impl Feature {
     ///
     /// `requires` answers "could the hardware run it"; this answers "does the
     /// code run it". The two diverge for everything the renderer has not
-    /// implemented — the only compute path is the particle simulation, and
-    /// the ray-tracing and mesh-shader paths are absent. [`FeatureGate::active`]
-    /// folds this in, so the gate never claims a technology that cannot run.
-    /// Flip these to `true` as each technology ships.
+    /// implemented — the compute paths are the particle simulation and
+    /// skinning, and the ray-tracing and mesh-shader paths are absent.
+    /// [`FeatureGate::active`] folds this in, so the gate never claims a
+    /// technology that cannot run. Flip these to `true` as each technology
+    /// ships.
     pub fn implemented(self) -> bool {
         match self {
             // What the renderer runs today: the bloom/post chain applies
@@ -157,9 +160,10 @@ impl Feature {
             // kernel occlusion into the scene, the SSR pass ray-marches the
             // depth resolve for screen-space reflections, the TAA resolve
             // reprojects jittered history through the velocity buffer, and
-            // these are real CPU-side subsystems. GPU particles ship on the
-            // compute foundation: the simulation is proven against the CPU
-            // reference (rendering integration is a later card).
+            // these are real CPU-side subsystems. GPU particles and GPU
+            // skinning ship on the compute foundation: both are proven
+            // against their CPU references (rendering integration is a later
+            // card).
             Feature::Bloom
             | Feature::Exposure
             | Feature::Fxaa
@@ -167,20 +171,20 @@ impl Feature {
             | Feature::Ssao
             | Feature::Ssr
             | Feature::Taa
-            | Feature::GpuParticles => true,
+            | Feature::GpuParticles
+            | Feature::GpuSkinning => true,
             Feature::HotReload | Feature::Physics | Feature::Audio => true,
             Feature::GltfImport | Feature::Overlay => true,
             // Hardware paths the renderer does not implement: no RT pipeline,
             // no mesh/task shaders, and no compute paths beyond the particle
-            // simulation. The CPU references (cluster grid, meshlet
-            // clustering, CPU ray traces, CPU particles) exist and are tested,
-            // but they are diagnostics, not the rendering path.
+            // simulation and skinning. The CPU references (cluster grid,
+            // meshlet clustering, CPU ray traces, CPU particles) exist and
+            // are tested, but they are diagnostics, not the rendering path.
             Feature::RayTracing
             | Feature::RayQuery
             | Feature::MeshShaders
             | Feature::GpuCulling
-            | Feature::ClusteredLighting
-            | Feature::GpuSkinning => false,
+            | Feature::ClusteredLighting => false,
         }
     }
 
@@ -335,11 +339,13 @@ mod tests {
         assert!(gate2.active(Feature::HotReload));
         // GPU particles ship and the poor gate has compute: active.
         assert!(gate2.active(Feature::GpuParticles));
+        // GPU skinning ships on the compute foundation too: supported and
+        // active where compute exists.
+        assert!(gate2.active(Feature::GpuSkinning));
         // The remaining unimplemented GPU features stay inactive even where
         // compute exists.
         assert!(!gate2.active(Feature::GpuCulling));
         assert!(!gate2.active(Feature::ClusteredLighting));
-        assert!(!gate2.active(Feature::GpuSkinning));
         // TAA ships: it needs nothing from the hardware, so even the poor
         // gate reports it active.
         assert!(gate2.active(Feature::Taa));
