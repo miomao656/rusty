@@ -918,6 +918,58 @@ fn move_character_rejects_handles_and_deltas_that_cannot_move() {
     assert_eq!(world.position(capsule).unwrap(), Vec3::new(0.0, 0.0, 28.0));
 }
 
+/// A staircase of thin slabs climbing south: each slab's top face sits 8 ups
+/// above the one before, one slab every 16 ups in -Y, slabs 4 ups thick.
+/// Thin sloped geometry is where the character controller used to stall: the
+/// capsule's bottom cap comes to rest exactly one controller-offset away from
+/// a slab's top edge, every cast then reports a time-of-impact-0 hit with an
+/// edge normal tilted ~55 degrees off vertical, the autostep slope check
+/// rejects that contact as "too steep" under the 45-degree default climb
+/// limit, and the slope handler zeroes the frame's motion — the capsule stops
+/// dead partway up. See the CHANGELOG entry for the fix.
+fn thin_south_staircase(world: &mut RapierWorld, steps: usize) {
+    for i in 0..steps {
+        let top = (i as f32 + 1.0) * 8.0;
+        world.add_box(
+            Vec3::new(0.0, -((i as f32 + 0.5) * 16.0), top - 2.0),
+            Vec3::new(100.0, 8.0, 2.0),
+            0.0,
+        );
+    }
+}
+
+#[test]
+fn character_keeps_climbing_a_thin_slab_staircase() {
+    let mut world = RapierWorld::new();
+    world.add_box(
+        Vec3::new(0.0, 0.0, -50.0),
+        Vec3::new(2000.0, 2000.0, 50.0),
+        0.0,
+    );
+    // Long enough that four seconds of running stay on the staircase: the raw
+    // move_character API takes the vertical motion from the caller's feedback
+    // (the PlayerController keeps it), so a capsule that runs off the crest
+    // drifts down instead of falling.
+    thin_south_staircase(&mut world, 100);
+    // The player hull and the movement API `PlayerController` drives it with.
+    let capsule = world.add_capsule(Vec3::new(0.0, 40.0, 28.0), 12.0, 16.0, 1.0);
+    world.set_kinematic(capsule, true);
+    for _ in 0..240 {
+        world.move_character(capsule, Vec3::new(0.0, -320.0, 0.0), 1.0 / 60.0, 18.0, true);
+    }
+    let pos = world.position(capsule).unwrap();
+    // Pre-fix the capsule halts around y = +14, one controller-offset from the
+    // foot of the staircase; past that point it must keep climbing (a dozen
+    // slabs up and still rising in four seconds of running).
+    assert!(
+        pos.y < -200.0,
+        "the character stalled on the thin slabs at {:?}",
+        pos
+    );
+    assert!(pos.x.abs() < 50.0, "wandered off the staircase: {:?}", pos);
+    assert!(pos.z > 100.0, "never got up the slope: {:?}", pos);
+}
+
 #[test]
 fn step_skips_entities_that_are_not_bound_and_bindings_without_a_body() {
     let mut world = RapierWorld::new();

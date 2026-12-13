@@ -543,6 +543,22 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **The rapier character controller stalled on thin/sloped colliders.** A
+  capsule walking a slope built from thin boxes (or resting against any thin
+  edge) came to a dead stop partway: its bottom cap settles exactly one
+  controller-offset from the slab's top edge, every shape cast then reports a
+  time-of-impact-0 hit with an edge normal tilted ~55° off vertical, rapier's
+  default 45° `max_slope_climb_angle` classifies that contact as an unclimbable
+  wall, the autostep slope check rejects the step as "too steep", and the slope
+  handler zeroes the frame's motion — frozen, grounded, forever. `RapierWorld::
+  move_character` now builds its controller with a 60° climb limit
+  (`MAX_SLOPE_CLIMB_ANGLE`), which covers the thin-collider edge-normal band
+  while keeping near-vertical walls walls; verified across thin/solid slabs in
+  all four directions. Upstream class, still open in rapier 0.36 (dimforge/
+  rapier#1068, #1019): slabs whose top edge sits ~12–16 ups above the floor
+  present steeper edge normals that no wall-preserving limit covers.
+  Regression test `character_keeps_climbing_a_thin_slab_staircase` (fails on
+  the 45° default, passes on 60°).
 - **SSR reflections were nondeterministic.** `fs_ssr` reconstructed the world
   position and took its `dpdx`/`dpdy` normal derivatives *after* the non-uniform
   sky early-return, so a 2×2 quad straddling the sky/geometry boundary computed

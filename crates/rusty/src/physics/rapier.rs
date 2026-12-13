@@ -41,6 +41,16 @@ use std::collections::HashMap;
 /// roughly 100 units per metre, so Earth gravity is 981.
 const DEFAULT_GRAVITY: Vec3 = Vec3::new(0.0, 0.0, -981.0);
 
+/// The steepest surface the character controller may treat as walkable, in
+/// radians. Rapier's 45-degree default stalls the character on thin geometry:
+/// a capsule whose bottom cap rests one controller-offset away from a thin
+/// slab's top edge (or a trimesh triangle edge) takes contact normals tilted
+/// up to ~55-59 degrees off vertical — the autostep slope check then rejects
+/// the step as "too steep" and the slope handler zeroes the frame's motion,
+/// freezing the character partway up. 60 degrees covers that band while
+/// keeping near-vertical walls (90 degrees) walls.
+const MAX_SLOPE_CLIMB_ANGLE: f32 = 60.0_f32.to_radians();
+
 /// Tolerance for "this vertex lies on this plane" when triangulating a brush.
 const PLANE_EPSILON: f32 = 1e-3;
 
@@ -363,6 +373,10 @@ impl RapierWorld {
     /// whether to slide along surfaces instead of stopping on them. Returns the
     /// velocity actually achieved, that is the displacement divided by `dt`, so
     /// a wall that ate the normal component shows up as a smaller vector.
+    ///
+    /// Surfaces up to [`MAX_SLOPE_CLIMB_ANGLE`] off vertical count as walkable
+    /// slope; steeper faces are walls. The limit sits above rapier's 45-degree
+    /// default so thin colliders do not stall the character — see the constant.
     pub fn move_character(
         &mut self,
         handle: usize,
@@ -401,6 +415,7 @@ impl RapierWorld {
                 min_width: CharacterLength::Absolute(radius.max(1.0)),
                 include_dynamic_bodies: true,
             }),
+            max_slope_climb_angle: MAX_SLOPE_CLIMB_ANGLE,
             ..KinematicCharacterController::default()
         };
 

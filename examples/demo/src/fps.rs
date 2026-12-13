@@ -28,11 +28,13 @@
 //!
 //! The westward walk is the one measured line that stays grounded for the
 //! whole script: it descends onto the plaza's flattened disk. On the *sloped*
-//! shore lines the rapier character controller stalls partway — the capsule
-//! stops dead on ground far below any slope it should struggle on (reproduced
-//! in a bare [`RapierWorld`] with thin box colliders, independent of this
-//! module), so the spawn faces the flat plaza rather than fight it. Fixing the
-//! stall is a `rusty`/rapier question, out of this module's scope.
+//! shore lines the rapier character controller used to stall partway — the
+//! capsule stopped dead on ground far below any slope it should struggle on;
+//! the bare-collider reproduction of it (thin box colliders in a
+//! [`RapierWorld`]) is fixed in `rusty`'s controller, whose climb limit now
+//! covers the edge-normal band thin colliders produce (CHANGELOG, and
+//! `character_keeps_climbing_a_thin_slab_staircase`). The spawn still faces the
+//! flat plaza: the measured showcase line.
 
 use rusty::Engine;
 use rusty::asset::texture::TexId;
