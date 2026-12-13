@@ -919,3 +919,60 @@ fn landscape_terrain_uses_file_textures() {
         .unwrap_or_else(|| panic!("no landscape final line in:\n{stdout}"));
     assert_eq!(field(last, "water"), Some("on"), "water not on: {last}");
 }
+
+/// 18. The scripted first-person run (`--fps`): the capsule walks the
+///     landscape terrain without falling through it. The evidence line stakes
+///     `moved > 200` ups and `grounded=true` on the process's exit code (walk's
+///     contract), and the rendered frame — the player camera with its
+///     crosshair — is not black.
+#[test]
+fn fps_script_walks_and_stays_grounded() {
+    let dir = scratch("fps");
+    let bmp_path = dir.join("fps.bmp");
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--fps",
+        "--screenshot",
+        bmp_path.to_str().unwrap(),
+    ]);
+    let bmp = read_bmp(&bmp_path);
+    let mean: u32 = bmp.pixels.iter().map(|&b| u32::from(b)).sum::<u32>() / bmp.pixels.len() as u32;
+    assert!(mean > 8, "the fps frame is black (mean byte {mean})");
+    let line = stdout
+        .lines()
+        .find(|l| l.contains("demo: fps "))
+        .unwrap_or_else(|| panic!("no fps evidence line in:\n{stdout}"));
+    let moved: f32 = field(line, "moved")
+        .expect("no moved=")
+        .parse()
+        .expect("moved");
+    assert!(moved > 200.0, "the script only moved {moved} ups: {line}");
+    assert_eq!(
+        field(line, "grounded"),
+        Some("true"),
+        "not grounded at the end: {line}"
+    );
+    assert_eq!(
+        field(line, "evidence"),
+        Some("ok"),
+        "evidence not ok: {line}"
+    );
+}
+
+/// 19. The fps run is deterministic: two identical invocations print the same
+///     evidence line. The terrain, the script and the controller are all
+///     fixed — no clock, timing or GPU state enters the line.
+#[test]
+fn fps_run_is_deterministic() {
+    let run = || {
+        let stdout = run_checked(&["--offscreen", "--fps"]);
+        stdout
+            .lines()
+            .find(|l| l.contains("demo: fps "))
+            .unwrap_or_else(|| panic!("no fps evidence line in:\n{stdout}"))
+            .to_string()
+    };
+    let a = run();
+    let b = run();
+    assert_eq!(a, b, "two fps runs differ:\n{a}\n{b}");
+}

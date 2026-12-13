@@ -41,7 +41,14 @@
 //! clock while the rocks stay put. The pose sits at mid-distance to the
 //! model cluster — close enough that canopies read as canopies, far enough
 //! that they are not close-up shards.
-//! No colliders are added, since the demo has no player to collide with.
+//! The landscape preset is also the demo's first-person mode: `F` in the
+//! windowed app swaps the orbit rig for a [`rusty::player::PlayerController`]
+//! capsule on the terrain — mouse-look, WASD, Space, a crosshair, ESC
+//! releasing the cursor grab walk-style — and `--offscreen --fps` runs the
+//! same path headless with a scripted input (idle, then W held) and prints a
+//! `demo: fps moved=… grounded=…` evidence line. The capsule collides with
+//! the heightfield through trimesh colliders built from the terrain mesh
+//! (see [`fps`] for the seam and the spawn).
 //!
 //! # What each technology is doing here
 //!
@@ -97,6 +104,9 @@
 //! camera (the overlay preset is the wide camera with the diagnostic overlay
 //! drawn; landscape swaps in the terrain scene), and `--no-post` captures the
 //! raw scene: unit exposure, no bloom, no vignette.
+//! `--fps` runs the scripted first-person walk offscreen on the landscape
+//! (240 frames by default) and prints its evidence line; it requires
+//! `--offscreen` and implies the landscape preset.
 //! `--quality low|medium|high|ultra` applies the renderer's quality preset
 //! (scale, shadow size, bloom iterations, SSR steps, TAA/SSAO) *after* the
 //! scene preset, so an explicit `--quality` wins over the preset's own post
@@ -114,14 +124,16 @@
 //! atlas size, the frame count, the simulated seconds, the average and worst tick
 //! milliseconds, and the profiler's average and peak per scope.
 
+mod fps;
 mod models;
 
 use rusty::Engine;
 use rusty::asset::texture::TexId;
 use rusty::ecs::{Entity, Transform, World};
-use rusty::input::{Button, Key};
+use rusty::input::{Button, InputState, Key};
 use rusty::jobs::Scheduler;
 use rusty::math::{Aabb, Mat4, Ray, Vec2, Vec3, Vec4};
+use rusty::player::{PlayerConfig, PlayerController};
 use rusty::render::anim::{AnimClip, Animator, Keyframe, Skeleton, skin};
 use rusty::render::camera::Cascades;
 use rusty::render::cluster::{ClusterGrid, ClusterSettings};
@@ -262,6 +274,12 @@ struct Args {
     /// The quality preset to apply after the scene preset; `None` applies
     /// nothing (the renderer's shipped defaults stay).
     quality: Option<QualityPreset>,
+    /// The offscreen scripted first-person run (`--fps`): the landscape
+    /// preset walked by a scripted [`PlayerController`].
+    fps: bool,
+    /// Whether `--frames` was given explicitly; `--fps` defaults its run to
+    /// 240 frames when it was not.
+    frames_given: bool,
 }
 
 /// The fixed offscreen cameras, the overlay variant of the wide one, and the
@@ -331,6 +349,8 @@ impl Args {
             save_scene: None,
             load_scene: None,
             quality: None,
+            fps: false,
+            frames_given: false,
         };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
@@ -340,7 +360,10 @@ impl Args {
             };
             match arg.as_str() {
                 "--offscreen" => a.offscreen = true,
-                "--frames" => a.frames = value().parse().unwrap_or_else(|_| fail("--frames N")),
+                "--frames" => {
+                    a.frames = value().parse().unwrap_or_else(|_| fail("--frames N"));
+                    a.frames_given = true;
+                }
                 "--width" => a.width = value().parse().unwrap_or_else(|_| fail("--width W")),
                 "--height" => a.height = value().parse().unwrap_or_else(|_| fail("--height H")),
                 "--screenshot" => a.screenshot = Some(value()),
@@ -350,8 +373,20 @@ impl Args {
                 "--quality" => a.quality = Some(parse_quality(&value())),
                 "--save-scene" => a.save_scene = Some(value()),
                 "--load-scene" => a.load_scene = Some(value()),
+                "--fps" => a.fps = true,
                 other => fail(&format!("unknown argument {other}")),
             }
+        }
+        if a.fps {
+            // The scripted run needs the headless path, and the terrain is
+            // the collider: the FPS mode is the landscape preset.
+            if !a.offscreen {
+                fail("--fps requires --offscreen");
+            }
+            if !a.frames_given {
+                a.frames = 240;
+            }
+            a.preset = Preset::Landscape;
         }
         a
     }
@@ -3077,6 +3112,30 @@ fn run_offscreen(args: &Args) {
     engine
         .world
         .schedule_system("demo", vec![], demo_system(Arc::clone(&state)));
+    if args.fps {
+        // The scripted first-person run: the terrain colliders and the
+        // capsule are built inside, and the evidence line is the proof —
+        // the exit code is staked on it, walk's contract.
+        let outcome = fps::run_offscreen(&mut engine, &state, args.frames);
+        if let Some(path) = &args.screenshot {
+            ensure_parent(path);
+            engine
+                .write_screenshot(path)
+                .unwrap_or_else(|e| fail(&format!("screenshot: {e}")));
+        }
+        let ok = outcome.moved > 200.0 && outcome.grounded;
+        println!(
+            "demo: fps moved={:.1} ups grounded={} frames={} evidence={}",
+            outcome.moved,
+            outcome.grounded,
+            outcome.frames,
+            if ok { "ok" } else { "insufficient" }
+        );
+        if !ok {
+            std::process::exit(1);
+        }
+        return;
+    }
     let mut overlay = (args.preset == Preset::Overlay).then(|| Overlay::new(&engine.renderer));
 
     let mut sim_time = 0.0f32;
@@ -3177,6 +3236,13 @@ struct App {
     settings: rusty::settings::Settings,
     /// Which page the ESC menu is showing.
     menu_page: MenuPage,
+    /// The camera mode: the orbit rig, or the first-person player (F on the
+    /// landscape preset).
+    mode: fps::Mode,
+    /// The FPS state while [`fps::Mode::Fps`]: the capsule on the terrain.
+    /// Survives a toggle back to orbit, so re-entering resumes in place; the
+    /// terrain colliders stay in the physics world.
+    fps_state: Option<fps::Fps>,
 }
 
 impl App {
@@ -3344,10 +3410,23 @@ impl App {
 
     /// Orbit, pan, zoom, fly and the toggles, read from one frame of input.
     fn frame_input(&mut self) {
+        // The input snapshot first: an immutable borrow that ends before the
+        // `&mut self` toggle helpers below run, so F can act on the app.
+        let input = match self.engine.as_ref() {
+            Some(engine) => engine.input_state().clone(),
+            None => return,
+        };
+
+        // F toggles the first-person player on the landscape preset (the
+        // terrain is the collider); the menu owns the keys while it is open.
+        if input.was_pressed(Key::F) && !self.menu_open && self.landscape_present() {
+            self.toggle_fps();
+            return;
+        }
+
         let Some(engine) = self.engine.as_mut() else {
             return;
         };
-        let input = engine.input_state().clone();
 
         // ESC toggles between mouse-look and the menu. It is handled before
         // anything else so the menu can always be reached.
@@ -3357,7 +3436,23 @@ impl App {
         // player reaches for, so it must work from any state; resuming is what
         // a click is for.
         if input.was_pressed(Key::Escape) {
-            self.release_cursor();
+            if self.mode == fps::Mode::Fps {
+                // walk's semantics: ESC releases the grab and stays in the
+                // player mode — no menu — until F returns to orbit.
+                self.release_cursor();
+                self.menu_open = false;
+            } else {
+                self.release_cursor();
+            }
+            return;
+        }
+
+        if self.mode == fps::Mode::Fps {
+            // The player reads the input in `about_to_wait`; here a click
+            // only recaptures the cursor, walk-style.
+            if !self.captured && input.buttons_pressed.contains(&Button::Left) {
+                self.capture_cursor();
+            }
             return;
         }
 
@@ -3505,6 +3600,52 @@ impl App {
         self.sim_time += STEP;
         run_frame(engine, state, None, false);
     }
+
+    /// True when the current scene carries the landscape heightfield — the
+    /// FPS mode's collider source.
+    fn landscape_present(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|s| s.lock().unwrap().landscape.is_some())
+    }
+
+    /// Enter or leave the first-person player. Entering builds the terrain
+    /// trimesh colliders once through the [`fps::build_terrain_colliders`]
+    /// seam and spawns the capsule at the documented lake-edge point; leaving
+    /// releases the cursor and restores the orbit camera — the orbit state
+    /// was never touched, so it is exactly where it was. The capsule and the
+    /// colliders survive the toggle, so re-entering resumes in place without
+    /// rebuilding.
+    fn toggle_fps(&mut self) {
+        if self.mode == fps::Mode::Fps {
+            self.release_cursor();
+            self.menu_open = false;
+            self.mode = fps::Mode::Orbit;
+            return;
+        }
+        if self.fps_state.is_none() {
+            let Some(state) = self.state.clone() else {
+                return;
+            };
+            let Some(engine) = self.engine.as_mut() else {
+                return;
+            };
+            let s = state.lock().unwrap();
+            let Some(land) = s.landscape.as_ref() else {
+                return;
+            };
+            let spawn = fps::spawn_feet(&land.hf);
+            // The handles are bookkeeping only — the physics world owns the
+            // colliders — so they are dropped here.
+            fps::build_terrain_colliders(&mut engine.physics, &land.hf);
+            let mut player =
+                PlayerController::new(&mut engine.physics, spawn, PlayerConfig::default());
+            player.yaw = fps::SPAWN_YAW;
+            self.fps_state = Some(fps::Fps { player });
+        }
+        self.mode = fps::Mode::Fps;
+        self.capture_cursor();
+    }
 }
 
 impl ApplicationHandler for App {
@@ -3605,6 +3746,19 @@ impl ApplicationHandler for App {
         if !self.paused {
             engine.simulate(STEP);
             self.sim_time += STEP;
+            if self.mode == fps::Mode::Fps
+                && let Some(fps) = self.fps_state.as_mut()
+            {
+                // walk's steer pattern: the controller steps with the live
+                // input only while the cursor is grabbed, so keys typed
+                // outside mouse-look cannot walk the player around.
+                let steer = if self.captured {
+                    engine.input_state().clone()
+                } else {
+                    InputState::default()
+                };
+                fps.player.update(&steer, &mut engine.physics, STEP);
+            }
         }
         {
             let mut s = state.lock().unwrap();
@@ -3664,13 +3818,26 @@ impl App {
         let mut s = state.lock().unwrap();
         let mut profiler = std::mem::replace(&mut s.profiler, Profiler::new());
         profiler.begin(s.frame);
+        if self.mode == fps::Mode::Fps
+            && let Some(fps) = self.fps_state.as_ref()
+        {
+            // The player camera is the eye — no orbit clamp, no double
+            // offset — and the crosshair marks the centre, as in walk.
+            let aspect = engine.width as f32 / engine.height as f32;
+            engine.camera = fps.player.camera(aspect);
+        }
         let view = s.scene_view(engine);
         let render_t = Instant::now();
         // The overlay has to go through the same target as the composite.
         // Drawing it into the offscreen texture after `render_view` had already
         // presented put the whole HUD on a texture nobody looked at, so the
         // window showed the scene with no readout and no menu.
-        if self.menu_open {
+        if self.mode == fps::Mode::Fps {
+            let (w, h) = (engine.width as f32, engine.height as f32);
+            overlay.begin(w, h);
+            overlay.crosshair(w * 0.5, h * 0.5, 10.0, 4.0, [1.0, 1.0, 1.0, 0.85]);
+            engine.render_view_with_overlay(view, overlay);
+        } else if self.menu_open {
             let mouse = engine.input_state().mouse_position;
             overlay.begin(engine.width as f32, engine.height as f32);
             // The menu is drawn from the settings themselves, so a page the
@@ -3716,6 +3883,8 @@ fn run_windowed(args: &Args) {
             save_scene: args.save_scene.clone(),
             load_scene: args.load_scene.clone(),
             quality: args.quality,
+            fps: args.fps,
+            frames_given: args.frames_given,
         },
         sim_time: 0.0,
         next_evidence: 1.0,
@@ -3739,6 +3908,8 @@ fn run_windowed(args: &Args) {
         quit: false,
         settings: rusty::settings::Settings::default(),
         menu_page: MenuPage::Main,
+        mode: fps::Mode::default(),
+        fps_state: None,
     };
     event_loop
         .run_app(&mut app)
@@ -3778,6 +3949,8 @@ mod tests {
             save_scene: None,
             load_scene: None,
             quality: None,
+            fps: false,
+            frames_given: false,
         };
         let mut demo = Demo::new(&mut engine, &args);
         demo.upload_particles(&mut engine);

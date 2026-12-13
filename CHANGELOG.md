@@ -7,6 +7,21 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **The demo's landscape preset is walkable in first person.** A new
+  `examples/demo/src/fps.rs` module adds a `PlayerController` capsule on the
+  terrain: windowed, `F` toggles the orbit rig for the player (mouse-look,
+  WASD, Space, a crosshair; the cursor grabs on entry, ESC releases it
+  walk-style, `F` returns to orbit with the orbit state untouched); offscreen,
+  `--fps` runs a scripted walk (idle, then W held) and prints a
+  `demo: fps moved=… grounded=…` evidence line whose `moved > 200` /
+  `grounded=true` the exit code stakes on. The capsule collides with the
+  heightfield through trimesh colliders built from the landscape's own mesh via
+  the `RapierWorld::add_brush` seam — partitioned into one-row strips, since
+  `brush_trimesh` scans every vertex per plane and a single 257² brush would be
+  ~5×10⁹ scans. Tests: `fps_script_walks_and_stays_grounded` and
+  `fps_run_is_deterministic` (demo), `fps_spawn_sits_on_terrain` and
+  `fps_script_is_idle_then_w` (unit). Every other preset and binary stays
+  byte-identical.
 - **The landscape terrain samples vendored CC0 PBR textures.** The four splat
   layers (grass, rock, dirt, snow) are no longer procedural `TexId` tints:
   `assets/textures/` ships eight 1k JPGs — an albedo plus an OpenGL-convention
