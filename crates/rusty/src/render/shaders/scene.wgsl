@@ -116,6 +116,26 @@ struct DrawVelocity {
 
 @group(2) @binding(0) var<uniform> draw_velocity : DrawVelocity;
 
+// Per-draw instancing (group 3): while `enabled` is on, the vertex stage
+// fetches the draw's world transform from
+// `instance_matrices[@builtin(instance_index)]` — the instance matrix IS
+// the world transform (this vertex stage has no separate model matrix;
+// `Draw::model` feeds bounds and velocity only). Off, every draw keeps the
+// untouched `world = input.pos` path, so non-instanced frames stay
+// byte-identical by construction. The matrices are column-major
+// `mat4x4<f32>`, mirroring the engine's `Mat4` memory layout byte for byte
+// (translation in column 3); directions (normal, tangent) take the
+// upper-3x3, exact for rotation and uniform scale.
+struct InstanceParams {
+  enabled : f32,
+  count : u32,
+  pad0 : u32,
+  pad1 : u32,
+};
+
+@group(3) @binding(0) var<uniform> instance : InstanceParams;
+@group(3) @binding(1) var<storage, read> instance_matrices : array<mat4x4<f32>>;
+
 // Clustered forward lighting: the per-cluster light lists the compute pass
 // builds (`render::lightgrid` + `shaders/lightgrid.wgsl`). `cluster.enabled`
 // gates the clustered point-light path; off, the fixed forward loop runs
@@ -194,13 +214,21 @@ struct FragmentOutput {
 };
 
 @vertex
-fn vs_main(input : VertexInput) -> VertexOutput {
+fn vs_main(@builtin(instance_index) inst : u32, input : VertexInput) -> VertexOutput {
   var out : VertexOutput;
-  let world = input.pos;
+  var world = input.pos;
+  var normal = input.normal;
+  var tangent = input.tangent;
+  if (instance.enabled > 0.5) {
+    let x = instance_matrices[inst];
+    world = (x * vec4<f32>(input.pos, 1.0)).xyz;
+    normal = (x * vec4<f32>(input.normal, 0.0)).xyz;
+    tangent = (x * vec4<f32>(input.tangent, 0.0)).xyz;
+  }
   out.world = world;
-  out.normal = input.normal;
+  out.normal = normal;
   out.uv = input.uv;
-  out.tangent = input.tangent;
+  out.tangent = tangent;
   out.color = input.color;
   out.clip = camera.view_proj * vec4<f32>(world, 1.0);
   let lp = light_block.shadow_view_proj * vec4<f32>(world, 1.0);

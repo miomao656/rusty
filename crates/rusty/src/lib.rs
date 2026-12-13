@@ -39,6 +39,11 @@
 //!   knob is off by default) ship; the remaining GPU-driven variant —
 //!   mesh/task-shader draws — is not implemented; the
 //!   [`crate::render::features`] gate reports it inactive.
+//!   The GPU instancing seam ([`render::renderer::Renderer::
+//!   add_instance_transforms`] + [`render::renderer::Renderer::
+//!   queue_instanced_draw`]) lets one draw carry N instance transforms
+//!   uploaded once and fetched per vertex through `@builtin(instance_index)`;
+//!   the flag-off path is byte-identical to the pre-seam frames.
 //!   Materials also carry two import seams: a per-material texture override
 //!   ([`render::renderer::Material::override_textures`] +
 //!   [`render::renderer::Renderer::add_material_override`], uploaded bytes
@@ -58,10 +63,11 @@
 //!   the procedural path byte-identical).
 //! - [`vegetation`] seeded procedural scatter over a [`terrain::Heightfield`]:
 //!   tree/grass/rock instance plans honouring height, slope and water-line
-//!   rules, merged world-space meshes per kind for the renderer (no
-//!   instancing seam exists — transforms bake at build time), and the
-//!   flag-gated wind-sway hook ([`render::renderer::Material::wind`], off by
-//!   default) the scene shader's vertex stage reads.
+//!   rules, merged world-space meshes per kind for the renderer (transforms
+//!   bake at build time — the GPU instancing seam exists now, but merged
+//!   meshes keep one draw per kind and need no per-frame instance uploads),
+//!   and the flag-gated wind-sway hook ([`render::renderer::Material::wind`],
+//!   off by default) the scene shader's vertex stage reads.
 //! - [`audio`] a cpal mixer over a synthesised sound bank.
 //! - [`jobs`], [`time`], [`input`] the supporting systems.
 //!

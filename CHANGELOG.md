@@ -7,6 +7,25 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **The GPU instancing seam.** `Renderer::add_instance_transforms` uploads N
+  column-major `Mat4`s once (a storage buffer of `mat4x4<f32>`, byte-for-byte
+  the engine's `Mat4` layout) and returns a handle; `Renderer::queue_instanced_draw`
+  queues one draw carrying that handle, issued after `SceneView::draws` with
+  `instance_count = N` in the scene and depth-resolve passes. The scene shader
+  fetches the transform per vertex through `@builtin(instance_index)` — the
+  instance matrix IS the world transform (the vertex stage has no separate
+  model matrix; `Draw::model` feeds bounds and velocity only) — flag-gated by
+  a per-draw `InstanceParams` block at group 3, so flag-off frames are
+  byte-identical by construction and a 0-count draw is never issued. The
+  buffers upload once and survive frames (`instance_info` /
+  `instance_upload_count` expose the contract). `Draw`/`SceneView` are
+  unchanged (exhaustively constructed by the examples); the seam is a
+  renderer-side queue. Instanced draws bypass the cull pass and contribute no
+  per-draw velocity; instancing and wind sway are mutually exclusive (the
+  instance branch lives in `scene.wgsl`). Tests:
+  `instanced_draw_matches_repeated_draws` (byte-identical to three baked
+  draws), `non_instanced_frames_byte_identical`,
+  `instance_buffer_layout_and_count_contract` (coverage_instancing).
 - **The demo's landscape preset is walkable in first person.** A new
   `examples/demo/src/fps.rs` module adds a `PlayerController` capsule on the
   terrain: windowed, `F` toggles the orbit rig for the player (mouse-look,

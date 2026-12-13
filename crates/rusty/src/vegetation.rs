@@ -9,11 +9,14 @@
 //! different seed produces different ones. [`VegetationPlan::build_meshes`]
 //! bakes the instances into one [`MeshBuilder`] per kind with seeded
 //! variation (scale, yaw, canopy blob count, jitter) — merged meshes, not
-//! instances: the renderer has no instancing seam (a draw is one mesh + one
-//! material + one model matrix, and the scene shader ignores `Draw::model`),
-//! so the transforms are baked into world-space vertices at build time. The
-//! trade: no per-frame instance updates and no per-instance frustum culling,
-//! in exchange for one draw per kind and no pipeline changes.
+//! instances: the renderer's GPU instancing seam exists
+//! ([`Renderer::add_instance_transforms`](crate::render::renderer::Renderer::add_instance_transforms)),
+//! but vegetation bakes its transforms into world-space vertices at build
+//! time anyway — one draw per kind, no per-frame instance uploads, no
+//! pipeline changes. The trade: no per-frame instance updates and no
+//! per-instance frustum culling, in exchange for one draw per kind. (The
+//! scene shader ignores `Draw::model`; the instance seam applies its matrix
+//! in the vertex stage.)
 //!
 //! Drawing: register the three meshes with
 //! [`Renderer::add_mesh`](crate::render::renderer::Renderer::add_mesh) and

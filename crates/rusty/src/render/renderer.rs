@@ -497,6 +497,31 @@ pub struct DrawVelocity {
 const VELOCITY_STRIDE: u64 = 256;
 const VELOCITY_MAX_DRAWS: usize = 2048;
 
+/// Per-draw instance params block, mirrored in WGSL (`InstanceParams` in
+/// `scene.wgsl`), bound at group 3. `enabled` is 1.0 while the draw fetches
+/// its world transform from the instance buffer; 0.0 keeps the untouched
+/// `world = input.pos` path, so non-instanced frames are byte-identical.
+/// `count` is the number of valid entries in the buffer; the renderer never
+/// issues a draw with count 0.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct InstanceParams {
+    pub enabled: f32,
+    pub count: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+/// One uploaded instance-transform buffer: `count` column-major [`Mat4`]s
+/// (64 bytes each — the WGSL `mat4x4<f32>` layout), the params block, and
+/// the group-3 bind group binding both. Created once by
+/// [`Renderer::add_instance_transforms`] and never re-uploaded; the bind
+/// group keeps the buffers alive.
+struct InstanceGpu {
+    bind_group: wgpu::BindGroup,
+    count: u32,
+}
+
 /// The TAA accumulation ramp: the history weight settles at
 /// `1 / TAA_ACCUM_RAMP` and holds. Eight frames is the decision record's
 /// default.
@@ -885,6 +910,24 @@ pub struct Renderer {
     velocity_bind_group: wgpu::BindGroup,
     /// CPU scratch for the per-frame velocity upload.
     velocity_scratch: Vec<DrawVelocity>,
+    /// The group-3 instance layout: the per-draw params block plus the
+    /// transform array, referenced by the scene and depth-resolve pipelines.
+    instance_layout: wgpu::BindGroupLayout,
+    /// The flag-off instance bind group: `enabled = 0` plus one identity row.
+    /// Every non-instanced scene/depth draw binds it — the pipeline layout
+    /// requires the group, and the shader's gated branch never reads the
+    /// matrices while the flag is off.
+    instance_bind_group: wgpu::BindGroup,
+    /// The uploaded instance-transform buffers, indexed by handle.
+    instances: Vec<InstanceGpu>,
+    /// The per-frame instanced draw queue: `(mesh, material, instance
+    /// handle)` entries drawn after `SceneView::draws` in the scene and
+    /// depth-resolve passes; cleared every frame.
+    instanced_queue: Vec<(u32, u32, u32)>,
+    /// Total instance-transform uploads since construction. The buffers are
+    /// uploaded once and never re-uploaded; the counter is the lifecycle
+    /// test's seam.
+    instance_upload_count: u64,
     /// The previous frame's draw list, for matching draws to compute the
     /// per-draw translation delta.
     prev_draws: Vec<Draw>,
@@ -1462,6 +1505,35 @@ impl Renderer {
             }],
         });
 
+        // The per-draw instance group: the params block plus the transform
+        // array, bound at group 3 in the scene and depth-resolve passes.
+        // Created here because the scene pipelines below reference it.
+        let instance_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("instance layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
         // ---- shadow map ---------------------------------------------------
         let shadow_texture = gpu.depth_texture(shadow_size, shadow_size, 1);
         let shadow_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1818,79 +1890,86 @@ impl Renderer {
         // the flag-gated vertex sway) shares every layout, target, blend,
         // depth and MSAA state: off-flag draws keep the untouched scene
         // shader, so their frames stay byte-identical by construction.
-        let make_scene_pipeline =
-            |module: &wgpu::ShaderModule, label: &'static str| -> wgpu::RenderPipeline {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(
-                        &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                            label: Some(label),
-                            bind_group_layouts: &[
-                                Some(&global_layout),
-                                Some(&material_layout),
-                                Some(&velocity_layout),
-                            ],
-                            immediate_size: 0,
-                        }),
-                    ),
-                    vertex: wgpu::VertexState {
-                        module,
-                        entry_point: Some("vs_main"),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        buffers: &[Some(vertex_layout())],
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module,
-                        entry_point: Some("fs_main"),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        targets: &[
-                            Some(wgpu::ColorTargetState {
-                                format: wgpu::TextureFormat::Rgba16Float,
-                                blend: Some(wgpu::BlendState {
-                                    color: wgpu::BlendComponent {
-                                        src_factor: wgpu::BlendFactor::SrcAlpha,
-                                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                        operation: wgpu::BlendOperation::Add,
-                                    },
-                                    alpha: wgpu::BlendComponent {
-                                        src_factor: wgpu::BlendFactor::One,
-                                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                        operation: wgpu::BlendOperation::Add,
-                                    },
-                                }),
-                                write_mask: wgpu::ColorWrites::ALL,
-                            }),
-                            Some(wgpu::ColorTargetState {
-                                // The velocity attachment: written unblended,
-                                // resolved to the single-sample velocity buffer.
-                                format: wgpu::TextureFormat::Rg16Float,
-                                blend: None,
-                                write_mask: wgpu::ColorWrites::ALL,
-                            }),
+        let make_scene_pipeline = |module: &wgpu::ShaderModule,
+                                   label: &'static str,
+                                   instance: Option<&wgpu::BindGroupLayout>|
+         -> wgpu::RenderPipeline {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[
+                            Some(&global_layout),
+                            Some(&material_layout),
+                            Some(&velocity_layout),
+                            instance,
                         ],
+                        immediate_size: 0,
                     }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        cull_mode: Some(wgpu::Face::Back),
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: gpu.depth_format,
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::Less),
-                        stencil: wgpu::StencilState::default(),
-                        bias: wgpu::DepthBiasState::default(),
-                    }),
-                    multisample: wgpu::MultisampleState {
-                        count: gpu.msaa_samples,
-                        mask: !0,
-                        ..Default::default()
-                    },
-                    multiview_mask: None,
-                    cache: pipeline_cache.as_ref(),
-                })
-            };
-        let scene_pipeline = make_scene_pipeline(&scene_module, "scene");
+                ),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(vertex_layout())],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: Some(wgpu::BlendState {
+                                color: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                                alpha: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::One,
+                                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                            }),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            // The velocity attachment: written unblended,
+                            // resolved to the single-sample velocity buffer.
+                            format: wgpu::TextureFormat::Rg16Float,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                    ],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: gpu.depth_format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: gpu.msaa_samples,
+                    mask: !0,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: pipeline_cache.as_ref(),
+            })
+        };
+        // The scene pipeline carries the instance group; the wind variant
+        // does not — instanced draws route to the scene pipeline (the two
+        // features are mutually exclusive; the instance branch lives in
+        // `scene.wgsl`).
+        let scene_pipeline = make_scene_pipeline(&scene_module, "scene", Some(&instance_layout));
         // The wind-sway variant: routed per draw below, only for materials
         // whose `wind` flag is on.
         let scene_wind_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1899,7 +1978,7 @@ impl Renderer {
                 "shaders/scene_wind.wgsl"
             ))),
         });
-        let scene_wind_pipeline = make_scene_pipeline(&scene_wind_module, "scene wind");
+        let scene_wind_pipeline = make_scene_pipeline(&scene_wind_module, "scene wind", None);
         // The depth-resolve pre-pass: the scene's vertex stage with no
         // fragment stage and no colour targets, writing single-sample depth.
         // The scene's vertices are already world-space, so the pre-pass needs
@@ -1912,7 +1991,12 @@ impl Renderer {
             layout: Some(
                 &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("depth resolve layout"),
-                    bind_group_layouts: &[Some(&global_layout)],
+                    // The scene vertex stage reads the instance group; the
+                    // pre-pass binds the flag-off group (or the instanced
+                    // queue's) exactly as the scene pass does. The layout
+                    // entry sits at index 3 — wgpu maps entries to group
+                    // indices positionally.
+                    bind_group_layouts: &[Some(&global_layout), None, None, Some(&instance_layout)],
                     immediate_size: 0,
                 }),
             ),
@@ -2567,6 +2651,52 @@ impl Renderer {
             }],
         });
         let velocity_scratch = vec![DrawVelocity { velocity: [0.0; 4] }; VELOCITY_MAX_DRAWS];
+        // The flag-off instance group: `enabled = 0` and one identity row.
+        // Every non-instanced scene/depth draw binds it; the shader's gated
+        // branch never reads the matrices while the flag is off, so those
+        // frames stay byte-identical to the pre-seam path. The one-row
+        // buffer keeps the bind group valid for every draw.
+        let instance_params_off = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instance params (off)"),
+            size: std::mem::size_of::<InstanceParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        _queue.write_buffer(
+            &instance_params_off,
+            0,
+            bytemuck::bytes_of(&InstanceParams {
+                enabled: 0.0,
+                count: 0,
+                _pad0: 0,
+                _pad1: 0,
+            }),
+        );
+        let instance_matrices_dummy = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instance matrices (dummy)"),
+            size: std::mem::size_of::<Mat4>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        _queue.write_buffer(
+            &instance_matrices_dummy,
+            0,
+            bytemuck::bytes_of(&Mat4::IDENTITY.m),
+        );
+        let instance_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("instance (off)"),
+            layout: &instance_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: instance_params_off.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: instance_matrices_dummy.as_entire_binding(),
+                },
+            ],
+        });
         // The TAA group: params, the flip-chain input, the velocity buffer,
         // the history the pass reads, and the sampler. One group per phase.
         let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -2750,6 +2880,11 @@ impl Renderer {
             velocity_buffer,
             velocity_bind_group,
             velocity_scratch,
+            instance_layout,
+            instance_bind_group,
+            instances: Vec::new(),
+            instanced_queue: Vec::new(),
+            instance_upload_count: 0,
             prev_draws: Vec::new(),
             last_vp: None,
             last_time: 0.0,
@@ -2829,6 +2964,97 @@ impl Renderer {
     pub fn add_mesh(&mut self, mesh: GpuMesh) -> u32 {
         self.meshes.push(mesh);
         (self.meshes.len() - 1) as u32
+    }
+
+    /// Upload N instance transforms once and return their handle. The
+    /// transforms are column-major [`Mat4`]s (64 bytes each — the WGSL
+    /// `mat4x4<f32>` layout, translation in column 3); the buffer is written
+    /// here and never touched again — renders fetch their transform per
+    /// vertex through `@builtin(instance_index)`. An empty slice is a valid
+    /// handle with `count = 0`; the renderer never issues a 0-count draw.
+    /// Handles are never invalidated (there is no removal API).
+    pub fn add_instance_transforms(&mut self, transforms: &[Mat4]) -> u32 {
+        let device = self.gpu.device.clone();
+        let queue = self.gpu.queue.clone();
+        let count = transforms.len() as u32;
+        let params = InstanceParams {
+            enabled: 1.0,
+            count,
+            _pad0: 0,
+            _pad1: 0,
+        };
+        let params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instance params"),
+            size: std::mem::size_of::<InstanceParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&params_buffer, 0, bytemuck::bytes_of(&params));
+        // `max(count, 1)` rows: a 0-count handle still binds a valid array
+        // (the renderer skips its draws), so no bind group ever binds a
+        // zero-size storage buffer.
+        let rows = count.max(1) as usize;
+        let matrices_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instance matrices"),
+            size: (rows * std::mem::size_of::<Mat4>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !transforms.is_empty() {
+            let mut data = Vec::with_capacity(transforms.len() * 16);
+            for t in transforms {
+                data.extend_from_slice(&t.m);
+            }
+            queue.write_buffer(&matrices_buffer, 0, bytemuck::cast_slice(&data));
+        }
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("instance"),
+            layout: &self.instance_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: matrices_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        self.instances.push(InstanceGpu { bind_group, count });
+        self.instance_upload_count += 1;
+        (self.instances.len() - 1) as u32
+    }
+
+    /// Queue one instanced draw for the next rendered frame: a `mesh` and
+    /// `material` index plus the handle from
+    /// [`add_instance_transforms`](Self::add_instance_transforms). The draw
+    /// is issued after `SceneView::draws` in the scene and depth-resolve
+    /// passes, and the queue clears every frame. A 0-count handle (or an
+    /// out-of-range mesh, material or handle) is skipped — the renderer
+    /// never issues it. Instanced draws use the scene pipeline: instancing
+    /// and wind sway are mutually exclusive, and the instance branch lives
+    /// in `scene.wgsl`. Instanced draws are not frustum-culled (the cull
+    /// pass tests the view's own draws) and contribute no per-draw
+    /// velocity.
+    pub fn queue_instanced_draw(&mut self, mesh: u32, material: u32, instances: u32) {
+        self.instanced_queue.push((mesh, material, instances));
+    }
+
+    /// The handle's contract: `(count, buffer bytes)` — `count` transforms
+    /// of 64 bytes each (a 0-count handle still reports the one-row dummy
+    /// buffer). `None` for an out-of-range handle.
+    pub fn instance_info(&self, handle: u32) -> Option<(u32, u64)> {
+        self.instances
+            .get(handle as usize)
+            .map(|i| (i.count, i.count.max(1) as u64 * 64))
+    }
+
+    /// Total instance-transform uploads since construction. The buffers are
+    /// uploaded once by [`add_instance_transforms`](Self::add_instance_transforms)
+    /// and never re-uploaded; the counter is the lifecycle test's seam.
+    pub fn instance_upload_count(&self) -> u64 {
+        self.instance_upload_count
     }
 
     /// Register or update a material and return its index.
@@ -4277,6 +4503,9 @@ impl Renderer {
             });
             pass.set_pipeline(&self.depth_pipeline);
             pass.set_bind_group(0, &self.global_bind_group, &[]);
+            // The flag-off instance group; the instanced queue below
+            // replaces it per draw, exactly as the scene pass does.
+            pass.set_bind_group(3, &self.instance_bind_group, &[]);
             for (i, draw) in view.draws.iter().enumerate() {
                 let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
                     continue;
@@ -4295,6 +4524,26 @@ impl Renderer {
                 } else {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
+            }
+            // The instanced queue, appended exactly as the scene pass draws
+            // it: same mesh, material and instance count, same skip rules.
+            for &(mesh_id, material_id, instance_id) in self.instanced_queue.iter() {
+                let Some(inst) = self.instances.get(instance_id as usize) else {
+                    continue;
+                };
+                if inst.count == 0 {
+                    continue;
+                }
+                let Some(mesh) = self.meshes.get(mesh_id as usize) else {
+                    continue;
+                };
+                if self.materials.get(material_id as usize).is_none() {
+                    continue;
+                }
+                pass.set_bind_group(3, &inst.bind_group, &[]);
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..inst.count);
             }
         }
 
@@ -4394,6 +4643,9 @@ impl Renderer {
             pass.set_bind_group(0, &self.sky_bind_group, &[]);
             pass.draw(0..3, 0..1);
             pass.set_bind_group(0, &self.global_bind_group, &[]);
+            // The flag-off instance group for the view's own draws; the
+            // instanced queue below replaces it per draw.
+            pass.set_bind_group(3, &self.instance_bind_group, &[]);
             for (i, draw) in view.draws.iter().enumerate() {
                 let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
                     continue;
@@ -4433,6 +4685,47 @@ impl Renderer {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
             }
+            // Instanced draws: appended after the view's own draws, drawn
+            // through the scene pipeline with `instance_count = N`. A 0-count
+            // (or out-of-range) entry is skipped — the renderer never issues
+            // it. The queue clears every frame.
+            let base = view.draws.len();
+            for (k, &(mesh_id, material_id, instance_id)) in self.instanced_queue.iter().enumerate()
+            {
+                let Some(inst) = self.instances.get(instance_id as usize) else {
+                    continue;
+                };
+                if inst.count == 0 {
+                    continue;
+                }
+                let Some(mesh) = self.meshes.get(mesh_id as usize) else {
+                    continue;
+                };
+                let Some(material) = self.materials.get(material_id as usize) else {
+                    continue;
+                };
+                pass.set_pipeline(&self.scene_pipeline);
+                pass.set_bind_group(
+                    1,
+                    material.bind_group.as_ref().expect("material bind group"),
+                    &[],
+                );
+                // The velocity slot: instanced draws carry no per-draw
+                // velocity (the seam has no per-instance motion), so a
+                // zeroed slot past the view's draws is bound, clamped inside
+                // the buffer.
+                let slot = (base + k).min(VELOCITY_MAX_DRAWS.saturating_sub(1));
+                pass.set_bind_group(
+                    2,
+                    &self.velocity_bind_group,
+                    &[slot as u32 * VELOCITY_STRIDE as u32],
+                );
+                pass.set_bind_group(3, &inst.bind_group, &[]);
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..inst.count);
+            }
+            self.instanced_queue.clear();
         }
 
         // The post chain's input flips with the SSR/SSAO/DoF/TAA toggles;

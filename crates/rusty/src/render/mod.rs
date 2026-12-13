@@ -25,4 +25,6 @@ pub mod shadow;
 pub mod sky;
 
 pub use backend::{Camera, Gpu};
-pub use renderer::{Draw, DynamicRes, Material, PointLightGpu, QualityPreset, Renderer, SceneView};
+pub use renderer::{
+    Draw, DynamicRes, InstanceParams, Material, PointLightGpu, QualityPreset, Renderer, SceneView,
+};
