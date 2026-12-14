@@ -148,9 +148,9 @@ impl Feature {
     ///
     /// `requires` answers "could the hardware run it"; this answers "does the
     /// code run it". The two diverge for everything the renderer has not
-    /// implemented — the compute paths are the particle simulation, skinning,
-    /// frustum culling and clustered lighting, and the ray-tracing and
-    /// mesh-shader paths are absent.
+    /// implemented — mesh/task-shader draws are the remaining one (the wgpu
+    /// 31 API for them is verified present; the renderer integration is the
+    /// follow-up card recorded in `docs/deferred-work.md`).
     /// [`FeatureGate::active`] folds this in, so the gate never claims a
     /// technology that cannot run. Flip these to `true` as each technology
     /// ships.
@@ -174,6 +174,15 @@ impl Feature {
             // the CPU cluster-grid reference, the scene shader's flag-gated
             // path replaces the 16-light forward loop behind a knob that is
             // off by default (`render::lightgrid`).
+            // Ray tracing and ray queries ship on the renderer-side path
+            // (`render::rt`): the frame's acceleration structures are built
+            // from the draws' meshes (CPU-side BLAS/TLAS) and ray-traced
+            // shadow occlusion and reflection hits are evaluated against
+            // them behind a knob that is off by default — the `raytracing`
+            // example's path, verified end-to-end on a Vulkan adapter (Vulkan adapter,
+            // RTX 5090, driver 620.73.04, 2026-12-14). The wgpu GPU
+            // ray-tracing pipeline (experimental, Vulkan-only, not requested
+            // by the device) is a follow-up card, like mesh shaders.
             Feature::Bloom
             | Feature::Exposure
             | Feature::Fxaa
@@ -184,14 +193,19 @@ impl Feature {
             | Feature::GpuParticles
             | Feature::GpuSkinning
             | Feature::GpuCulling
-            | Feature::ClusteredLighting => true,
+            | Feature::ClusteredLighting
+            | Feature::RayTracing
+            | Feature::RayQuery => true,
             Feature::HotReload | Feature::Physics | Feature::Audio => true,
             Feature::GltfImport | Feature::Overlay => true,
-            // Hardware paths the renderer does not implement: no RT pipeline
-            // and no mesh/task shaders. The CPU references (meshlet
-            // clustering, CPU ray traces, CPU particles) exist and are tested,
-            // but they are diagnostics, not the rendering path.
-            Feature::RayTracing | Feature::RayQuery | Feature::MeshShaders => false,
+            // The one hardware path the renderer does not implement: no
+            // mesh/task-shader draws yet. The wgpu 31 API for them is
+            // verified present in the vendored source (`Device::create_mesh_
+            // pipeline`, `Features::EXPERIMENTAL_MESH_SHADER`,
+            // `RenderPass::draw_mesh_tasks*`), so this is renderer work, not
+            // an upstream block — the follow-up card in
+            // `docs/deferred-work.md` names the API.
+            Feature::MeshShaders => false,
         }
     }
 
@@ -323,10 +337,13 @@ mod tests {
         assert!(gate.supported(Feature::RayTracing));
         assert!(gate.supported(Feature::RayQuery));
         assert!(gate.supported(Feature::MeshShaders));
-        // …but the renderer does not implement those paths, so the gate never
-        // claims them as running.
-        assert!(!gate.active(Feature::RayTracing));
-        assert!(!gate.active(Feature::RayQuery));
+        // …and ray tracing and ray queries ship (the renderer-side
+        // acceleration-structure path, `render::rt`), so on capable hardware
+        // the gate claims them as running.
+        assert!(gate.active(Feature::RayTracing));
+        assert!(gate.active(Feature::RayQuery));
+        // Mesh shaders stay unimplemented: the wgpu 31 API is verified
+        // present, the renderer integration is the follow-up card.
         assert!(!gate.active(Feature::MeshShaders));
         // Bloom is implemented and needs nothing from the hardware: active.
         assert!(gate.active(Feature::Bloom));
@@ -367,17 +384,17 @@ mod tests {
 
     #[test]
     fn the_ssr_fallback_wakes_up_with_ssr_shipped() {
-        // RayTracing names Ssr as its fallback. SSR is implemented, so the
-        // chain is no longer dormant: `fallback_for` resolves RayTracing to
-        // Ssr on any hardware (SSR needs nothing from it), while RayTracing
-        // itself stays unimplemented and never active.
+        // RayTracing names Ssr as its fallback. SSR is implemented, so where
+        // RayTracing is not active (no adapter support here) `fallback_for`
+        // resolves it to Ssr; where RayTracing is active the fallback is not
+        // needed and resolves to None.
         let gate = FeatureGate::new(caps(false, false, false));
         assert!(!gate.active(Feature::RayTracing));
         assert!(gate.active(Feature::Ssr));
         assert_eq!(gate.fallback_for(Feature::RayTracing), Some(Feature::Ssr));
         let full = FeatureGate::new(caps(true, true, true));
-        assert!(!full.active(Feature::RayTracing));
-        assert_eq!(full.fallback_for(Feature::RayTracing), Some(Feature::Ssr));
+        assert!(full.active(Feature::RayTracing));
+        assert_eq!(full.fallback_for(Feature::RayTracing), None);
         // The wiring itself: with a hypothetical active fallback the chain
         // resolves, which is what `fallback` declares.
         assert_eq!(Feature::RayTracing.fallback(), Some(Feature::Ssr));
@@ -393,12 +410,18 @@ mod tests {
         assert!(gate.supported(Feature::Bloom));
         gate.set(Feature::Bloom, true);
         assert!(gate.active(Feature::Bloom));
-        // An unimplemented feature stays inactive in both directions: the
-        // override moves the user's choice, not what the renderer runs.
+        // Ray tracing ships, so on capable hardware it toggles in both
+        // directions like any implemented feature.
         gate.set(Feature::RayTracing, true);
-        assert!(!gate.active(Feature::RayTracing));
+        assert!(gate.active(Feature::RayTracing));
         gate.set(Feature::RayTracing, false);
         assert!(!gate.active(Feature::RayTracing));
+        // An unimplemented feature stays inactive in both directions: the
+        // override moves the user's choice, not what the renderer runs.
+        gate.set(Feature::MeshShaders, true);
+        assert!(!gate.active(Feature::MeshShaders));
+        gate.set(Feature::MeshShaders, false);
+        assert!(!gate.active(Feature::MeshShaders));
     }
 
     #[test]
@@ -450,5 +473,26 @@ mod tests {
             let _ = f.requires(&full);
             let _ = f.requires(&none);
         }
+    }
+
+    #[test]
+    fn ray_tracing_ships_but_stays_inactive_without_support() {
+        // The Metal Mac case: the renderer ships the path (implemented),
+        // the adapter has no ray tracing (unsupported), so the gate reports
+        // it inactive — and forcing it on moves the user's choice without
+        // ever claiming it runs.
+        let poor = FeatureGate::new(caps(false, false, false));
+        assert!(Feature::RayTracing.implemented());
+        assert!(Feature::RayQuery.implemented());
+        assert!(!poor.supported(Feature::RayTracing));
+        assert!(!poor.supported(Feature::RayQuery));
+        assert!(!poor.active(Feature::RayTracing));
+        assert!(!poor.active(Feature::RayQuery));
+        let mut forced = FeatureGate::new(caps(false, false, false));
+        forced.set(Feature::RayTracing, true);
+        assert!(forced.wants_but_unsupported(Feature::RayTracing));
+        assert!(!forced.active(Feature::RayTracing));
+        // The fallback chain still resolves on unsupported hardware.
+        assert_eq!(forced.fallback_for(Feature::RayTracing), Some(Feature::Ssr));
     }
 }

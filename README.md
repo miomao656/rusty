@@ -109,7 +109,8 @@ changes nothing); **Ultra** 1.0 / 2048 / 4 / 32 / on+on. MSAA stays 4x on every
 preset. The demo applies one with `--quality low|medium|high|ultra` (after the
 scene preset) and carries the same three controls — preset, dynamic-resolution
 toggle, scale slider — on the ESC menu's Quality page.
-| ray-traced shadows/reflections, ray queries, mesh/task-shader draws | **not implemented** — CPU reference traces exist, are tested, and are diagnostics |
+| ray-traced shadows/reflections, ray queries (`render::rt`: CPU-side BLAS/TLAS from the frame's meshes + trace evaluation) | **implemented** — the frame knob is off by default (frames byte-identical); active where the adapter supports ray tracing, SSR fallback where it does not; the wgpu GPU RT pipeline is a follow-up card |
+| mesh/task-shader draws | **not implemented** — the wgpu 31 API is verified present (`create_mesh_pipeline`); renderer integration is the follow-up card |
 | GPU particles (compute simulation proven slot-for-slot against the CPU reference) | **implemented** — sim + readback ship; the draw pass lands with the particle rendering card |
 | GPU skinning (compute pass proven against the CPU `skin()` oracle) | **implemented** — pass + readback ship; the draw path wires it in a later card |
 | GPU culling (compute frustum cull into an indirect draw buffer, proven index-set-equal to the CPU frustum test and pixel-identical to direct draws) | **implemented** — the frame knob is off by default; per-draw granularity, shadow draws not culled |

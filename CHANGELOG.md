@@ -24,6 +24,28 @@ Keep a Changelog; the versioning follows SemVer.
   a forest-tint swap moves one pixel in the pose — the forest kind was never
   in frame there). Tests: demo unit selection/orientation/override specs +
   the landscape integration probes; other binaries cmp-identical.
+- **Renderer-side ray tracing** (the RT card). `render::rt` builds the
+  frame's acceleration structures from the draws' meshes (CPU-side BLAS/TLAS,
+  cached per geometry; `GpuMesh` mirrors its uploaded triangle geometry for
+  the build) and evaluates ray-traced shadow occlusion and reflection hits
+  against them — the `raytracing` example's path, generalised into the
+  renderer. `Renderer::rt_enabled` (off by default, so frames stay
+  byte-identical) turns the path on where the adapter supports ray tracing;
+  the report is evidence/stats — the pixels come from the raster forward
+  pass. `Feature::RayTracing` and `Feature::RayQuery` flipped to implemented
+  with the gate lists moving the same turn (`features.rs`, `coverage_core`,
+  `coverage_render`); a CPU-only adapter reports them inactive and resolves
+  the SSR fallback. Verified end-to-end on Vulkan adapter (RTX 5090, driver
+  620.73.04, Vulkan, 2026-12-14); the Metal adapter answers
+  `ray_query=true`, so the gate reports the features active here and the
+  CPU-side path runs on Metal too. The wgpu GPU ray-tracing pipeline and
+  mesh-shader draws (API verified present in wgpu 31.0.1 —
+  `Device::create_mesh_pipeline`, `Features::EXPERIMENTAL_MESH_SHADER`,
+  `RenderPass::draw_mesh_tasks*`; the P8 "absent" claim was wrong) are
+  follow-up cards (`docs/deferred-work.md` §5). Tests: `render::rt` unit
+  tests (bounds, instance transforms, AABB hit query, evaluate counts,
+  degrade), `tests/coverage_rt.rs` (gate honesty, flag tracking, structures
+  from the renderer's meshes), `mesh.rs` mirror test.
 - **The three stored-but-dead seams now dispatch** (the seam-story card).
   `RenderPass`: `Renderer::render` runs registered passes at their declared
   stage boundaries — Shadow before the shadow map, Sky before the sky draw,

@@ -28,6 +28,7 @@ use crate::render::cull::{self, MAX_CULL_DRAWS, world_bounds};
 use crate::render::lightgrid::{self, ClusterLightParams, MAX_CLUSTERED_LIGHTS};
 use crate::render::mesh::{GpuMesh, Vertex, vertex_layout};
 use crate::render::post::taa_jitter_offset;
+use crate::render::rt;
 use crate::render::sky::{SkySettings, build_irradiance, build_prefiltered};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -980,6 +981,28 @@ pub struct Renderer {
     /// reports the feature as shipped (implemented, active where compute
     /// exists); this knob is what turns the path on.
     pub clustered_lighting_enabled: bool,
+    /// Whether the renderer's ray-tracing path runs: build the frame's
+    /// acceleration structures from the draws' meshes and evaluate
+    /// ray-traced shadow occlusion and reflection hits against them
+    /// (`render::rt`) — the `raytracing` example's path, generalised into
+    /// the renderer. Off by default, so frames stay byte-identical to the
+    /// raster path. The report is evidence/stats — the pixels always come
+    /// from the raster forward pass. `Feature::RayTracing` /
+    /// `Feature::RayQuery` report the feature as shipped (implemented,
+    /// active where the adapter supports it); this knob is what turns the
+    /// path on.
+    pub rt_enabled: bool,
+    /// Whether the adapter exposes ray tracing (the gate's `supported`
+    /// fold); without it the knob degrades to a no-op, so unsupported
+    /// frames are byte-identical either way. (the Metal adapter
+    /// answers `ray_query=true`, so the path runs here; a CPU-only adapter
+    /// never has it.)
+    rt_supported: bool,
+    /// The frame's ray-tracing acceleration structures, rebuilt each frame
+    /// while the path runs.
+    pub rt: rt::RtStructures,
+    /// The latest frame's ray-traced evaluation (evidence/stats).
+    pub rt_report: rt::RtReport,
     /// Whether the temporal resolve runs. Mirrors `PostSettings::taa_enabled`;
     /// off by default, so the pre-TAA frame stays the baseline.
     pub taa_enabled: bool,
@@ -1155,6 +1178,8 @@ impl Renderer {
         // The cull pass: capabilities from the adapter (the workgroup clamp)
         // and the indirect-execution check the knob degrades on.
         let caps = Capabilities::from_gpu(&gpu);
+        // The ray-tracing knob degrades on adapters without ray tracing.
+        let rt_supported = caps.ray_traced();
         let cull_supported = gpu
             .adapter
             .get_downlevel_capabilities()
@@ -2925,6 +2950,10 @@ impl Renderer {
             cull_scratch: Vec::new(),
             light_grid,
             clustered_lighting_enabled: false,
+            rt: rt::RtStructures::default(),
+            rt_report: rt::RtReport::default(),
+            rt_enabled: false,
+            rt_supported,
             taa_enabled: false,
             taa_jitter: 1.0,
             taa_frame: 0,
@@ -4518,6 +4547,28 @@ impl Renderer {
                 _pad: [0.0; 3],
             }),
         );
+
+        // ---- ray tracing (knob, default off) ------------------------------
+        // The renderer's ray-traced path: build the frame's acceleration
+        // structures from the draws' meshes and evaluate ray-traced shadow
+        // occlusion and reflection hits against them (`render::rt`) — the
+        // `raytracing` example's path, generalised. Evidence and stats: the
+        // pixels always come from the raster forward pass. Off by default,
+        // and a no-op on an adapter without ray tracing (`rt_supported` is
+        // false there), so frames stay byte-identical to the raster path
+        // either way; the Metal adapter answers `ray_query=true`, so
+        // the block runs here. The pure functions it calls are unit-tested
+        // in `render::rt`, and `tests/coverage_rt.rs` proves the flag tracks
+        // the adapter's answer.
+        if self.rt_enabled && self.rt_supported {
+            let geometry: Vec<rt::RtMeshGeometry> = self
+                .meshes
+                .iter()
+                .map(rt::RtMeshGeometry::from_gpu_mesh)
+                .collect();
+            self.rt.sync(&geometry, &view.draws);
+            self.rt_report = self.rt.evaluate(view.sun_dir, view.camera.eye);
+        }
 
         // ---- pass 1: shadow map -------------------------------------------
         {

@@ -3196,11 +3196,22 @@ fn feature_fallbacks_and_capabilities() {
     assert!(gate.caps().ray_tracing_pipelines);
     assert!(!gate.caps().mesh_shaders);
     assert_eq!(gate.caps().adapter_name, "test");
-    // RayTracing is unimplemented, so it is never active; its fallback SSR
-    // ships, so `fallback_for` resolves the chain to the screen-space
-    // substitute (it resolved to None only while SSR itself was unimplemented).
-    assert!(!gate.active(Feature::RayTracing));
-    assert_eq!(gate.fallback_for(Feature::RayTracing), Some(Feature::Ssr));
+    // RayTracing ships, so on a gate whose adapter has ray-tracing pipelines
+    // it is active and needs no fallback; a gate without ray-tracing support
+    // still resolves the chain to the screen-space substitute (it resolved to
+    // None only while SSR itself was unimplemented).
+    assert!(gate.active(Feature::RayTracing));
+    assert_eq!(gate.fallback_for(Feature::RayTracing), None);
+    let no_rt = Capabilities {
+        compute: true,
+        ..Default::default()
+    };
+    let gate_no_rt = FeatureGate::new(no_rt);
+    assert!(!gate_no_rt.active(Feature::RayTracing));
+    assert_eq!(
+        gate_no_rt.fallback_for(Feature::RayTracing),
+        Some(Feature::Ssr)
+    );
 }
 
 /// The null pass's accessors, and the two graph shapes `order_passes` needs:
