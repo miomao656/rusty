@@ -33,9 +33,12 @@ fn run_checked(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// A scratch directory unique to this test, so parallel tests do not collide.
+/// A scratch directory unique to this test and this process, so tests in
+/// concurrent `cargo test` runs do not collide through the helper's
+/// `remove_dir_all` — the engine test helpers suffix their temp dirs with
+/// `std::process::id()` for the same reason (e.g. `coverage_asset.rs`).
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("demo_example_{name}"));
+    let dir = std::env::temp_dir().join(format!("demo_example_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

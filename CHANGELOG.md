@@ -757,6 +757,21 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **The demo integration tests' scratch dirs are per-process (ledger F5).**
+  The `scratch()` helper keyed its temp dir by test name only
+  (`demo_example_<name>`), so two *concurrent* `cargo test` processes running
+  the same demo test shared one dir and could collide through the helper's
+  `remove_dir_all` (F5, noted by the 2026-12-14 flake card; that card's
+  verdict was environmental — this is hygiene hardening, not the flake fix).
+  The dir name now carries `std::process::id()`, mirroring the engine test
+  helpers' pattern (`coverage_asset.rs` et al.). Pre-change repro attempt:
+  50 concurrent runs of the same test (simultaneous starts, 2 s-staggered,
+  and 0.75 s-staggered × 11 slots) all stayed green — the collision window
+  (another process's `remove_dir_all` landing between a demo's BMP write and
+  the test's read, ~0.2 s of a ~7.7 s cycle) was not hit on the test environment, so
+  the mechanism is recorded as real-by-inspection, unproven-by-repro.
+  Post-change control: 22 concurrent runs (11 slots × 2 rounds) all pass,
+  each process leaving its own `demo_example_<name>_<pid>` dir.
 - **The demo integration tests no longer read a screenshot the instant a
   subprocess exits.** During a full verify run on 2026-12-14,
   `fps_script_walks_and_stays_grounded` and
