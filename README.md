@@ -129,7 +129,10 @@ world feeds static trimesh colliders and ray traces. The engine is right-handed
 Z-up; the conversion to rapier's Y-up is documented and tested at the boundary.
 
 **Audio** — a cpal mixer over a synthesised sound bank, with distance
-attenuation and equal-power panning. No audio device means silence, not a panic.
+attenuation and equal-power panning. WAV files decode in-engine
+(`AssetServer::load_file_sound`) and play by handle (`Engine::play_sound`);
+the walk example's jumps/landings and the demo's master-volume menu row
+have sound. No audio device means silence, not a panic.
 
 **Editor** — egui 0.38 with egui_dock 0.23: a hierarchy tree, a
 reflection-driven inspector, a wgpu viewport with translate/rotate/scale gizmos
@@ -169,7 +172,7 @@ crates/rusty/src/
                 compute, post, raytrace, particles, anim, profiler,
                 render_graph, overlay, renderer, and the WGSL shaders
   physics/      brush (convex solids), rapier (rigid bodies)
-  audio/        mixer, synth
+  audio/        mixer, synth, wav (file decoding)
   jobs.rs       rayon scheduler and the engine log
   time.rs       clock, fixed timestep, scopes
   input.rs      keyboard, mouse, gamepad

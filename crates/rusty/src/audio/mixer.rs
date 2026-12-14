@@ -36,11 +36,22 @@ const MAX_DIST: f32 = 4000.0;
 /// cracking. The curve asymptotes at 1.6, hence the explicit clamp to +-1.0.
 const SOFT_CLIP_DRIVE: f32 = 1.6;
 
+/// Where a one-shot voice's samples come from: a bank [`Sfx`] id resolved
+/// through the clip bank, or an arbitrary caller-supplied [`Clip`] owned by
+/// the voice (e.g. decoded from a WAV file). Both mix identically.
+#[derive(Clone, Debug)]
+pub enum VoiceSource {
+    /// A synthesised bank sound, looked up by id at render time.
+    Sfx(Sfx),
+    /// A clip carried by the voice itself.
+    Clip(Clip),
+}
+
 /// One queued sound request.
 #[derive(Clone, Debug)]
 pub struct Voice {
-    /// Which clip to play.
-    pub id: Sfx,
+    /// Which clip to play, and where its samples live.
+    pub source: VoiceSource,
     /// World position the sound emanates from, in ups.
     pub pos: Vec3,
     /// Per-voice gain applied before distance attenuation.
@@ -138,29 +149,45 @@ impl State {
 
         let bank = &self.bank;
         for v in self.voices.iter_mut() {
-            let Some(clip) = clip_in(bank, v.id) else {
-                v.started = false;
-                continue;
+            // Resolve the clip and mix through the one shared one-shot path;
+            // bank voices and clip voices sound identical from here on.
+            let outcome = match &v.source {
+                VoiceSource::Sfx(id) => match clip_in(bank, *id) {
+                    Some(clip) => Some(mix_voice(
+                        left,
+                        right,
+                        clip,
+                        v.cursor,
+                        v.pos,
+                        v.gain,
+                        v.rate * ratio,
+                        listener,
+                        right_axis,
+                        frames,
+                    )),
+                    None => None,
+                },
+                VoiceSource::Clip(clip) => Some(mix_voice(
+                    left,
+                    right,
+                    clip,
+                    v.cursor,
+                    v.pos,
+                    v.gain,
+                    v.rate * ratio,
+                    listener,
+                    right_axis,
+                    frames,
+                )),
             };
-            let rate = v.rate * ratio;
-            let total = clip_frames(clip, rate);
-            if v.cursor >= total {
-                v.started = false;
-                continue;
-            }
-            // A one-shot always writes from the start of this block; `cursor` is the
-            // read offset into the clip, so the block length is whatever is left of
-            // both the block and the clip.
-            let n = frames.min(total - v.cursor);
-            let gain = v.gain * attenuation(v.pos, listener);
-            if gain > 0.0 {
-                let (pl, pr) = pan(v.pos, listener, right_axis);
-                mix_at(&mut left[..n], clip, v.cursor, gain * pl, rate);
-                mix_at(&mut right[..n], clip, v.cursor, gain * pr, rate);
-            }
-            v.cursor += n;
-            if v.cursor >= total {
-                v.started = false;
+            match outcome {
+                Some((cursor, finished)) => {
+                    v.cursor = cursor;
+                    if finished {
+                        v.started = false;
+                    }
+                }
+                None => v.started = false,
             }
         }
 
@@ -259,6 +286,20 @@ impl Mixer {
 
     /// Queue a one-shot sound at a world position.
     pub fn play(&mut self, id: Sfx, pos: Vec3, gain: f32, rate: f32) {
+        self.queue_one_shot(VoiceSource::Sfx(id), pos, gain, rate);
+    }
+
+    /// Queue a one-shot playing an arbitrary clip (e.g. decoded from a WAV
+    /// file) at a world position. It mixes exactly like a bank voice:
+    /// distance attenuation, panning, gain/rate, the shared voice cap,
+    /// [`Mixer::reap`] and [`Mixer::stop_all`] all apply.
+    pub fn play_clip(&mut self, clip: Clip, pos: Vec3, gain: f32, rate: f32) {
+        self.queue_one_shot(VoiceSource::Clip(clip), pos, gain, rate);
+    }
+
+    /// Push a one-shot voice, evicting the oldest one-shot when the cap is
+    /// full (or dropping the new voice when only loops are active).
+    fn queue_one_shot(&mut self, source: VoiceSource, pos: Vec3, gain: f32, rate: f32) {
         let mut st = self.lock();
         if st.voices.len() + st.loops.len() >= MAX_VOICES {
             // Full: replace the oldest one-shot. If only loops are active there is
@@ -271,7 +312,7 @@ impl Mixer {
             }
         }
         st.voices.push(Voice {
-            id,
+            source,
             pos,
             gain,
             rate,
@@ -433,6 +474,41 @@ fn soft_clip(x: f32) -> f32 {
     y.clamp(-1.0, 1.0)
 }
 
+/// Mix one one-shot voice into a block: distance attenuation, equal-power
+/// pan, and resampled mixing — the single path bank voices and clip voices
+/// share. Returns the voice's new cursor and whether it is finished (the
+/// cursor reached the clip's length at this rate, or started past it).
+#[allow(clippy::too_many_arguments)]
+fn mix_voice(
+    left: &mut [f32],
+    right: &mut [f32],
+    clip: &Clip,
+    cursor: usize,
+    pos: Vec3,
+    gain: f32,
+    rate: f32,
+    listener: Vec3,
+    right_axis: Vec3,
+    frames: usize,
+) -> (usize, bool) {
+    let total = clip_frames(clip, rate);
+    if cursor >= total {
+        return (cursor, true);
+    }
+    // A one-shot always writes from the start of this block; `cursor` is the
+    // read offset into the clip, so the block length is whatever is left of
+    // both the block and the clip.
+    let n = frames.min(total - cursor);
+    let attenuated = gain * attenuation(pos, listener);
+    if attenuated > 0.0 {
+        let (pl, pr) = pan(pos, listener, right_axis);
+        mix_at(&mut left[..n], clip, cursor, attenuated * pl, rate);
+        mix_at(&mut right[..n], clip, cursor, attenuated * pr, rate);
+    }
+    let cursor = cursor + n;
+    (cursor, cursor >= total)
+}
+
 /// Add `clip` from clip sample `from`, resampled by `rate`, into `out`.
 ///
 /// This is [`sfx::mix_resampled`] with a clip offset: that helper always starts at
@@ -479,6 +555,10 @@ impl crate::audio::backend::AudioBackend for Mixer {
 
     fn play(&mut self, request: crate::audio::backend::PlayRequest) {
         self.play(request.id, request.position, request.gain, request.rate);
+    }
+
+    fn play_clip(&mut self, clip: Clip, position: Vec3, gain: f32, rate: f32) {
+        self.play_clip(clip, position, gain, rate);
     }
 
     fn set_loop(&mut self, id: Sfx, on: bool, gain: f32) {

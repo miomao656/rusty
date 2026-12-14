@@ -13,6 +13,8 @@
 //! Windowed, the example is a mouse-look FPS: a click grabs the cursor
 //! (pointer lock), the mouse points the camera, WASD walks, Space jumps and
 //! ESC releases the cursor. A crosshair marks the centre of the screen.
+//! Jumps and landings play the synthesised `Sfx::Jump`/`Sfx::Land` through
+//! the engine's audio seam (silent on the offscreen `NullAudio` backend).
 //!
 //! Offscreen, the example runs a deterministic script — idle, hold W, hold D,
 //! a jump, idle — and prints its evidence: per simulated second the position
@@ -41,6 +43,7 @@
 //! virtual stick to walk, right-half drag to look, right-half tap to
 //! jump.
 
+use rusty::audio::Sfx;
 use rusty::input::{Button, InputState, Key};
 use rusty::player::{PlayerConfig, PlayerController};
 use rusty::render::overlay::OverlayCmds;
@@ -153,6 +156,9 @@ fn run_offscreen(args: &Args) {
 
     let mut sim_time = 0.0f32;
     let mut next_evidence = 1.0f32;
+    // Landing-sound edge state: starts grounded so the spawn settle (the
+    // controller's first grounded report) does not play a land thump.
+    let mut was_grounded = true;
     // Total horizontal path length, ups: the sum of per-frame position
     // deltas with the vertical component dropped.
     let mut moved = 0.0f32;
@@ -167,12 +173,19 @@ fn run_offscreen(args: &Args) {
         // the same condition the controller itself uses to launch.
         if input.was_pressed(Key::Space) && player.grounded {
             jumps += 1;
+            engine.play_sfx(Sfx::Jump, player.feet(), 0.8, 1.0);
         }
         engine.simulate(STEP);
         // PlayerController::update needs concrete RapierWorld access.
         if let Some(rapier) = engine.physics_as_rapier() {
             player.update(&input, rapier, STEP);
         }
+        // Landing after being airborne plays the land thump. Offscreen the
+        // backend is silent `NullAudio`, so this has no device side effects.
+        if !was_grounded && player.grounded {
+            engine.play_sfx(Sfx::Land, player.feet(), 0.8, 1.0);
+        }
+        was_grounded = player.grounded;
         // The herd wanders, animates, skins and uploads itself.
         scene.animals.update(&mut engine, STEP);
         sim_time += STEP;
@@ -269,6 +282,9 @@ struct App {
     next_evidence: f32,
     /// True while the cursor is captured for mouse-look. ESC releases it.
     captured: bool,
+    /// Grounding on the previous windowed frame, for the landing-sound
+    /// edge. Starts grounded so the spawn settle plays no land thump.
+    prev_grounded: bool,
     /// Android only: the touch state machine, and the clock its tap
     /// durations are measured against.
     #[cfg(target_os = "android")]
@@ -296,6 +312,7 @@ impl App {
             sim_time: 0.0,
             next_evidence: 1.0,
             captured: false,
+            prev_grounded: true,
             #[cfg(target_os = "android")]
             touch: TouchState::new(args.width as f32, args.height as f32),
             #[cfg(target_os = "android")]
@@ -473,11 +490,21 @@ impl ApplicationHandler for App {
         } else {
             InputState::default()
         };
+        // The jump edge and the pre-step grounding are read before the
+        // controller steps, so the sounds below fire on the same frame.
+        let was_grounded = self.prev_grounded;
+        let jumping = steer.was_pressed(Key::Space) && player.grounded;
         engine.simulate(STEP);
         // PlayerController::update needs concrete RapierWorld access.
         if let Some(rapier) = engine.physics_as_rapier() {
             player.update(&steer, rapier, STEP);
         }
+        if jumping {
+            engine.play_sfx(Sfx::Jump, player.feet(), 0.8, 1.0);
+        } else if !was_grounded && player.grounded {
+            engine.play_sfx(Sfx::Land, player.feet(), 0.8, 1.0);
+        }
+        self.prev_grounded = player.grounded;
         // The herd steps with the simulation; `RedrawRequested` only draws.
         if let Some(scene) = self.scene.as_mut() {
             scene.animals.update(engine, STEP);

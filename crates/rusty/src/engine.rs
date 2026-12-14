@@ -793,6 +793,26 @@ impl Engine {
         });
     }
 
+    /// Play a registered clip (see [`AssetServer::load_file_sound`] and
+    /// [`AssetServer::add_clip`]) at a world position through the audio
+    /// seam. Returns `true` when the handle resolved and was handed to the
+    /// backend; an unknown handle returns `false` and plays nothing —
+    /// degrade, never panic.
+    pub fn play_sound(
+        &mut self,
+        handle: crate::asset::server::SoundHandle,
+        pos: Vec3,
+        gain: f32,
+        rate: f32,
+    ) -> bool {
+        let Some(clip) = self.assets.clip(handle) else {
+            return false;
+        };
+        let clip = clip.clone();
+        self.audio.play_clip(clip, pos, gain, rate);
+        true
+    }
+
     /// Stop every voice — the audio seam's mute path.
     pub fn mute(&mut self) {
         self.audio.stop_all();

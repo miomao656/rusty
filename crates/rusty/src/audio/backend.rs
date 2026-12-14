@@ -31,6 +31,15 @@ pub struct PlayRequest {
     pub rate: f32,
 }
 
+/// How an arbitrary clip (not from the synthesised bank) was requested.
+#[derive(Clone, Debug)]
+pub struct ClipPlayRequest {
+    pub clip: Clip,
+    pub position: Vec3,
+    pub gain: f32,
+    pub rate: f32,
+}
+
 /// The contract every audio backend implements.
 pub trait AudioBackend: Send {
     /// Stable name, for logs and the editor.
@@ -44,6 +53,13 @@ pub trait AudioBackend: Send {
     fn set_listener(&mut self, position: Vec3, right: Vec3, forward: Vec3);
     /// Queue a one-shot.
     fn play(&mut self, request: PlayRequest);
+    /// Queue a one-shot playing an arbitrary clip (e.g. decoded from a WAV
+    /// file), spatialised exactly like a bank sound. The default
+    /// implementation ignores the request: a backend that cannot play
+    /// clips degrades to silence rather than panicking.
+    fn play_clip(&mut self, clip: Clip, position: Vec3, gain: f32, rate: f32) {
+        let _ = (clip, position, gain, rate);
+    }
     /// Start or stop a looping bed.
     fn set_loop(&mut self, id: Sfx, on: bool, gain: f32);
     /// Drop finished voices.
@@ -67,6 +83,8 @@ pub struct NullAudio {
     pub right: Vec3,
     pub forward: Vec3,
     pub voices: Vec<PlayRequest>,
+    /// Clip one-shots queued via [`AudioBackend::play_clip`].
+    pub clip_voices: Vec<ClipPlayRequest>,
     pub loops: Vec<(Sfx, f32)>,
     pub played: u64,
     pub stopped: usize,
@@ -86,6 +104,7 @@ impl NullAudio {
             right: Vec3::X,
             forward: Vec3::Y,
             voices: Vec::new(),
+            clip_voices: Vec::new(),
             loops: Vec::new(),
             played: 0,
             stopped: 0,
@@ -114,6 +133,14 @@ impl AudioBackend for NullAudio {
     fn play(&mut self, request: PlayRequest) {
         self.voices.push(request);
     }
+    fn play_clip(&mut self, clip: Clip, position: Vec3, gain: f32, rate: f32) {
+        self.clip_voices.push(ClipPlayRequest {
+            clip,
+            position,
+            gain,
+            rate,
+        });
+    }
     fn set_loop(&mut self, id: Sfx, on: bool, gain: f32) {
         self.loops.retain(|(l, _)| *l != id);
         if on {
@@ -122,10 +149,12 @@ impl AudioBackend for NullAudio {
     }
     fn reap(&mut self) {
         self.voices.clear();
+        self.clip_voices.clear();
     }
     fn stop_all(&mut self) {
         self.stopped += 1;
         self.voices.clear();
+        self.clip_voices.clear();
         self.loops.clear();
     }
     fn render_block(&mut self, out: &mut [f32]) {
@@ -138,7 +167,7 @@ impl AudioBackend for NullAudio {
         self.played
     }
     fn voice_count(&self) -> usize {
-        self.voices.len() + self.loops.len()
+        self.voices.len() + self.clip_voices.len() + self.loops.len()
     }
 }
 
@@ -177,6 +206,43 @@ mod tests {
         assert_eq!(a.voice_count(), 0);
         a.stop_all();
         assert_eq!(a.stopped, 1);
+    }
+
+    #[test]
+    fn null_backend_records_clip_plays_and_reaps_them() {
+        let mut a = NullAudio::new();
+        let clip = Clip {
+            name: "wav",
+            samples: vec![0.5; 4],
+            seconds: 0.001,
+        };
+        a.play_clip(clip, Vec3::new(1.0, 2.0, 3.0), 0.7, 1.25);
+        assert_eq!(a.voice_count(), 1);
+        assert_eq!(a.clip_voices.len(), 1);
+        let recorded = &a.clip_voices[0];
+        assert_eq!(recorded.clip.name, "wav");
+        assert_eq!(recorded.clip.samples, vec![0.5; 4]);
+        assert_eq!(recorded.position, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(recorded.gain, 0.7);
+        assert_eq!(recorded.rate, 1.25);
+
+        a.reap();
+        assert_eq!(a.voice_count(), 0);
+        assert!(a.clip_voices.is_empty(), "reap kept the clip voice");
+
+        a.play_clip(
+            Clip {
+                name: "wav",
+                samples: vec![0.0; 2],
+                seconds: 0.001,
+            },
+            Vec3::ZERO,
+            1.0,
+            1.0,
+        );
+        a.stop_all();
+        assert_eq!(a.voice_count(), 0);
+        assert!(a.clip_voices.is_empty(), "stop_all kept the clip voice");
     }
 
     #[test]

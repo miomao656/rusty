@@ -339,6 +339,22 @@ impl AssetServer {
         handle
     }
 
+    /// Read a WAV file, decode it (see [`crate::audio::wav::decode_wav`]),
+    /// and register it as a sound clip under the file's stem. Play it back
+    /// with `Engine::play_sound`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the path and the problem when the file
+    /// cannot be read or is not a decodable WAV; a failed load registers
+    /// no slot.
+    pub fn load_file_sound(&mut self, path: &str) -> Result<SoundHandle, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("could not read sound {path}: {e}"))?;
+        let clip = crate::audio::wav::decode_wav(&bytes)
+            .map_err(|e| format!("could not decode sound {path}: {e}"))?;
+        Ok(self.add_clip(&name_of_path(path), clip))
+    }
+
     /// The clip behind a sound handle.
     pub fn clip(&self, handle: SoundHandle) -> Option<&Clip> {
         self.clips.get(handle.0 as usize).map(|s| &s.clip)

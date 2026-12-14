@@ -3284,6 +3284,17 @@ struct App {
     fps_state: Option<fps::Fps>,
 }
 
+/// Apply the registry's `audio.volume` (master volume) to the engine's
+/// audio backend. This is the one audio row the built-in mixer
+/// understands: `audio.sfx`, `audio.music` and `audio.output` (and
+/// `audio.muted`) stay registry-only — the mixer has a single master
+/// volume and no per-bus or output-device routing.
+fn apply_audio_volume(settings: &Settings, engine: &mut Engine) {
+    if let Some(SettingValue::Float(volume)) = settings.registry.get("audio.volume") {
+        engine.audio.set_volume(volume);
+    }
+}
+
 impl App {
     /// Act on the menu row a click landed on.
     fn menu_click(&mut self, pos: (f32, f32)) {
@@ -3412,6 +3423,13 @@ impl App {
                     }
                 };
                 self.settings.registry.set(key, value);
+                // `audio.volume` reaches the mixer; the other audio rows
+                // stay registry-only (see `apply_audio_volume`).
+                if key == "audio.volume"
+                    && let Some(engine) = self.engine.as_mut()
+                {
+                    apply_audio_volume(&self.settings, engine);
+                }
             }
         }
     }
@@ -3711,6 +3729,8 @@ impl ApplicationHandler for App {
             winit::window::Window::inner_size,
         );
         engine.resize(size.width.max(1), size.height.max(1));
+        // The menu's master-volume row applies from the first frame.
+        apply_audio_volume(&self.settings, &mut engine);
         let demo = Demo::new(&mut engine, &self.args);
         apply_preset(&mut engine, self.preset);
         if let Some(q) = self.args.quality {
@@ -4032,5 +4052,89 @@ mod tests {
         let state = engine.input.state();
         assert_eq!(state.mouse_delta, (0.0, 0.0), "delta survived the clear");
         assert!(state.pressed.is_empty(), "pressed edge survived the clear");
+    }
+
+    /// The ESC menu's master-volume row reaches the audio backend (here the
+    /// offscreen `NullAudio`), while the effects row stays registry-only:
+    /// the mixer has one master volume and no per-bus gains.
+    #[test]
+    fn audio_volume_menu_row_reaches_the_mixer() {
+        let engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+        let mut app = App {
+            engine: Some(engine),
+            state: None,
+            overlay: None,
+            args: Args {
+                offscreen: true,
+                frames: 1,
+                width: 320,
+                height: 240,
+                screenshot: None,
+                seed: 0,
+                preset: Preset::Wide,
+                no_post: false,
+                save_scene: None,
+                load_scene: None,
+                quality: None,
+                fps: false,
+                frames_given: false,
+            },
+            sim_time: 0.0,
+            next_evidence: 1.0,
+            frames: 0,
+            total_ms: 0.0,
+            worst_ms: 0.0,
+            paused: false,
+            grid_on: false,
+            overlay_on: true,
+            preset: Preset::Wide,
+            orbit_yaw: 0.0,
+            orbit_pitch: 0.0,
+            orbit_dist: 2000.0,
+            orbit_target: Vec3::ZERO,
+            want_yaw: 0.0,
+            want_pitch: 0.0,
+            want_dist: 2000.0,
+            want_target: Vec3::ZERO,
+            captured: false,
+            menu_open: false,
+            quit: false,
+            settings: Settings::default(),
+            menu_page: MenuPage::Main,
+            mode: fps::Mode::default(),
+            fps_state: None,
+        };
+        let slider = Control::Slider {
+            min: 0.0,
+            max: 1.0,
+            step: 0.05,
+        };
+        // Default master volume is 1.0; one click down applies 0.95 to both
+        // the registry and the backend.
+        app.adjust_setting("audio.volume", &slider, -1.0);
+        assert_eq!(
+            app.settings.registry.get("audio.volume"),
+            Some(SettingValue::Float(0.95))
+        );
+        let engine = app.engine.as_ref().expect("engine present");
+        assert!(
+            (engine.audio.volume() - 0.95).abs() < 1e-6,
+            "mixer volume {} did not follow the menu row",
+            engine.audio.volume()
+        );
+        // The effects row edits the registry only: two clicks down put it at
+        // 0.90 while the mixer stays at the master 0.95.
+        app.adjust_setting("audio.sfx", &slider, -1.0);
+        app.adjust_setting("audio.sfx", &slider, -1.0);
+        assert_eq!(
+            app.settings.registry.get("audio.sfx"),
+            Some(SettingValue::Float(0.9))
+        );
+        let engine = app.engine.as_ref().expect("engine present");
+        assert!(
+            (engine.audio.volume() - 0.95).abs() < 1e-6,
+            "the effects row reached the mixer: {}",
+            engine.audio.volume()
+        );
     }
 }

@@ -17,14 +17,19 @@ CC0 content with credits — `assets/models/` (glb packs) and `assets/textures/`
 procedural path without them (`docs/subsystems.md`).
 
 **Current state (verified):** `main` is **ahead of `origin/main`** (`aeaf7c6`)
-with the 2026-12-14 follow-ups unpushed — OCC1 occlusion culling, SEAM-OBJ
-trait-object seams, the plan docs (`docs/plan-2026-12-14.md`) — plus the
-earlier open-cards campaign (rename, rapier slope, ssao hoist, instancing,
-audio mute, editor determinism, composition pose, poly trees, draw compaction,
-seam wiring, mesh shaders, GPU RT, CC-BY trees — each gated on a full verify).
-Tree clean, `./verify.sh` → **21/21 PASS** (rusty line coverage 96.13%, editor
-95.08%, 1091 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs
-before the push, not after; push awaits the user's word.
+with the 2026-12-14/15 follow-ups unpushed — OCC1 occlusion culling, SEAM-OBJ
+trait-object seams, the plan docs (`docs/plan-2026-12-14.md`), B1
+`Draw::model` in the raster path (editor node transforms render; examples with
+baked world-space meshes pass identity), B5+B8 engine input (text, gamepad
+contract, touch state machine), B3 physics collision events + sensors, B4
+audio (WAV decode, `load_file_sound`/`play_sound`, play_clip, walk
+jump/land sounds, demo master-volume wiring) — plus the earlier open-cards
+campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
+determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
+shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.24%, editor 95.14%,
+1138 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
 offscreen render + PNG capture, `rusty::vegetation` with wind sway, and the
@@ -119,8 +124,9 @@ gates under `xvfb-run` with lavapipe; it does **not** wipe
 
 - **Layout:** `crates/rusty/src/` — `engine.rs` (Engine/Capabilities/frame
   loop), `plugin.rs` (extension seam), `ecs/`, `scene/`, `asset/`,
-  `render/` (19 submodules + `shaders/`), `physics/`, `audio/`, `math/`,
-  `settings.rs`, `reflect.rs`, `jobs.rs`, `time.rs`, `input.rs`, `rng.rs`.
+  `render/` (19 submodules + `shaders/`), `physics/`, `audio/` (`wav`,
+  `mixer`, `synth`, `backend`), `math/`, `settings.rs`, `reflect.rs`,
+  `jobs.rs`, `time.rs`, `input/` (`mod.rs` + `touch.rs`), `rng.rs`.
 - **Seams — know which are live:** `Plugin`, `AssetLoader`, `SceneFormat`
   dispatch. `RenderPass` runs in-frame at six stage boundaries
   (`PassContext.render` + `run_passes_at_stage`); `PhysicsBackend` /
@@ -221,13 +227,15 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1091 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1138 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
-  `coverage_rt` and the compute/cull/lighting/scaling/asset/gltf/offscreen/
-  vegetation files; editor 189 (+ `offscreen_determinism`); examples cover
-  walk, demo, plugin_demo and the rest. Gate tests assert the
-  implemented/unimplemented feature lists (`tests/coverage_core.rs`,
-  `features.rs`) — they move with every feature change.
+  `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
+  `coverage_audio_clips` and the compute/cull/lighting/scaling/asset/gltf/
+  offscreen/vegetation files; editor 189 (+ `offscreen_determinism` +
+  `draw_model`); examples cover walk, demo, plugin_demo and the rest. Gate
+  tests assert the implemented/unimplemented feature lists
+  (`tests/coverage_core.rs`, `features.rs`) — they move with every feature
+  change.
 - **Coverage ground truth:** `art/coverage-rusty.log` /
   `art/coverage-editor.log`, not the stdout tail. **Gotcha:** a stale
   `target/llvm-cov-target` produces phantom misses (files measure ~2× their

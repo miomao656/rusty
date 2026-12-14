@@ -49,6 +49,25 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Audio: WAV playback, play-by-handle, volume wiring (plan B4).** New
+  dependency-free `audio::wav::decode_wav`: RIFF/WAVE chunk walk with
+  bounds checks, PCM (tag 1) 8-bit unsigned / 16-bit signed LE, mono or
+  stereo (downmixed by averaging), any source rate resampled to 48 kHz by
+  linear interpolation, unknown chunks skipped, clips over 120 s and
+  malformed/truncated inputs rejected with named errors. `AudioBackend`
+  gains a default-ignore `play_clip`; the built-in mixer plays arbitrary
+  clips owned by the voice through the same attenuation/pan/cap/reap path
+  as bank voices (`VoiceSource::Clip`), and `NullAudio` records them in
+  `clip_voices`. `AssetServer::load_file_sound` registers a WAV under its
+  file stem and `Engine::play_sound(handle, …)` plays it (unknown handle
+  ⇒ `false`, never a panic). The walk example plays `Sfx::Jump`/`Sfx::Land`
+  on the jump/landing edges (silent offscreen), and the demo's ESC-menu
+  `audio.volume` row now drives the mixer (at startup and on change);
+  `audio.sfx`/`audio.music`/`audio.output`/`audio.muted` stay
+  registry-only — the mixer has one master volume. Tests: wav unit (13),
+  backend unit (1), `coverage_audio_clips` (6), sound import in
+  `coverage_asset` (2), demo menu volume (1).
+
 - **Physics collision events + sensors/triggers (plan B3).** `PhysicsBackend`
   gains `drain_collision_events` (default: empty vec) and `add_sensor`
   (default: degrades to a solid static collider, so a backend without sensors

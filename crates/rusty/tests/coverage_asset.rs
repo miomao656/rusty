@@ -233,3 +233,78 @@ fn png_loader_registered_by_default() {
     assert_eq!(loader.name(), "png texture");
     assert!(loader.hot_reloads(), "a file texture re-decodes on change");
 }
+
+// ---------------------------------------------------------------------------
+// Sound import: WAV files register as clips under their file stem.
+// ---------------------------------------------------------------------------
+
+/// A minimal 16-bit mono 48 kHz WAV holding raw i16 `samples`.
+fn wav16_mono48k(samples: &[i16]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(samples.len() * 2);
+    for &sample in samples {
+        payload.extend_from_slice(&sample.to_le_bytes());
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&((36 + payload.len()) as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&48_000u32.to_le_bytes());
+    out.extend_from_slice(&96_000u32.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&payload);
+    out
+}
+
+/// A WAV on disk loads through `load_file_sound`, registers under its file
+/// stem, and resolves through the returned handle with the decoded samples.
+#[test]
+fn load_file_sound_registers_the_decoded_clip_under_its_stem() {
+    let dir = temp_dir("sound");
+    let path = dir.join("jump.wav");
+    std::fs::write(&path, wav16_mono48k(&[0, 16384, -16384])).expect("temp WAV written");
+
+    let mut server = AssetServer::new();
+    let handle = server
+        .load_file_sound(path.to_str().unwrap())
+        .expect("WAV sound loads");
+    assert_eq!(server.find_clip("jump"), Some(handle));
+    assert_eq!(server.clips(), vec![handle]);
+    let clip = server.clip(handle).expect("clip resolves");
+    assert_eq!(
+        clip.name, "wav",
+        "the slot keeps the file stem, not the clip name"
+    );
+    assert_eq!(clip.samples.len(), 3);
+    assert!((clip.samples[1] - 0.5).abs() < 1e-6);
+    assert!((clip.samples[2] + 0.5).abs() < 1e-6);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A missing file and a non-WAV file fail with errors naming the path and
+/// register no clip slot.
+#[test]
+fn load_file_sound_missing_and_non_wav_degrade() {
+    let dir = temp_dir("sound_degrade");
+    let mut server = AssetServer::new();
+
+    let missing = dir.join("ghost.wav");
+    let err = server
+        .load_file_sound(missing.to_str().unwrap())
+        .unwrap_err();
+    assert!(err.contains(missing.to_str().unwrap()), "{err}");
+
+    let bogus = dir.join("bogus.wav");
+    std::fs::write(&bogus, b"definitely not a wav").expect("temp file written");
+    let err = server.load_file_sound(bogus.to_str().unwrap()).unwrap_err();
+    assert!(err.contains(bogus.to_str().unwrap()), "{err}");
+    assert!(server.clips().is_empty(), "a failed load leaves no slot");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

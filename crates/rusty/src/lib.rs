@@ -80,7 +80,8 @@
 //!   meshes keep one draw per kind and need no per-frame instance uploads),
 //!   and the flag-gated wind-sway hook ([`render::renderer::Material::wind`],
 //!   off by default) the scene shader's vertex stage reads.
-//! - [`audio`] a cpal mixer over a synthesised sound bank.
+//! - [`audio`] a cpal mixer over a synthesised sound bank, plus WAV file
+//!   clips played by handle through the same seam.
 //! - [`jobs`], [`time`], [`input`] the supporting systems.
 //!
 //! Every subsystem degrades instead of failing: a machine without an audio
