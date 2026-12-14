@@ -23,11 +23,16 @@
 //!   driven by a single-sample depth pre-pass — a velocity-buffer temporal
 //!   resolve (per-frame sub-pixel jitter, motion-vector reprojection with a
 //!   neighborhood clamp and history accumulation) — and an FXAA
-//!   edge-antialiasing resolve. Ray-traced shadows/reflections ship on the
-//!   renderer-side path ([`render::rt`]: CPU-side BLAS/TLAS built from the
-//!   frame's meshes + trace evaluation, behind `Renderer::rt_enabled` and
-//!   the feature gate; the pixels come from the raster forward pass, and a
-//!   CPU-only adapter reports the features inactive). CPU reference
+//!   edge-antialiasing resolve. Ray-traced shadows/reflections ship on two
+//!   paths behind `Renderer::rt_enabled` and the feature gate: the CPU-side
+//!   reference ([`render::rt`]: BLAS/TLAS built from the frame's meshes +
+//!   trace evaluation) and, where the device exposes ray-tracing pipelines
+//!   (wgpu 31: Vulkan), the GPU path ([`render::gpu_rt`]: wgpu acceleration
+//!   structures + a ray-tracing-pipeline probe tracing the same rays
+//!   ([`render::rt::probe_rays`] feeds both), evidence only — the pixels come
+//!   from the raster forward pass either way, so flag-off frames are
+//!   byte-identical and the probe changes none; a CPU-only adapter reports
+//!   the features inactive and the Metal adapter keeps the CPU path). CPU reference
 //!   implementations of the cluster grid and meshlet clustering exist and
 //!   are tested, but they are diagnostics, not the render path. The compute
 //!   foundation
@@ -40,11 +45,10 @@
 //!   and clustered lighting ([`render::lightgrid::GpuLightGrid`], light lists
 //!   index-set-equal to the CPU cluster-grid reference, the scene shader's
 //!   flag-gated path un-clamped past the forward loop's 16 lights; the frame
-//!   knob is off by default) ship; the remaining GPU-driven variant —
-//!   mesh/task-shader draws ([`render::meshpass`], task+mesh stages
-//!   pixel-identical to the raster path for the same draws; the frame knob
-//!   is off by default and the path degrades to raster where the adapter
-//!   lacks the feature).
+//!   knob is off by default) ship, as do mesh/task-shader draws
+//!   ([`render::meshpass`], task+mesh stages pixel-identical to the raster
+//!   path for the same draws; the frame knob is off by default and the path
+//!   degrades to raster where the adapter lacks the feature).
 //!   The GPU instancing seam ([`render::renderer::Renderer::
 //!   add_instance_transforms`] + [`render::renderer::Renderer::
 //!   queue_instanced_draw`]) lets one draw carry N instance transforms

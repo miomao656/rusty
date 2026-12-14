@@ -24,7 +24,7 @@
 
 use crate::math::{Aabb, Vec3};
 use crate::render::mesh::GpuMesh;
-use crate::render::raytrace::{AccelerationStructures, TlasData, build_blas, occluded, trace};
+use crate::render::raytrace::{AccelerationStructures, TlasData, build_blas, trace};
 use crate::render::renderer::Draw;
 
 /// How far a shadow ray travels toward the sun, in world units — the same
@@ -33,6 +33,57 @@ pub const SHADOW_MAX_T: f32 = 600.0;
 /// How far a reflection ray travels before it is terminated, in world units
 /// — the same distance the example uses.
 pub const REFLECTION_MAX_T: f32 = 3000.0;
+
+/// One sample point's two probe rays, in the exact form the CPU evaluation
+/// traces and the GPU probe (`render::gpu_rt`) uploads: `None` where the CPU
+/// path skips the ray (degenerate sun or eye), so both paths agree ray for
+/// ray. The direction is unit; `t_max` carries the CPU's own slack (the
+/// shadow ray stops 1e-3 short of the sun target so a surface the ray starts
+/// on does not shadow itself).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProbeRays {
+    /// The sample lifted just off the surface (shared by both rays).
+    pub origin: Vec3,
+    /// `(unit direction, t_max)` toward the sun, or `None` when the sun is
+    /// degenerate or the target is within the CPU's 1e-6 epsilon.
+    pub shadow: Option<(Vec3, f32)>,
+    /// `(unit direction, t_max)` reflected about the world up axis, or
+    /// `None` when the eye sits on the sample point.
+    pub reflect: Option<(Vec3, f32)>,
+}
+
+/// Derive one sample point's probe rays. Pure: the CPU evaluation and the
+/// GPU probe both go through here, so the two paths can never disagree about
+/// which rays exist.
+pub fn probe_rays(p: Vec3, sun_dir: Vec3, eye: Vec3) -> ProbeRays {
+    let up = Vec3::Z;
+    // Lift the sample just off the surface so it does not shadow itself.
+    let origin = p + up * 0.5;
+    let shadow = if sun_dir.length_sq() > 1e-8 {
+        let to_sun = (-sun_dir).normalized();
+        let target = p + to_sun * SHADOW_MAX_T;
+        let to_target = target - origin;
+        let length = to_target.length();
+        if length < 1e-6 {
+            None
+        } else {
+            Some((to_target / length, length - 1e-3))
+        }
+    } else {
+        None
+    };
+    let view = p - eye;
+    let reflect = if view.length_sq() > 1e-8 {
+        Some((view.normalized().reflect(up), REFLECTION_MAX_T))
+    } else {
+        None
+    };
+    ProbeRays {
+        origin,
+        shadow,
+        reflect,
+    }
+}
 
 /// The CPU-side triangle geometry of one mesh: the pure input the
 /// acceleration-structure build consumes. A [`GpuMesh`] mirrors exactly this
@@ -127,26 +178,21 @@ impl RtStructures {
     /// example's plane sampling makes. A degenerate sun or view direction
     /// degrades (skips that ray) rather than tracing NaNs.
     pub fn evaluate(&self, sun_dir: Vec3, eye: Vec3) -> RtReport {
-        let up = Vec3::Z;
         let mut shadowed = 0;
         let mut reflections = 0;
-        let sun_ok = sun_dir.length_sq() > 1e-8;
-        let to_sun = (-sun_dir).normalized();
         for &p in &self.points {
-            // Lift the sample just off the surface so it does not shadow itself.
-            let origin = p + up * 0.5;
-            if sun_ok {
-                let target = p + to_sun * SHADOW_MAX_T;
-                if occluded(&self.tlas, origin, target) {
-                    shadowed += 1;
-                }
+            // The same rays the GPU probe (`render::gpu_rt`) traces: one
+            // helper feeds both paths, so a hit here is a hit there.
+            let rays = probe_rays(p, sun_dir, eye);
+            if let Some((dir, t_max)) = rays.shadow
+                && trace(&self.tlas, rays.origin, dir, t_max).is_some()
+            {
+                shadowed += 1;
             }
-            let view = p - eye;
-            if view.length_sq() > 1e-8 {
-                let reflected = view.normalized().reflect(up);
-                if trace(&self.tlas, origin, reflected, REFLECTION_MAX_T).is_some() {
-                    reflections += 1;
-                }
+            if let Some((dir, t_max)) = rays.reflect
+                && trace(&self.tlas, rays.origin, dir, t_max).is_some()
+            {
+                reflections += 1;
             }
         }
         RtReport {
@@ -208,6 +254,7 @@ mod tests {
     use super::*;
     use crate::math::{Mat4, Ray};
     use crate::render::mesh::MeshBuilder;
+    use crate::render::raytrace::occluded;
 
     /// Geometry of a `MeshBuilder` box at `center` with `half` extents.
     fn box_geometry(center: Vec3, half: Vec3) -> RtMeshGeometry {
@@ -321,6 +368,32 @@ mod tests {
             Vec3::new(40.0, 0.0, 20.5),
             Vec3::new(40.0, 0.0, 620.5)
         ));
+    }
+
+    #[test]
+    fn probe_rays_carry_the_cpu_t_values_and_skip_degenerates() {
+        // The probe rays carry the CPU's exact t values: the shadow ray's
+        // t_max is the sun distance minus the 1e-3 self-hit slack (the
+        // sample sits 0.5 above the plane, so the distance is not exactly
+        // SHADOW_MAX_T), and the reflection ray's is REFLECTION_MAX_T.
+        let p = Vec3::new(0.0, 0.0, 20.0);
+        let sun = Vec3::new(0.0, 0.0, -1.0);
+        let rays = probe_rays(p, sun, Vec3::new(0.0, 0.0, -1000.0));
+        let (dir, t_max) = rays.shadow.expect("a valid sun gives a shadow ray");
+        assert!((dir.length() - 1.0).abs() < 1e-6, "unit direction");
+        // The sample sits 0.5 above p, so the sun target is 599.5 away and
+        // the ray stops 1e-3 short of it: t_max = 599.499, not 599.999.
+        assert!((t_max - 599.499).abs() < 1e-3, "t_max = {t_max}");
+        let (_, r_t) = rays.reflect.expect("a valid eye gives a reflection ray");
+        assert_eq!(r_t, REFLECTION_MAX_T);
+        // Degenerate inputs skip the ray, not NaN: a zero sun skips every
+        // shadow ray, and an eye on the sample skips that reflection.
+        assert!(
+            probe_rays(p, Vec3::ZERO, Vec3::new(0.0, 0.0, -1000.0))
+                .shadow
+                .is_none()
+        );
+        assert!(probe_rays(p, sun, p).reflect.is_none());
     }
 
     #[test]

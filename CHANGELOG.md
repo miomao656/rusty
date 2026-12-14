@@ -27,6 +27,37 @@ Keep a Changelog; the versioning follows SemVer.
   draw (the raster path is the reference, so every fallback keeps the
   pixels correct). MSAA: the mesh pipeline runs the scene pass's 4x target
   directly (verified on Metal).
+- **GPU ray tracing ships where the adapter has it** (the GPU-RT card). The
+  renderer grows a GPU RT path (`render::gpu_rt` + `shaders/rt.wgsl`): wgpu
+  acceleration structures built from the frame's meshes
+  (`Device::create_blas`/`create_tlas`, one BLAS per referenced mesh cached
+  per handle, one TLAS instance per draw with the draw's model) and a
+  ray-tracing pipeline (`Device::create_ray_tracing_pipeline` +
+  `begin_ray_tracing_pass` + `trace_rays`) that traces the CPU path's own
+  sample points — the rays are shared through `render::rt::probe_rays`, so
+  both paths trace identical rays. It is evidence and stats, not a pixel
+  path: the frame's pixels always come from the raster forward pass, so
+  flag-off frames are byte-identical to the pre-change baselines (cube/wide
+  cmp) and the probe changes none. Behind the existing `Renderer::rt_enabled`
+  knob and the caps-relative RT gate; the degrade chain is GPU RT → CPU
+  `render::rt` → raster. Verified on Vulkan adapter's Vulkan adapter (RTX 5090, driver
+  620.73.04): the probe runs (`gpu_rt=true` evidence line) and its counts
+  match the CPU evaluation exactly on the stacked-box scene (shadowed 1,
+  reflections 2 on both — `tests/coverage_rt.rs::cpu_gpu_count_agreement`);
+  the Metal adapter (no `EXPERIMENTAL_RAY_TRACING_PIPELINES`) keeps the CPU
+  path as the behavior and the agreement test skips with a log. The backend
+  requests `EXPERIMENTAL_RAY_QUERY` + `EXPERIMENTAL_RAY_TRACING_PIPELINES`
+  and the adapter's ray/BLAS/TLAS limits where the adapter answers them
+  (`Limits::default()` zeroes them); mesh vertex/index buffers gain
+  `BLAS_INPUT` (usage-flag-only, raster pixels unaffected). Vendored-source
+  findings: naga 31 does support ray-tracing-pipeline stages (the extension
+  doc's "naga only supports ray queries" note is stale), the predeclared
+  `RayDesc` is constructed with positional arguments, and the hit/miss stages
+  must write the **incoming** payload for it to propagate to the ray-
+  generation stage. Tests: `gpu_rt_engages_where_supported_or_degrades_cleanly`,
+  `rt_flag_off_is_byte_identical`, `cpu_gpu_count_agreement` (skipped with a
+  log where no GPU RT), plus the shader-compile and storage-layout unit tests
+  in `render::gpu_rt`.
 - **The physics seam now sees the demo's queries** (the SR2 card). `Engine`
   grows dispatching accessors — `body_count`, `collider_count`,
   `body_position`, `body_rotation`, `add_box`, `add_body`, `add_sphere`,

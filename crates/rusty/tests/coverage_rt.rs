@@ -12,6 +12,7 @@ use rusty::engine::Engine;
 use rusty::math::{Aabb, Mat4, Ray, Vec3};
 use rusty::render::backend::{Camera, Gpu};
 use rusty::render::features::Feature;
+use rusty::render::gpu_rt::GpuRtReport;
 use rusty::render::mesh::{GpuMesh, MeshBuilder};
 use rusty::render::raytrace::trace;
 use rusty::render::renderer::{Draw, Material, Renderer, SceneView};
@@ -57,6 +58,38 @@ fn cube_scene(renderer: &mut Renderer, w: u32, h: u32) -> SceneView {
             material,
             model: Mat4::IDENTITY,
         }],
+        shadow_draws: Vec::new(),
+        lights: Vec::new(),
+        time: 0.0,
+    }
+}
+
+/// Two stacked boxes with the sun straight down and the eye far below: the
+/// low sample (top z = 20) is shadowed by the high box (z 195..205), and
+/// both reflected rays hit their own box top — shadowed = 1, reflections = 2,
+/// samples = 2. The known-good scene for the CPU↔GPU agreement test (the
+/// same geometry `render::rt`'s unit test pins).
+fn stacked_scene(renderer: &mut Renderer, w: u32, h: u32) -> SceneView {
+    let low = ground_box(renderer, Vec3::new(0.0, 0.0, 10.0), Vec3::ONE * 10.0);
+    let high = ground_box(renderer, Vec3::new(0.0, 0.0, 200.0), Vec3::ONE * 5.0);
+    let material = renderer.add_material(Material::new(TexId::Rock));
+    SceneView {
+        camera: Camera::new(Vec3::new(0.0, 0.0, -1000.0), 0.0, 0.0, w as f32 / h as f32),
+        sun_dir: Vec3::new(0.0, 0.0, -1.0),
+        fog_color: [0.42, 0.46, 0.52],
+        fog_density: 0.00011,
+        draws: vec![
+            Draw {
+                mesh: low,
+                material,
+                model: Mat4::IDENTITY,
+            },
+            Draw {
+                mesh: high,
+                material,
+                model: Mat4::IDENTITY,
+            },
+        ],
         shadow_draws: Vec::new(),
         lights: Vec::new(),
         time: 0.0,
@@ -139,6 +172,91 @@ fn rt_flag_runs_the_path_exactly_where_the_adapter_supports_it() {
     if supported {
         assert!(e.renderer.rt_report.samples > 0);
     }
+}
+
+#[test]
+fn gpu_rt_engages_where_supported_or_degrades_cleanly() {
+    // The GPU leg's degrade control, caps-relative: the ray-tracing-pipeline
+    // probe (`render::gpu_rt`) runs exactly where the device exposes
+    // `EXPERIMENTAL_RAY_TRACING_PIPELINES` and the frame has geometry. This
+    // Metal answers ray query only (no pipelines), so the CPU
+    // `render::rt` path remains the behavior and the GPU report stays the
+    // empty default; lavapipe CI answers neither. Vulkan adapter's Vulkan adapter has
+    // both, and the probe runs there (the agreement test below pins it).
+    let mut e = engine();
+    e.renderer.ensure_offscreen();
+    let pipelines = e.caps.ray_tracing_pipelines;
+    e.renderer.rt_enabled = true;
+    let view = cube_scene(&mut e.renderer, 64, 48);
+    e.render_view(view);
+    let gpu = e.renderer.gpu_rt_report;
+    let cpu = e.renderer.rt_report;
+    assert_eq!(
+        gpu.ran,
+        pipelines && cpu.built,
+        "the GPU probe runs exactly where the device has ray-tracing pipelines and the frame has geometry"
+    );
+    if !pipelines {
+        // No pipelines here: the CPU path is the behavior, gated on ray query.
+        assert_eq!(cpu.built, e.caps.ray_traced());
+        println!(
+            "gpu_rt=false (no ray-tracing pipelines on this adapter); cpu shadowed={} reflections={} samples={}",
+            cpu.shadowed, cpu.reflections, cpu.samples
+        );
+    } else {
+        assert!(gpu.samples > 0, "the probe traced the frame's samples");
+        // The evidence line: the GPU RT path engaged, with its counts.
+        println!(
+            "gpu_rt=true shadowed={} reflections={} samples={} blas={} instances={}",
+            gpu.shadowed, gpu.reflections, gpu.samples, gpu.blas_count, gpu.tlas_instances
+        );
+    }
+}
+
+#[test]
+fn rt_flag_off_is_byte_identical() {
+    // The flag-off control at the renderer level: with the knob off, neither
+    // the CPU nor the GPU report moves off its default, however capable the
+    // adapter is — the frames stay byte-identical to the pre-change raster
+    // path. The byte-identity of the frames themselves is the cube/wide cmp
+    // control at the binary level (the flag is off by default there).
+    let mut e = engine();
+    e.renderer.ensure_offscreen();
+    let view = cube_scene(&mut e.renderer, 64, 48);
+    e.render_view(view);
+    assert_eq!(e.renderer.rt_report, RtReport::default());
+    assert_eq!(e.renderer.gpu_rt_report, GpuRtReport::default());
+}
+
+#[test]
+fn cpu_gpu_count_agreement() {
+    // Where both paths exist (Vulkan adapter's Vulkan adapter), the GPU probe and the
+    // CPU evaluation trace the same rays (render::rt::probe_rays feeds both)
+    // against the same structures, so the counts agree exactly on this
+    // scene. Grazing-hit precision could in principle differ between
+    // Möller–Trumbore and the GPU traversal; the scene has no grazing rays,
+    // so equality is the assertion. Where the adapter has no ray-tracing
+    // pipelines (macOS, lavapipe CI) the test skips with a log — the CPU
+    // path is the behavior there.
+    let mut e = engine();
+    e.renderer.ensure_offscreen();
+    let pipelines = e.caps.ray_tracing_pipelines;
+    e.renderer.rt_enabled = true;
+    let view = stacked_scene(&mut e.renderer, 64, 48);
+    e.render_view(view);
+    let gpu = e.renderer.gpu_rt_report;
+    let cpu = e.renderer.rt_report;
+    if !gpu.ran {
+        eprintln!(
+            "SKIP cpu_gpu_count_agreement: no GPU ray-tracing pipelines on this adapter (ray_tracing_pipelines={pipelines}); the CPU render::rt path is the behavior"
+        );
+        return;
+    }
+    assert_eq!(gpu.samples, cpu.samples as u32, "sample counts");
+    assert_eq!(gpu.shadowed, cpu.shadowed as u32, "shadow counts");
+    assert_eq!(gpu.reflections, cpu.reflections as u32, "reflection counts");
+    // The scene's known-good counts: the low sample shadowed, both reflect.
+    assert_eq!((gpu.shadowed, gpu.reflections), (1, 2));
 }
 
 #[test]

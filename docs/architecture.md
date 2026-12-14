@@ -56,13 +56,19 @@ then answers three questions at once: does the hardware allow it
 and did the user leave it on — so "active" always means "runs". A feature the
 hardware cannot run reports `wants_but_unsupported`.
 
-`implemented()` is `false` for what the renderer has not built: mesh/task
-shaders (the wgpu 31 API is verified present; the integration is the
-follow-up card). Ray tracing and ray queries ship on the renderer-side
-path (`render::rt`: CPU-side BLAS/TLAS from the frame's meshes + trace
-evaluation behind `Renderer::rt_enabled`, active where the adapter supports
-ray tracing; a CPU-only adapter reports them inactive and resolves the SSR
-fallback). TAA ships
+`implemented()` is `false` for what the renderer has not built. Mesh/task
+shaders ship (`render::meshpass`, pixel-identical to the raster path). Ray
+tracing and ray queries ship on two paths: the CPU-side reference
+(`render::rt`: BLAS/TLAS from the frame's meshes + trace evaluation behind
+`Renderer::rt_enabled`, active where the adapter supports ray tracing), and
+— where the device exposes `EXPERIMENTAL_RAY_TRACING_PIPELINES` (wgpu 31:
+Vulkan) — the GPU path (`render::gpu_rt` + `shaders/rt.wgsl`): wgpu
+acceleration structures built from the same meshes and a ray-tracing-pipeline
+probe tracing the same rays (`render::rt::probe_rays` feeds both), evidence
+only — the pixels always come from the raster forward pass, so flag-off
+frames are byte-identical and the probe changes none. A CPU-only adapter
+reports the features inactive and resolves the SSR fallback; the Metal adapter
+(no pipelines) keeps the CPU path as the behavior. TAA ships
 (velocity-buffer temporal resolve), and so do GPU particles, GPU skinning,
 GPU culling and clustered lighting: `render::compute` is the workspace's first compute foundation,
 `GpuSim` mirrors the CPU particle reference step for step — the equivalence

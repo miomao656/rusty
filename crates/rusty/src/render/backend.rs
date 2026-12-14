@@ -133,14 +133,40 @@ impl Gpu {
         {
             features |= wgpu::Features::EXPERIMENTAL_MESH_SHADER;
         }
+        // The ray-tracing features for the renderer's GPU RT path
+        // (`render::gpu_rt`): acceleration structures ride
+        // `EXPERIMENTAL_RAY_QUERY`, the ray-tracing pipeline
+        // `EXPERIMENTAL_RAY_TRACING_PIPELINES`. Requested where the adapter
+        // answers them, so the device can build structures and create the
+        // probe pipeline; adapters without them (the Metal adapter answers
+        // ray query only; lavapipe CI answers neither) never see the
+        // pipeline feature requested and the CPU `render::rt` path remains
+        // the behavior. Additive like the four above — the raster path does
+        // not depend on either.
+        if adapter
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        {
+            features |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        }
+        if adapter
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES)
+        {
+            features |= wgpu::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES;
+        }
         // SAFETY: the experimental-features token is wgpu's acknowledgment
         // that experimental APIs may contain UB bugs. The engine's exposure
-        // is bounded: only `EXPERIMENTAL_MESH_SHADER` is experimental here,
-        // requested only where the adapter answers it; the mesh-shader draw
-        // path (`render::meshpass`) is flag-gated off by default, pinned
-        // pixel-identical to the raster path by `tests/coverage_mesh.rs`,
-        // and degrades to the untouched raster path wherever the feature is
-        // missing.
+        // is bounded: only `EXPERIMENTAL_MESH_SHADER`,
+        // `EXPERIMENTAL_RAY_QUERY` and `EXPERIMENTAL_RAY_TRACING_PIPELINES`
+        // are experimental here, each requested only where the adapter
+        // answers it; the mesh-shader draw path (`render::meshpass`) is
+        // flag-gated off by default, pinned pixel-identical to the raster
+        // path by `tests/coverage_mesh.rs`, and degrades to the untouched
+        // raster path wherever the feature is missing; the GPU ray-tracing
+        // path (`render::gpu_rt`) is flag-gated off by default, evidence-only
+        // (the pixels always come from the raster forward pass), and degrades
+        // to the CPU `render::rt` path wherever the feature is missing.
         let experimental = unsafe { wgpu::ExperimentalFeatures::enabled() };
         // The device's limits are exactly what is requested (wgpu-core
         // stores `desc.required_limits` as the device limits), and
@@ -169,6 +195,23 @@ impl Gpu {
             required_limits.max_task_payload_size = al.max_task_payload_size;
             required_limits.max_mesh_output_vertices = al.max_mesh_output_vertices;
             required_limits.max_mesh_output_primitives = al.max_mesh_output_primitives;
+        }
+        // The ray-tracing limits the GPU RT path (`render::gpu_rt`) needs:
+        // `Limits::default()` zeroes them, and the device's limits are
+        // exactly what is requested — where the feature is negotiated, ask
+        // for the adapter's own values; elsewhere the defaults stand and
+        // `render::gpu_rt` declines to build.
+        if features.contains(wgpu::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES) {
+            let al = adapter.limits();
+            required_limits.max_blas_primitive_count = al.max_blas_primitive_count;
+            required_limits.max_blas_geometry_count = al.max_blas_geometry_count;
+            required_limits.max_tlas_instance_count = al.max_tlas_instance_count;
+            required_limits.max_acceleration_structures_per_shader_stage =
+                al.max_acceleration_structures_per_shader_stage;
+            required_limits.max_buffers_and_acceleration_structures_per_shader_stage =
+                al.max_buffers_and_acceleration_structures_per_shader_stage;
+            required_limits.max_ray_dispatch_count = al.max_ray_dispatch_count;
+            required_limits.max_ray_recursion_depth = al.max_ray_recursion_depth;
         }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("quake3rs device"),

@@ -25,6 +25,7 @@ use crate::engine::Capabilities;
 use crate::math::{Aabb, Mat4, Vec2, Vec3};
 use crate::render::backend::{Camera, Gpu};
 use crate::render::cull::{self, MAX_CULL_DRAWS, world_bounds};
+use crate::render::gpu_rt;
 use crate::render::lightgrid::{self, ClusterLightParams, MAX_CLUSTERED_LIGHTS};
 use crate::render::mesh::{GpuMesh, Vertex, vertex_layout};
 use crate::render::meshpass::{self, MeshDrawRecord};
@@ -1008,6 +1009,15 @@ pub struct Renderer {
     pub rt: rt::RtStructures,
     /// The latest frame's ray-traced evaluation (evidence/stats).
     pub rt_report: rt::RtReport,
+    /// The GPU ray-tracing path (`render::gpu_rt`): acceleration structures
+    /// built through wgpu + a ray-tracing-pipeline probe tracing the same
+    /// rays as `rt_report`. `None` where the device lacks
+    /// `EXPERIMENTAL_RAY_TRACING_PIPELINES` (the Metal adapter, lavapipe CI)
+    /// — the CPU path above remains the behavior there.
+    gpu_rt: Option<gpu_rt::GpuRt>,
+    /// The latest frame's GPU ray-tracing probe (evidence/stats; `ran` is
+    /// true exactly when a probe traced rays and read counts back).
+    pub gpu_rt_report: gpu_rt::GpuRtReport,
     /// Whether the scene pass draws through the mesh-shader path
     /// (`render::meshpass`): task+mesh stages producing the same pixels as
     /// the raster vertex+fragment path for the same draws. Off by default,
@@ -1214,6 +1224,10 @@ impl Renderer {
         let caps = Capabilities::from_gpu(&gpu);
         // The ray-tracing knob degrades on adapters without ray tracing.
         let rt_supported = caps.ray_traced();
+        // The GPU ray-tracing path builds where the device exposes ray-
+        // tracing pipelines (wgpu 31: Vulkan); elsewhere it is `None` and the
+        // CPU `render::rt` path remains the behavior.
+        let gpu_rt = gpu_rt::GpuRt::new(&gpu);
         let cull_supported = gpu
             .adapter
             .get_downlevel_capabilities()
@@ -3022,6 +3036,8 @@ impl Renderer {
             clustered_lighting_enabled: false,
             rt: rt::RtStructures::default(),
             rt_report: rt::RtReport::default(),
+            gpu_rt,
+            gpu_rt_report: gpu_rt::GpuRtReport::default(),
             rt_enabled: false,
             rt_supported,
             mesh_enabled: false,
@@ -4684,7 +4700,10 @@ impl Renderer {
         // either way; the Metal adapter answers `ray_query=true`, so
         // the block runs here. The pure functions it calls are unit-tested
         // in `render::rt`, and `tests/coverage_rt.rs` proves the flag tracks
-        // the adapter's answer.
+        // the adapter's answer. The GPU leg (`render::gpu_rt`) runs inside
+        // the same block where the device exposes ray-tracing pipelines
+        // (Vulkan adapter's Vulkan adapter does; the Metal adapter and lavapipe CI do
+        // not, and the CPU path above is the behavior there).
         if self.rt_enabled && self.rt_supported {
             let geometry: Vec<rt::RtMeshGeometry> = self
                 .meshes
@@ -4693,6 +4712,23 @@ impl Renderer {
                 .collect();
             self.rt.sync(&geometry, &view.draws);
             self.rt_report = self.rt.evaluate(view.sun_dir, view.camera.eye);
+            // The GPU probe: where the device exposes ray-tracing pipelines
+            // (`render::gpu_rt`), build wgpu acceleration structures from the
+            // same meshes and trace the same rays as the evaluation above —
+            // evidence only, through its own encoder + submit (the cull's
+            // pattern); the frame's pixels never change.
+            if let Some(probe) = self.gpu_rt.as_mut()
+                && self.rt.built()
+            {
+                self.gpu_rt_report = probe.run(
+                    &self.gpu,
+                    &self.meshes,
+                    &view.draws,
+                    self.rt.points(),
+                    view.sun_dir,
+                    view.camera.eye,
+                );
+            }
         }
 
         // ---- mesh-shader draws (knob, default off) --------------------------

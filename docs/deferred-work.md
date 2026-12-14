@@ -115,7 +115,7 @@ replaces the 16-light forward loop, un-clamped beyond it.
 Each is a few hundred lines after the foundation. The foundation itself is
 shared infrastructure — do it once, deliberately.
 
-### 5. RT / mesh-shader paths — RT and mesh draws shipped renderer-side; the GPU RT pipeline is the follow-up
+### 5. RT / mesh-shader paths — RT, mesh draws and the GPU RT pipeline shipped renderer-side
 
 **VERIFIED 2026-12-14 (Vulkan adapter, test environment):** RTX 5090 + NVIDIA 620.73.04 +
 Vulkan → the wgpu 31 adapter exposes `ray_tracing_pipelines=true`,
@@ -164,14 +164,34 @@ Metal). Scope: shadow pass, depth pre-pass and sky stay raster; wind
 draws, cull-knob frames and over-limit instanced entries fall back to
 raster per draw.
 
-The remaining GPU lane: the wgpu GPU ray-tracing pipeline
-(`create_ray_tracing_pipeline` + `create_blas`/`create_tlas` + trace-rays
-dispatch; `EXPERIMENTAL_RAY_TRACING_PIPELINES`, wgpu-types features.rs:688,
-backend path in wgpu-hal's **Vulkan** adapter/device). It is experimental
-and unverifiable on the Metal adapter (which answers
-`ray_tracing_pipelines=false`), so it stays a follow-up card rather than
-shipping as uncovered code here. Mesh-shader draws are no longer in this
-lane — shipped above.
+**GPU RT pipeline SHIPPED 2026-12-14 (the GPU-RT card).** The wgpu GPU
+ray-tracing pipeline is now integrated: `render::gpu_rt` + `shaders/rt.wgsl`
+build wgpu acceleration structures from the frame's meshes
+(`Device::create_blas`/`create_tlas`, `EXPERIMENTAL_RAY_QUERY`) and trace the
+CPU path's own sample points through a ray-tracing pipeline
+(`Device::create_ray_tracing_pipeline` + `begin_ray_tracing_pass` +
+`trace_rays`, `EXPERIMENTAL_RAY_TRACING_PIPELINES`), reading the hit counts
+back as evidence. The rays are shared with the CPU evaluation through
+`render::rt::probe_rays`, so where both paths exist the counts agree —
+verified on Vulkan adapter's Vulkan adapter (RTX 5090, driver 620.73.04): the probe ran
+(`gpu_rt=true` evidence line) and matched the CPU counts exactly on the
+stacked-box scene (shadowed 1, reflections 2 on both; `tests/coverage_rt.rs::
+cpu_gpu_count_agreement`). Degrade chain: GPU RT → CPU `render::rt` → raster,
+each byte-identity-controlled where it applies (flag-off frames cmp-identical
+to the pre-change baselines; the Metal adapter — no pipelines — keeps the CPU
+path). Findings from the vendored source: naga 31's WGSL front end does
+support ray-tracing-pipeline stages (`@ray_generation`/`@closest_hit`/`@miss`,
+`traceRay`, the predeclared `RayDesc` constructed with positional arguments —
+`naga-31.0.1/src/front/wgsl/lower/mod.rs:3970`), contradicting the extension
+doc's "naga only supports ray queries" note; the hit/miss stages must write
+the **incoming** payload (`var<incoming_ray_payload>` + `@incoming_payload`,
+`parse/mod.rs:2168`) — writing the `ray_payload` global from the closest-hit
+stage does not propagate to the ray-generation stage (verified empirically on
+Vulkan adapter); `Limits::default()` zeroes the ray/BLAS/TLAS limits, so the backend
+requests the adapter's own where the feature is negotiated; BLAS triangle
+geometry needs `BufferUsages::BLAS_INPUT` on the vertex/index buffers and
+`VertexFormat::Float32x3` at the mesh stride. Mesh-shader draws are no longer
+in this lane — shipped above.
 
 **VERIFIED 2026-12-13 (P8, in the vendored wgpu 31.0.1 source):** RT is
 `EXPERIMENTAL_RAY_TRACING_PIPELINES` (wgpu-types features.rs:688) with the
@@ -271,9 +291,8 @@ Slots in anywhere — it is mechanical, not creative.
 ## Recommended order
 
 1. **Compute foundation → particles → skinning → culling → clustered lighting — all shipped.**
-2. **RT / mesh shaders** — renderer-side RT shipped 2026-12-14 (§5); the
-   wgpu GPU RT pipeline + mesh-shader draws (API verified present) are the
-   follow-up lane.
+2. **RT / mesh shaders** — renderer-side RT, mesh-shader draws and the wgpu
+   GPU RT pipeline all shipped 2026-12-14 (§5).
 3. **Seam refactor** — anywhere; mechanical.
 
 (SSAO, SSR and TAA have all shipped — see the lanes above.)
