@@ -772,6 +772,17 @@ Keep a Changelog; the versioning follows SemVer.
   the mechanism is recorded as real-by-inspection, unproven-by-repro.
   Post-change control: 22 concurrent runs (11 slots × 2 rounds) all pass,
   each process leaving its own `demo_example_<name>_<pid>` dir.
+- **The remaining example integration tests' scratch dirs are per-process
+  (ledger F6, the F5 follow-up).** The seven example test files F5 flagged
+  out of scope — `raytracing`, `plugin_demo`, `particles`, `animation`,
+  `cube` (`example.rs` + `workspace_headless.rs`) and `walk` — keyed their
+  temp dirs by fixed names (`<crate>_example_bmp`,
+  `examples_workspace_headless`, `walk_example_<name>`), so concurrent
+  `cargo test` processes shared them. Every one of these now carries
+  `std::process::id()`, same style as F5's demo change; a grep over
+  `examples/` shows every `temp_dir().join` site pid-suffixed. Concurrency
+  control: 4 concurrent `cargo test` processes per touched crate, all 24
+  runs green, one pid-suffixed dir per process.
 - **The demo integration tests no longer read a screenshot the instant a
   subprocess exits.** During a full verify run on 2026-12-14,
   `fps_script_walks_and_stays_grounded` and

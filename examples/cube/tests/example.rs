@@ -50,7 +50,7 @@ fn runs_offscreen_without_panicking() {
 /// The screenshot path writes a non-empty BMP of the expected size.
 #[test]
 fn screenshot_is_a_bmp_of_the_expected_size() {
-    let dir = std::env::temp_dir().join("cube_example_bmp");
+    let dir = std::env::temp_dir().join(format!("cube_example_bmp_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("shot.bmp");
     let path_str = path.to_str().unwrap();

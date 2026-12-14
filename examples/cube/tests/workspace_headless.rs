@@ -36,7 +36,10 @@ fn bin(name: &str) -> PathBuf {
 
 #[test]
 fn all_four_examples_run_headless_and_write_a_bmp() {
-    let dir = std::env::temp_dir().join("examples_workspace_headless");
+    let dir = std::env::temp_dir().join(format!(
+        "examples_workspace_headless_{}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir).unwrap();
     for name in EXAMPLES {
         let exe = bin(name);

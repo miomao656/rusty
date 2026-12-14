@@ -84,7 +84,7 @@ fn runs_offscreen_and_prints_the_plugin_evidence() {
 /// scene the demo renders must actually reach the target.
 #[test]
 fn screenshot_is_a_non_black_bmp() {
-    let dir = std::env::temp_dir().join("plugin_demo_example_bmp");
+    let dir = std::env::temp_dir().join(format!("plugin_demo_example_bmp_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("shot.bmp");
     let path_str = path.to_str().unwrap();
