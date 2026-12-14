@@ -36,9 +36,10 @@
 //! Android: the same application builds as the `libmain` cdylib and enters
 //! through [`android_main`] (winit's NativeActivity path); the [`App`], the
 //! windowed loop and the evidence are unchanged — stdout goes to logcat.
-//! Touch replaces mouse and keyboard through [`touch`], a pure state
-//! machine: left-half virtual stick to walk, right-half drag to look,
-//! right-half tap to jump.
+//! Touch replaces mouse and keyboard through [`rusty::input::touch`]
+//! (re-exported here as [`touch`]), a pure state machine: left-half
+//! virtual stick to walk, right-half drag to look, right-half tap to
+//! jump.
 
 use rusty::input::{Button, InputState, Key};
 use rusty::player::{PlayerConfig, PlayerController};
@@ -62,12 +63,12 @@ use winit::platform::android::activity::AndroidApp;
 
 mod animal;
 mod scene;
-pub mod touch;
+pub use rusty::input::touch;
 mod water;
 
-use scene::Scene;
 #[cfg(target_os = "android")]
-use touch::TouchState;
+use rusty::input::touch::TouchState;
+use scene::Scene;
 
 const STEP: f32 = 1.0 / 60.0;
 const NAME: &str = "walk";
@@ -250,7 +251,8 @@ fn ensure_parent(path: &str) {
 
 /// The windowed application: mouse-look, WASD and jump through the
 /// [`PlayerController`], with a click grabbing the cursor and ESC releasing
-/// it. On Android the same struct runs with touch input through [`touch`].
+/// it. On Android the same struct runs with touch input through
+/// [`rusty::input::touch`].
 ///
 /// The window and engine are built in [`ApplicationHandler::resumed`], the
 /// first place a non-deprecated `ActiveEventLoop` is available. Simulation
@@ -367,11 +369,12 @@ impl App {
         engine.render_view_with_overlay(view, &mut self.hud);
     }
 
-    /// Feed one winit touch event through the [`touch`] state machine and
-    /// push the outputs into the engine's input state — the same
-    /// `InputState` the player reads, so the controller needs no
-    /// Android-specific path. The halves follow the live window size, so a
-    /// rotation re-splits the screen from the next event.
+    /// Feed one winit touch event through the [`rusty::input::touch`]
+    /// state machine and fold the outputs into the engine's input
+    /// state via `InputState::apply_touch` — the same `InputState`
+    /// the player reads, so the controller needs no Android-specific
+    /// path. The halves follow the live window size, so a rotation
+    /// re-splits the screen from the next event.
     #[cfg(target_os = "android")]
     fn touch_step(&mut self, t: &winit::event::Touch) {
         let Some(engine) = self.engine.as_mut() else {
@@ -387,16 +390,7 @@ impl App {
             TouchPhase::Ended => self.touch.up(x, y, t.id, now),
             TouchPhase::Cancelled => self.touch.cancel(x, y, t.id, now),
         };
-        if let Some((ax, ay)) = event.axes {
-            engine.input.set_gamepad_axis(0, ax);
-            engine.input.set_gamepad_axis(1, ay);
-        }
-        let state = engine.input.state_mut();
-        state.mouse_delta.0 += event.look.0;
-        state.mouse_delta.1 += event.look.1;
-        if event.jump {
-            state.pressed.push(Key::Space);
-        }
+        engine.input.state_mut().apply_touch(&event);
     }
 }
 
@@ -545,8 +539,9 @@ pub fn run() {
 /// The Android entry point (winit's NativeActivity path): build the event
 /// loop around the `AndroidApp` and run the same [`App`] the desktop uses —
 /// window creation, simulation and drawing are unchanged; touch replaces
-/// mouse and keyboard through [`touch`]. android-activity resolves this by
-/// the unmangled `android_main` symbol, hence `no_mangle`.
+/// mouse and keyboard through [`rusty::input::touch`]. android-activity
+/// resolves this by the unmangled `android_main` symbol, hence
+/// `no_mangle`.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub fn android_main(app: AndroidApp) {

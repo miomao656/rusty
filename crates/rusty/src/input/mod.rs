@@ -1,6 +1,40 @@
-//! Input: keyboard, mouse and gamepad state, sampled once per frame.
+//! Input: keyboard, mouse, gamepad and touch state, sampled once per frame.
+//!
+//! # Text input
+//!
+//! [`InputState::text`] carries the characters typed this frame (the
+//! `text` of each pressed winit `KeyboardInput` with non-empty text,
+//! appended in arrival order — key repeats append again, like a real
+//! text field, while the held/pressed key edges dedup as before; a
+//! release, `None` or empty text appends nothing). It is what a text
+//! field appends; cleared by `end_frame` like the other accumulators.
+//! IME composition (`WindowEvent::Ime`) is not surfaced: committed text
+//! arrives through the same `KeyboardInput.text` path on winit 0.30.
+//!
+//! # Gamepad contract (no dependency)
+//!
+//! winit 0.30 exposes no gamepad API, and the engine adds none: the
+//! application polls its own backend (gilrs, a platform API, …) and
+//! pushes the result in with [`InputMapper::set_gamepad_axes`] /
+//! [`InputMapper::set_gamepad_axis`] for the six axes and
+//! [`InputMapper::set_gamepad_button`] /
+//! [`InputMapper::set_gamepad_buttons`] for the held buttons.
+//! `gamepad_axes` and `gamepad_buttons` are held state, like the
+//! held keys: `end_frame` does not clear them, only the edges and
+//! accumulators.
+//!
+//! # Touch
+//!
+//! [`touch::TouchState`] is the pure touch state machine (virtual
+//! move stick on the left half, look-drag and tap-jump on the right
+//! half); [`InputState::apply_touch`] folds one of its `TouchEvent`s
+//! into an [`InputState`] (axes → gamepad axes, look → `mouse_delta`,
+//! jump → a `Key::Space` pressed edge) so any app reuses the wiring
+//! walk's Android path uses.
 
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+
+pub mod touch;
 
 /// A keyboard key the engine cares about, mapped from winit's virtual codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -99,6 +133,9 @@ pub struct InputState {
     pub mouse_position: (f32, f32),
     /// Scroll wheel accumulation.
     pub scroll: f32,
+    /// Characters typed this frame (see the module doc). The string a
+    /// text field appends; cleared by `end_frame`.
+    pub text: String,
     /// Gamepad axes: left stick x, left stick y, right stick x, right stick y,
     /// left trigger, right trigger.
     pub gamepad_axes: [f32; 6],
@@ -133,13 +170,39 @@ impl InputState {
         self.buttons_pressed.contains(&button)
     }
 
-    /// Clear the per-frame edge lists and the accumulators.
+    /// True when gamepad button `index` is held.
+    pub fn gamepad_button_down(&self, index: u32) -> bool {
+        self.gamepad_buttons.contains(&index)
+    }
+
+    /// Fold one touch event into this state: stick axes (when
+    /// `Some`) become gamepad axes 0/1, `look` pixels add to
+    /// `mouse_delta`, and a tap-jump queues a `Key::Space` pressed
+    /// edge — exactly walk's Android wiring, reusable by any app.
+    /// A `None` axes leaves the current axes untouched (a look move
+    /// must not recentre a stick another finger is steering).
+    pub fn apply_touch(&mut self, event: &touch::TouchEvent) {
+        if let Some((ax, ay)) = event.axes {
+            self.gamepad_axes[0] = ax;
+            self.gamepad_axes[1] = ay;
+        }
+        self.mouse_delta.0 += event.look.0;
+        self.mouse_delta.1 += event.look.1;
+        if event.jump {
+            self.pressed.push(Key::Space);
+        }
+    }
+
+    /// Clear the per-frame edge lists and the accumulators (`text`,
+    /// `mouse_delta`, `scroll`). Held state — keys, buttons,
+    /// `gamepad_axes`, `gamepad_buttons`, positions, focus — survives.
     pub fn end_frame(&mut self) {
         self.pressed.clear();
         self.released.clear();
         self.buttons_pressed.clear();
         self.mouse_delta = (0.0, 0.0);
         self.scroll = 0.0;
+        self.text.clear();
     }
 
     /// A movement vector from WASD or the arrows, normalised.
@@ -204,7 +267,7 @@ impl InputMapper {
     pub fn handle(&mut self, event: &WindowEvent) {
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
-                self.key(&event.logical_key, event.state);
+                self.key_with_text(&event.logical_key, event.state, event.text.as_deref());
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let b = match button {
@@ -250,6 +313,29 @@ impl InputMapper {
     /// tests and embedders drive the mapper without reaching into winit; the
     /// `KeyboardInput` arm of [`InputMapper::handle`] delegates here.
     pub fn key(&mut self, logical_key: &winit::keyboard::Key, state: ElementState) {
+        self.key_with_text(logical_key, state, None);
+    }
+
+    /// Feed one key state with its typed text (the `text` of a winit
+    /// `KeyboardInput`, when present).
+    ///
+    /// On a press with non-empty `text`, the text is appended to
+    /// [`InputState::text`] — including on key repeat, when the held
+    /// key dedups but the character still types. A release, `None`
+    /// or empty text appends nothing. Text appends even when the key
+    /// itself maps to `Key::Unknown` (punctuation types).
+    pub fn key_with_text(
+        &mut self,
+        logical_key: &winit::keyboard::Key,
+        state: ElementState,
+        text: Option<&str>,
+    ) {
+        if state == ElementState::Pressed
+            && let Some(text) = text
+            && !text.is_empty()
+        {
+            self.state.text.push_str(text);
+        }
         let Some(key) = map_key(logical_key) else {
             return;
         };
@@ -267,11 +353,11 @@ impl InputMapper {
         }
     }
 
-    /// Poll connected gamepads through winit and fold them into the state.
-    /// winit 0.30 exposes gamepads per-window; the application that owns the
-    /// event loop polls them and pushes the axes in with `set_gamepad_axis`.
-    pub fn poll_gamepads(&mut self, _axes: &[f32; 6]) {
-        self.state.gamepad_axes = *_axes;
+    /// Replace all six gamepad axes from the application's own poll
+    /// (winit 0.30 has no gamepad API — see the module doc). Held
+    /// state: survives `end_frame` until replaced.
+    pub fn set_gamepad_axes(&mut self, axes: &[f32; 6]) {
+        self.state.gamepad_axes = *axes;
     }
 
     /// Push a gamepad axis reading from the application's own poll.
@@ -279,6 +365,31 @@ impl InputMapper {
         if index < self.state.gamepad_axes.len() {
             self.state.gamepad_axes[index] = value;
         }
+    }
+
+    /// Mark one gamepad button held (`down = true`) or released.
+    /// Held state: survives `end_frame` until toggled off.
+    pub fn set_gamepad_button(&mut self, index: u32, down: bool) {
+        if down {
+            if !self.state.gamepad_buttons.contains(&index) {
+                self.state.gamepad_buttons.push(index);
+            }
+        } else {
+            self.state.gamepad_buttons.retain(|b| *b != index);
+        }
+    }
+
+    /// Replace the held gamepad button set from the application's
+    /// own poll (duplicates dropped, order preserved). Held state:
+    /// survives `end_frame` until replaced.
+    pub fn set_gamepad_buttons(&mut self, buttons: &[u32]) {
+        let mut held: Vec<u32> = Vec::with_capacity(buttons.len());
+        for &b in buttons {
+            if !held.contains(&b) {
+                held.push(b);
+            }
+        }
+        self.state.gamepad_buttons = held;
     }
 
     /// Clear the per-frame edges. Call after the systems have run.
@@ -458,7 +569,7 @@ mod tests {
     #[test]
     fn gamepad_axes_push_in() {
         let mut m = InputMapper::new();
-        m.poll_gamepads(&[0.5, -0.25, 0.0, 0.0, 1.0, 0.0]);
+        m.set_gamepad_axes(&[0.5, -0.25, 0.0, 0.0, 1.0, 0.0]);
         assert!((m.state().gamepad_axes[0] - 0.5).abs() < 1e-6);
         assert!((m.state().gamepad_axes[4] - 1.0).abs() < 1e-6);
     }

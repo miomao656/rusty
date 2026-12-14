@@ -49,6 +49,29 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Engine input completeness — text, gamepad contract, touch (plan B5+B8).**
+  `InputState` gains `text: String` (characters typed this frame, cleared
+  by `end_frame`): `InputMapper::handle`'s `KeyboardInput` arm now forwards
+  `event.text` through the new `InputMapper::key_with_text`, which appends
+  on presses with non-empty text (key repeats retype; releases/`None`/empty
+  append nothing; punctuation still types) while `key()` stays the no-text
+  entry point. The gamepad contract is now explicit with no new dependency
+  (winit 0.30 has no gamepad API, documented in the `rusty::input` module
+  doc): apps push axes via `set_gamepad_axes` (renamed from the misleading
+  `poll_gamepads`, removed) / `set_gamepad_axis` and held buttons via the
+  new `set_gamepad_button` / `set_gamepad_buttons` (plus
+  `InputState::gamepad_button_down`); axes and buttons are held state and
+  survive `end_frame`. The touch state machine moved from
+  `examples/walk/src/touch.rs` into the engine as `rusty::input::touch`
+  (`input.rs` → `input/mod.rs`, public API re-exported as before; walk
+  re-exports it and its `touch_step` now folds events through the new
+  `InputState::apply_touch` — axes → gamepad axes, look → `mouse_delta`,
+  jump → Space edge — behavior unchanged). Tests: `coverage_input.rs`
+  14→25 (text append/order/repeat/`None`/release/clear, unmapped-key text,
+  `key` vs `key_with_text`, gamepad buttons held across `end_frame` +
+  toggle + bulk replace, `apply_touch`, public touch end-to-end), the
+  touch machine's 7 unit tests moved walk→rusty with it, `coverage_core`'s
+  `poll_gamepads` callers moved to `set_gamepad_axes`. Workspace: 1107 tests.
 - **GPU culling's occlusion half ships** (the cull-occlusion card). The cull
   pass grows a depth-based occlusion test
   (`render::cull::GpuCull::record_with_occlusion` + the `occlude` entry in

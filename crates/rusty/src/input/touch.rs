@@ -1,13 +1,16 @@
-//! Touch → input mapping for the Android build of walk.
+//! Touch → input mapping (the engine touch state machine).
 //!
 //! winit delivers Android touch only as `WindowEvent::Touch` (phase,
 //! location, id) — never as cursor motion or mouse buttons — so the windowed
-//! app maps touches onto the same [`InputState`](rusty::input::InputState)
+//! app maps touches onto the same [`InputState`](super::InputState)
 //! the player already reads: a virtual move stick on the left half of the
 //! screen, look-drag on the right half, and a tap-jump on the right half.
 //! This module is the pure state machine behind that mapping — no winit, no
 //! device, no engine, coordinates in and control deltas out — so every rule
 //! below is unit-tested on the desktop (the `tests` module at the bottom).
+//! [`InputState::apply_touch`](super::InputState::apply_touch) folds an
+//! event into an `InputState` (axes → gamepad axes, look → mouse delta,
+//! jump → Space edge); walk's Android path is the reference wiring.
 //!
 //! The rules:
 //!
@@ -48,10 +51,11 @@ pub const TAP_SLOP: f32 = 16.0;
 /// A right-half tap must complete within this many seconds to jump.
 pub const TAP_SECONDS: f64 = 0.3;
 
-/// What one touch event produced. The App pushes these into the engine's
-/// [`InputState`](rusty::input::InputState): `axes` through
-/// `set_gamepad_axis`, `look` into `mouse_delta`, `jump` as a `Key::Space`
-/// press edge.
+/// What one touch event produced. The app folds these into the engine's
+/// [`InputState`](super::InputState) via
+/// [`InputState::apply_touch`](super::InputState::apply_touch): `axes`
+/// into the gamepad axes, `look` into `mouse_delta`, `jump` as a
+/// `Key::Space` press edge.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TouchEvent {
     /// The move stick's axes after this event, or `None` when the event did

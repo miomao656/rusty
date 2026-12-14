@@ -2263,10 +2263,10 @@ fn focus_is_tracked_and_unhandled_events_are_ignored() {
 }
 
 #[test]
-fn gamepad_axes_are_polled_pushed_and_bounds_checked() {
+fn gamepad_axes_are_pushed_and_bounds_checked() {
     let mut m = mapper();
-    // poll_gamepads replaces the whole axis array.
-    m.poll_gamepads(&[0.5, -0.25, 0.125, -0.125, 1.0, 0.0]);
+    // set_gamepad_axes replaces the whole axis array.
+    m.set_gamepad_axes(&[0.5, -0.25, 0.125, -0.125, 1.0, 0.0]);
     let axes = m.state().gamepad_axes;
     assert!((axes[0] - 0.5).abs() < 1e-6);
     assert!((axes[1] + 0.25).abs() < 1e-6);
@@ -2282,8 +2282,8 @@ fn gamepad_axes_are_polled_pushed_and_bounds_checked() {
     m.set_gamepad_axis(usize::MAX, 1.0);
     assert_eq!(m.state().gamepad_axes.len(), 6);
     assert!((m.state().gamepad_axes[5] - 0.75).abs() < 1e-6);
-    // Polling again overwrites everything, including the slot just written.
-    m.poll_gamepads(&[0.0; 6]);
+    // Pushing again overwrites everything, including the slot just written.
+    m.set_gamepad_axes(&[0.0; 6]);
     assert!(m.state().gamepad_axes.iter().all(|a| *a == 0.0));
 }
 
@@ -2292,6 +2292,8 @@ fn end_frame_clears_every_edge_and_accumulator() {
     let mut m = mapper();
     hold(&mut m, Key::A);
     m.state_mut().pressed.push(Key::A);
+    m.state_mut().text.push_str("hi");
+    m.set_gamepad_button(1, true);
     m.handle(&WindowEvent::MouseInput {
         device_id: DeviceId::dummy(),
         state: ElementState::Pressed,
@@ -2314,6 +2316,7 @@ fn end_frame_clears_every_edge_and_accumulator() {
     assert!(!m.state().buttons_pressed.is_empty());
     assert_ne!(m.state().scroll, 0.0);
     assert_ne!(m.state().mouse_delta, (0.0, 0.0));
+    assert_eq!(m.state().text, "hi");
 
     m.end_frame();
 
@@ -2323,11 +2326,13 @@ fn end_frame_clears_every_edge_and_accumulator() {
     assert!(s.buttons_pressed.is_empty(), "button edges cleared");
     assert_eq!(s.mouse_delta, (0.0, 0.0), "mouse delta cleared");
     assert_eq!(s.scroll, 0.0, "scroll cleared");
-    // The holds, the positions and the gamepad axes are state, not edges.
+    assert_eq!(s.text, "", "text cleared");
+    // The holds, the positions and the gamepad axes/buttons are state, not edges.
     assert!(s.is_down(Key::A));
     assert!(s.button_down(Button::Left));
     assert_eq!(s.mouse_position, (9.0, 1.0));
     assert_eq!(s.gamepad_axes, [0.0; 6]);
+    assert_eq!(s.gamepad_buttons, [1], "held gamepad buttons survive");
     assert!(s.focused);
     // state_mut reaches the same state as state.
     m.state_mut().down.clear();
