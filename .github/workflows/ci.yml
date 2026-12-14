@@ -42,7 +42,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libasound2-dev pkg-config mesa-vulkan-drivers xvfb \
+            libasound2-dev pkg-config mesa-vulkan-drivers vulkan-tools xvfb \
             libxkbcommon-x11-dev libxkbcommon-dev libwayland-cursor0 libxcursor1 \
             libx11-xcb1 libxi6
       - name: give the runner a sound device
@@ -100,7 +100,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libasound2-dev pkg-config mesa-vulkan-drivers xvfb \
+            libasound2-dev pkg-config mesa-vulkan-drivers vulkan-tools xvfb \
             libxkbcommon-x11-dev libxkbcommon-dev libwayland-cursor0 libxcursor1 \
             libx11-xcb1 libxi6
       - name: give the runner a sound device
@@ -173,7 +173,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libasound2-dev pkg-config mesa-vulkan-drivers xvfb \
+            libasound2-dev pkg-config mesa-vulkan-drivers vulkan-tools xvfb \
             libxkbcommon-x11-dev libxkbcommon-dev libwayland-cursor0 libxcursor1 \
             libx11-xcb1 libxi6
       - name: give the runner a sound device

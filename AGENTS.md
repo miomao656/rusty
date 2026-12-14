@@ -16,13 +16,13 @@ CC0 content with credits — `assets/models/` (glb packs) and `assets/textures/`
 (PBR terrain) — each with its own `CREDITS.md`, and every seam degrades to the
 procedural path without them (`docs/subsystems.md`).
 
-**Current state (verified):** `main` is **16 commits ahead of `origin/main`**
-(`627ad19`; the open-cards campaign landed 2026-12-13/14: rename, rapier
-slope, ssao hoist, instancing, audio mute, editor determinism, composition
-pose, poly trees, draw compaction, seam wiring — each gated on a full
-verify), tree clean, `./verify.sh` → **21/21 PASS** (rusty line coverage
-98.67%, editor 95.51%, 1055 tests, fmt + clippy `-D warnings` clean). Push
-awaits user approval.
+**Current state (verified):** `main` is **pushed** (`origin/main` == main at
+the CI-fix commit; the open-cards campaign landed 2026-12-13/14: rename,
+rapier slope, ssao hoist, instancing, audio mute, editor determinism,
+composition pose, poly trees, draw compaction, seam wiring — each gated on a
+full verify), tree clean, `./verify.sh` → **21/21 PASS** (rusty line coverage
+98.67%, editor 95.51%, 1055 tests, fmt + clippy `-D warnings` clean). Rule 7:
+validation runs before the push, not after.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
 offscreen render + PNG capture, `rusty::vegetation` with wind sway, and the
@@ -106,7 +106,9 @@ gates under `xvfb-run` with lavapipe; it does **not** wipe
 6. **One writer per working tree.** Parallel work uses `git worktree`
    (worktrees already exist under `<worktrees>/`).
 7. **Nothing pushes, merges or publishes without the user's explicit
-   approval.**
+   approval. And validation runs before the push, not after: `./verify.sh`
+   green at the exact tree being pushed** (CI is a report, not a gate — a
+   red CI on main is a broken promise, as the vulkaninfo lesson shows).
 8. **Commits:** detailed conventional-commit messages
    (`feat(render): …` / `perf(render): …` / `docs: …`, imperative subject
    under 72 chars) with a `Validation:` line.
@@ -206,10 +208,10 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1026 workspace total, verified per-crate):** rusty — 763;
-  editor — 189; examples — 74 (walk 28 + demo 17 + plugin_demo 4 + the rest).
-  Coverage files: 9 in rusty `tests/` + `coverage_compute/cull/lighting/
-  scaling/asset/gltf/offscreen/vegetation.rs`. Gate tests assert the
+- **Test layout (1055 workspace total; per-crate split in `art/tests.log`):**
+  rusty carries `coverage_seams` + the compute/cull/lighting/scaling/asset/
+  gltf/offscreen/vegetation files; editor 189; examples cover walk 28 + demo
+  + plugin_demo. Gate tests assert the
   implemented/unimplemented feature lists (`tests/coverage_core.rs:3656+`,
   `features.rs:299+`) — they move with every feature change.
 - **Coverage ground truth:** `art/coverage-rusty.log` /
