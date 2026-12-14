@@ -70,16 +70,19 @@ fn rt_and_ray_query_are_implemented_and_track_the_adapter() {
     // adapter supports it — the Metal adapter answers ray_query=true
     // (so RayTracing and RayQuery are active here), a CPU-only adapter
     // answers nothing (and the synthetic gate tests cover that case). Mesh
-    // shaders stay unimplemented — the wgpu 31 API is verified present, the
-    // renderer integration is the follow-up card — so they are never active,
-    // even where the adapter has them.
+    // shaders ship too (`render::meshpass`) and track the adapter the same
+    // way — the dedicated mesh-path tests live in `coverage_mesh.rs`.
     let mut e = engine();
     assert!(Feature::RayTracing.implemented());
     assert!(Feature::RayQuery.implemented());
-    assert!(!Feature::MeshShaders.implemented());
+    assert!(Feature::MeshShaders.implemented());
     assert_eq!(e.feature_active(Feature::RayTracing), e.caps.ray_traced());
     assert_eq!(e.feature_active(Feature::RayQuery), e.caps.ray_query);
+    assert_eq!(e.feature_active(Feature::MeshShaders), e.caps.mesh_shaded());
+    e.set_feature(Feature::MeshShaders, false);
     assert!(!e.feature_active(Feature::MeshShaders));
+    e.set_feature(Feature::MeshShaders, true);
+    assert_eq!(e.feature_active(Feature::MeshShaders), e.caps.mesh_shaded());
     // The override moves the user's choice: off stays off, on tracks support.
     e.set_feature(Feature::RayTracing, false);
     assert!(!e.feature_active(Feature::RayTracing));

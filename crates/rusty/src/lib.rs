@@ -41,8 +41,10 @@
 //!   index-set-equal to the CPU cluster-grid reference, the scene shader's
 //!   flag-gated path un-clamped past the forward loop's 16 lights; the frame
 //!   knob is off by default) ship; the remaining GPU-driven variant —
-//!   mesh/task-shader draws — is not implemented; the
-//!   [`crate::render::features`] gate reports it inactive.
+//!   mesh/task-shader draws ([`render::meshpass`], task+mesh stages
+//!   pixel-identical to the raster path for the same draws; the frame knob
+//!   is off by default and the path degrades to raster where the adapter
+//!   lacks the feature).
 //!   The GPU instancing seam ([`render::renderer::Renderer::
 //!   add_instance_transforms`] + [`render::renderer::Renderer::
 //!   queue_instanced_draw`]) lets one draw carry N instance transforms

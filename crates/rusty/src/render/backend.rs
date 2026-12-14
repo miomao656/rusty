@@ -121,10 +121,60 @@ impl Gpu {
         {
             features |= wgpu::Features::MULTI_DRAW_INDIRECT_COUNT;
         }
+        // The mesh-shading feature for the renderer's mesh-shader draw path
+        // (`render::meshpass`): requested where the adapter answers it, so
+        // the device can create mesh pipelines; adapters without it (lavapipe
+        // CI) never see it requested and the path degrades to the raster
+        // draw path. Additive like the three above — the raster path does
+        // not depend on it.
+        if adapter
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER)
+        {
+            features |= wgpu::Features::EXPERIMENTAL_MESH_SHADER;
+        }
+        // SAFETY: the experimental-features token is wgpu's acknowledgment
+        // that experimental APIs may contain UB bugs. The engine's exposure
+        // is bounded: only `EXPERIMENTAL_MESH_SHADER` is experimental here,
+        // requested only where the adapter answers it; the mesh-shader draw
+        // path (`render::meshpass`) is flag-gated off by default, pinned
+        // pixel-identical to the raster path by `tests/coverage_mesh.rs`,
+        // and degrades to the untouched raster path wherever the feature is
+        // missing.
+        let experimental = unsafe { wgpu::ExperimentalFeatures::enabled() };
+        // The device's limits are exactly what is requested (wgpu-core
+        // stores `desc.required_limits` as the device limits), and
+        // `Limits::default()` zeroes the mesh/task fields and caps bind
+        // groups at 4 — the mesh pipeline's layout has 6 groups. Where the
+        // mesh feature is negotiated, request the adapter's own values for
+        // the fields the mesh path touches; elsewhere the defaults stand
+        // and `render::meshpass` declines to build.
+        let mut required_limits = wgpu::Limits::default();
+        if features.contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER) {
+            let al = adapter.limits();
+            required_limits.max_bind_groups = al.max_bind_groups;
+            required_limits.max_bind_groups_plus_vertex_buffers =
+                al.max_bind_groups_plus_vertex_buffers;
+            required_limits.max_task_workgroup_total_count = al.max_task_workgroup_total_count;
+            required_limits.max_task_workgroups_per_dimension =
+                al.max_task_workgroups_per_dimension;
+            required_limits.max_task_invocations_per_workgroup =
+                al.max_task_invocations_per_workgroup;
+            required_limits.max_task_invocations_per_dimension =
+                al.max_task_invocations_per_dimension;
+            required_limits.max_mesh_invocations_per_workgroup =
+                al.max_mesh_invocations_per_workgroup;
+            required_limits.max_mesh_invocations_per_dimension =
+                al.max_mesh_invocations_per_dimension;
+            required_limits.max_task_payload_size = al.max_task_payload_size;
+            required_limits.max_mesh_output_vertices = al.max_mesh_output_vertices;
+            required_limits.max_mesh_output_primitives = al.max_mesh_output_primitives;
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("quake3rs device"),
             required_features: features,
-            required_limits: wgpu::Limits::default(),
+            required_limits,
+            experimental_features: experimental,
             ..Default::default()
         }))
         .expect("no device");

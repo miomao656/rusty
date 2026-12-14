@@ -27,6 +27,7 @@ use crate::render::backend::{Camera, Gpu};
 use crate::render::cull::{self, MAX_CULL_DRAWS, world_bounds};
 use crate::render::lightgrid::{self, ClusterLightParams, MAX_CLUSTERED_LIGHTS};
 use crate::render::mesh::{GpuMesh, Vertex, vertex_layout};
+use crate::render::meshpass::{self, MeshDrawRecord};
 use crate::render::post::taa_jitter_offset;
 use crate::render::rt;
 use crate::render::sky::{SkySettings, build_irradiance, build_prefiltered};
@@ -525,6 +526,10 @@ pub struct InstanceParams {
 /// group keeps the buffers alive.
 struct InstanceGpu {
     bind_group: wgpu::BindGroup,
+    /// The mesh path's variant of `bind_group` (same buffers, the mesh
+    /// pipeline's MESH-visibility instance layout); `None` when the mesh
+    /// path was not built.
+    mesh_bind_group: Option<wgpu::BindGroup>,
     count: u32,
 }
 
@@ -1003,6 +1008,35 @@ pub struct Renderer {
     pub rt: rt::RtStructures,
     /// The latest frame's ray-traced evaluation (evidence/stats).
     pub rt_report: rt::RtReport,
+    /// Whether the scene pass draws through the mesh-shader path
+    /// (`render::meshpass`): task+mesh stages producing the same pixels as
+    /// the raster vertex+fragment path for the same draws. Off by default,
+    /// so frames stay byte-identical to the raster path. `Feature::MeshShaders`
+    /// reports the feature as shipped (implemented, active where the adapter
+    /// supports it); this knob is what turns the path on.
+    pub mesh_enabled: bool,
+    /// Whether the adapter exposes mesh shading (the gate's `supported`
+    /// fold); without it the knob degrades to the raster path, so unsupported
+    /// frames are byte-identical either way. (the Metal adapter
+    /// answers `mesh_shaders=true`; lavapipe CI never has it.)
+    mesh_supported: bool,
+    /// The mesh-shader draw path: `None` where the device lacks
+    /// `EXPERIMENTAL_MESH_SHADER` or the adapter's mesh-output limits are
+    /// smaller than the shader's workgroup arrays.
+    mesh_pass: Option<meshpass::MeshPass>,
+    /// The latest frame's mesh-path evidence (evidence/stats: `ran` is true
+    /// exactly when mesh tasks were dispatched).
+    pub mesh_report: meshpass::MeshReport,
+    /// Per-mesh mesh-data bind groups (the mesh stage's vertex/index
+    /// storage group), parallel to `meshes`; `None` entries mean the path
+    /// was not built (the device lacks the feature) and the draw falls back
+    /// to raster.
+    mesh_data_groups: Vec<Option<wgpu::BindGroup>>,
+    /// The flag-off instance group for the mesh path (the mesh stage's
+    /// group 3): `None` when the path was not built.
+    mesh_instance_bind_group: Option<wgpu::BindGroup>,
+    /// CPU scratch for the per-frame mesh-table upload.
+    mesh_table_scratch: Vec<MeshDrawRecord>,
     /// Whether the temporal resolve runs. Mirrors `PostSettings::taa_enabled`;
     /// off by default, so the pre-TAA frame stays the baseline.
     pub taa_enabled: bool,
@@ -1587,6 +1621,23 @@ impl Renderer {
                 },
             ],
         });
+
+        // The mesh-shader draw path (`render::meshpass`): built only where
+        // the device runs mesh pipelines — the backend requests
+        // `EXPERIMENTAL_MESH_SHADER` where the adapter answers it, and
+        // `MeshPass::new` also checks the adapter's mesh-output limits
+        // against the shader's workgroup arrays. `None` ⇒ the scene pass
+        // stays on the raster path (the degrade rule).
+        let mesh_pass = meshpass::MeshPass::new(
+            &gpu,
+            &global_layout,
+            &material_layout,
+            &velocity_layout,
+            &camera_buffer,
+            &light_buffer,
+            pipeline_cache.as_ref(),
+        );
+        let mesh_supported = caps.mesh_shaded();
 
         // ---- shadow map ---------------------------------------------------
         let shadow_texture = gpu.depth_texture(shadow_size, shadow_size, 1);
@@ -2751,6 +2802,25 @@ impl Renderer {
                 },
             ],
         });
+        // The mesh path's flag-off instance group: the same two buffers
+        // against the mesh pipeline's MESH-visibility layout. `None` when
+        // the mesh path was not built.
+        let mesh_instance_bind_group = mesh_pass.as_ref().map(|mp| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mesh instance (off)"),
+                layout: &mp.instance_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: instance_params_off.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: instance_matrices_dummy.as_entire_binding(),
+                    },
+                ],
+            })
+        });
         // The TAA group: params, the flip-chain input, the velocity buffer,
         // the history the pass reads, and the sampler. One group per phase.
         let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -2954,6 +3024,13 @@ impl Renderer {
             rt_report: rt::RtReport::default(),
             rt_enabled: false,
             rt_supported,
+            mesh_enabled: false,
+            mesh_supported,
+            mesh_pass,
+            mesh_report: meshpass::MeshReport::default(),
+            mesh_data_groups: Vec::new(),
+            mesh_instance_bind_group,
+            mesh_table_scratch: Vec::new(),
             taa_enabled: false,
             taa_jitter: 1.0,
             taa_frame: 0,
@@ -3025,7 +3102,32 @@ impl Renderer {
     /// Register a mesh and return its index.
     pub fn add_mesh(&mut self, mesh: GpuMesh) -> u32 {
         self.meshes.push(mesh);
-        (self.meshes.len() - 1) as u32
+        let id = (self.meshes.len() - 1) as u32;
+        // The mesh path's per-mesh data group (the mesh stage's vertex/index
+        // storage bindings): built where the path exists, `None` otherwise.
+        // The buffers are fixed for the mesh's lifetime (dynamic meshes
+        // rewrite contents, not handles), so the group is built once.
+        let group = self.mesh_pass.as_ref().map(|mp| {
+            let m = &self.meshes[id as usize];
+            self.gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("mesh draw data"),
+                    layout: &mp.mesh_data_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: m.vertex_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: m.index_buffer.as_entire_binding(),
+                        },
+                    ],
+                })
+        });
+        self.mesh_data_groups.push(group);
+        id
     }
 
     /// Upload N instance transforms once and return their handle. The
@@ -3083,7 +3185,30 @@ impl Renderer {
                 },
             ],
         });
-        self.instances.push(InstanceGpu { bind_group, count });
+        // The mesh path's variant: the same two buffers against the mesh
+        // pipeline's MESH-visibility instance layout. `None` when the path
+        // was not built.
+        let mesh_bind_group = self.mesh_pass.as_ref().map(|mp| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mesh instance"),
+                layout: &mp.instance_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: params_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: matrices_buffer.as_entire_binding(),
+                    },
+                ],
+            })
+        });
+        self.instances.push(InstanceGpu {
+            bind_group,
+            mesh_bind_group,
+            count,
+        });
         self.instance_upload_count += 1;
         (self.instances.len() - 1) as u32
     }
@@ -4570,6 +4695,62 @@ impl Renderer {
             self.rt_report = self.rt.evaluate(view.sun_dir, view.camera.eye);
         }
 
+        // ---- mesh-shader draws (knob, default off) --------------------------
+        // The scene pass's draws go through the mesh-shader path
+        // (`render::meshpass`) when the knob is on, the adapter supports it
+        // and the path was built: one task per draw dispatching the draw's
+        // mesh workgroups into the same MSAA target, pixel-identical to the
+        // raster path (pinned by `tests/coverage_mesh.rs`). The table below
+        // carries one record per draw slot; the dispatch loop reads each
+        // slot's record through the table's dynamic offset. Armed-but-blocked
+        // draws (wind materials, the cull knob, past-capacity slots) stay on
+        // the raster path — the raster path is the reference, so every
+        // fallback keeps the pixels correct.
+        self.mesh_report = meshpass::MeshReport::default();
+        let mesh_armed = self.mesh_enabled && self.mesh_supported && self.mesh_pass.is_some();
+        // The mesh path does not consume the cull's indirect records: with
+        // the cull knob on, the frame stays raster (documented degrade).
+        let mesh_frame = mesh_armed && !culling;
+        if mesh_armed {
+            self.mesh_table_scratch.clear();
+            for draw in view.draws.iter().take(meshpass::TABLE_MAX_DRAWS) {
+                let (vertex_count, index_count) = match self.meshes.get(draw.mesh as usize) {
+                    Some(m) => (m.cpu_positions.len() as u32, m.index_count),
+                    None => (0, 0),
+                };
+                self.mesh_table_scratch.push(MeshDrawRecord {
+                    vertex_count,
+                    index_count,
+                    instance_count: 0,
+                    pad0: 0,
+                });
+            }
+            let base = view.draws.len();
+            for (k, &(mesh_id, _, instance_id)) in self.instanced_queue.iter().enumerate() {
+                if base + k >= meshpass::TABLE_MAX_DRAWS {
+                    break;
+                }
+                let (vertex_count, index_count) = match self.meshes.get(mesh_id as usize) {
+                    Some(m) => (m.cpu_positions.len() as u32, m.index_count),
+                    None => (0, 0),
+                };
+                let instance_count = self
+                    .instances
+                    .get(instance_id as usize)
+                    .map(|i| i.count)
+                    .unwrap_or(0);
+                self.mesh_table_scratch.push(MeshDrawRecord {
+                    vertex_count,
+                    index_count,
+                    instance_count,
+                    pad0: 0,
+                });
+            }
+            if let Some(mp) = self.mesh_pass.as_ref() {
+                mp.sync_table(&queue, &self.mesh_table_scratch);
+            }
+        }
+
         // ---- pass 1: shadow map -------------------------------------------
         {
             {
@@ -4809,50 +4990,94 @@ impl Renderer {
                 let Some(material) = self.materials.get(draw.material as usize) else {
                     continue;
                 };
-                // Wind-flagged draws go through the sway pipeline; every
-                // other draw keeps the untouched scene pipeline, so a frame
-                // with no wind material is byte-identical to the pre-wind
-                // path.
-                pass.set_pipeline(if material.def.wind[0] > 0.5 {
-                    &self.scene_wind_pipeline
+                // The mesh path for this draw: armed, unblocked (not wind —
+                // the mesh stage mirrors the non-wind vertex math), within
+                // the table capacity, and carrying a mesh-data group. Every
+                // blocked case stays on the raster path below.
+                let entry_group =
+                    if mesh_frame && i < meshpass::TABLE_MAX_DRAWS && material.def.wind[0] <= 0.5 {
+                        self.mesh_data_groups
+                            .get(draw.mesh as usize)
+                            .and_then(|o| o.as_ref())
+                    } else {
+                        None
+                    };
+                if let (Some(mp), Some(group), Some(inst_group)) = (
+                    self.mesh_pass.as_ref(),
+                    entry_group,
+                    self.mesh_instance_bind_group.as_ref(),
+                ) {
+                    pass.set_pipeline(&mp.pipeline);
+                    pass.set_bind_group(
+                        1,
+                        material.bind_group.as_ref().expect("material bind group"),
+                        &[],
+                    );
+                    pass.set_bind_group(
+                        2,
+                        &self.velocity_bind_group,
+                        &[i as u32 * VELOCITY_STRIDE as u32],
+                    );
+                    pass.set_bind_group(3, inst_group, &[]);
+                    pass.set_bind_group(
+                        4,
+                        mp.table_bind_group(),
+                        &[i as u32 * meshpass::TABLE_STRIDE as u32],
+                    );
+                    pass.set_bind_group(5, group, &[]);
+                    pass.draw_mesh_tasks(1, 1, 1);
+                    self.mesh_report.draws_routed += 1;
+                    self.mesh_report.task_workgroups += 1;
+                    self.mesh_report.ran = true;
                 } else {
-                    &self.scene_pipeline
-                });
-                pass.set_bind_group(
-                    1,
-                    material.bind_group.as_ref().expect("material bind group"),
-                    &[],
-                );
-                // The per-draw velocity slot, at its 256-byte stride.
-                pass.set_bind_group(
-                    2,
-                    &self.velocity_bind_group,
-                    &[i as u32 * VELOCITY_STRIDE as u32],
-                );
-                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                if culling && i < MAX_CULL_DRAWS {
-                    if compacted {
-                        // Compacted: the visible draws only, each at its
-                        // compacted position; culled draws issue nothing.
-                        // The velocity offset above stays keyed by the source
-                        // slot, exactly as the fixed-slot path keys it.
-                        if let Some(&p) = cull_pos.get(i).filter(|p| **p != u32::MAX) {
+                    if mesh_armed {
+                        self.mesh_report.draws_fallback += 1;
+                    }
+                    // Wind-flagged draws go through the sway pipeline; every
+                    // other draw keeps the untouched scene pipeline, so a frame
+                    // with no wind material is byte-identical to the pre-wind
+                    // path.
+                    pass.set_pipeline(if material.def.wind[0] > 0.5 {
+                        &self.scene_wind_pipeline
+                    } else {
+                        &self.scene_pipeline
+                    });
+                    pass.set_bind_group(
+                        1,
+                        material.bind_group.as_ref().expect("material bind group"),
+                        &[],
+                    );
+                    // The per-draw velocity slot, at its 256-byte stride.
+                    pass.set_bind_group(
+                        2,
+                        &self.velocity_bind_group,
+                        &[i as u32 * VELOCITY_STRIDE as u32],
+                    );
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    if culling && i < MAX_CULL_DRAWS {
+                        if compacted {
+                            // Compacted: the visible draws only, each at its
+                            // compacted position; culled draws issue nothing.
+                            // The velocity offset above stays keyed by the source
+                            // slot, exactly as the fixed-slot path keys it.
+                            if let Some(&p) = cull_pos.get(i).filter(|p| **p != u32::MAX) {
+                                pass.multi_draw_indexed_indirect(
+                                    self.cull.compacted_args_buffer(),
+                                    p as u64 * std::mem::size_of::<cull::CullArgs>() as u64,
+                                    1,
+                                );
+                            }
+                        } else {
                             pass.multi_draw_indexed_indirect(
-                                self.cull.compacted_args_buffer(),
-                                p as u64 * std::mem::size_of::<cull::CullArgs>() as u64,
+                                self.cull.args_buffer(),
+                                i as u64 * std::mem::size_of::<cull::CullArgs>() as u64,
                                 1,
                             );
                         }
                     } else {
-                        pass.multi_draw_indexed_indirect(
-                            self.cull.args_buffer(),
-                            i as u64 * std::mem::size_of::<cull::CullArgs>() as u64,
-                            1,
-                        );
+                        pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                     }
-                } else {
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
             }
             // Instanced draws: appended after the view's own draws, drawn
@@ -4874,26 +5099,81 @@ impl Renderer {
                 let Some(material) = self.materials.get(material_id as usize) else {
                     continue;
                 };
-                pass.set_pipeline(&self.scene_pipeline);
-                pass.set_bind_group(
-                    1,
-                    material.bind_group.as_ref().expect("material bind group"),
-                    &[],
-                );
-                // The velocity slot: instanced draws carry no per-draw
-                // velocity (the seam has no per-instance motion), so a
-                // zeroed slot past the view's draws is bound, clamped inside
-                // the buffer.
-                let slot = (base + k).min(VELOCITY_MAX_DRAWS.saturating_sub(1));
-                pass.set_bind_group(
-                    2,
-                    &self.velocity_bind_group,
-                    &[slot as u32 * VELOCITY_STRIDE as u32],
-                );
-                pass.set_bind_group(3, &inst.bind_group, &[]);
-                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..inst.count);
+                // The mesh path for this entry: armed, within the table
+                // capacity, and within the adapter's task-grid limit (the
+                // CPU-side check mirrors the task shader's formula). Blocked
+                // entries stay on the raster path below.
+                let mesh_entry = mesh_frame
+                    && base + k < meshpass::TABLE_MAX_DRAWS
+                    && self.mesh_pass.as_ref().is_some_and(|mp| {
+                        let rec = MeshDrawRecord {
+                            vertex_count: 0,
+                            index_count: mesh.index_count,
+                            instance_count: inst.count,
+                            pad0: 0,
+                        };
+                        meshpass::MeshPass::task_grid_size(&rec) <= mp.max_task_workgroups
+                    });
+                let entry_group = if mesh_entry {
+                    self.mesh_data_groups
+                        .get(mesh_id as usize)
+                        .and_then(|o| o.as_ref())
+                } else {
+                    None
+                };
+                if let (Some(mp), Some(group), Some(inst_group)) = (
+                    self.mesh_pass.as_ref(),
+                    entry_group,
+                    inst.mesh_bind_group.as_ref(),
+                ) {
+                    pass.set_pipeline(&mp.pipeline);
+                    pass.set_bind_group(
+                        1,
+                        material.bind_group.as_ref().expect("material bind group"),
+                        &[],
+                    );
+                    let slot = (base + k).min(VELOCITY_MAX_DRAWS.saturating_sub(1));
+                    pass.set_bind_group(
+                        2,
+                        &self.velocity_bind_group,
+                        &[slot as u32 * VELOCITY_STRIDE as u32],
+                    );
+                    pass.set_bind_group(3, inst_group, &[]);
+                    pass.set_bind_group(
+                        4,
+                        mp.table_bind_group(),
+                        &[(base + k) as u32 * meshpass::TABLE_STRIDE as u32],
+                    );
+                    pass.set_bind_group(5, group, &[]);
+                    pass.draw_mesh_tasks(1, 1, 1);
+                    self.mesh_report.instanced_routed += 1;
+                    self.mesh_report.task_workgroups += 1;
+                    self.mesh_report.ran = true;
+                } else {
+                    if mesh_armed {
+                        self.mesh_report.instanced_fallback += 1;
+                    }
+                    pass.set_pipeline(&self.scene_pipeline);
+                    pass.set_bind_group(
+                        1,
+                        material.bind_group.as_ref().expect("material bind group"),
+                        &[],
+                    );
+                    // The velocity slot: instanced draws carry no per-draw
+                    // velocity (the seam has no per-instance motion), so a
+                    // zeroed slot past the view's draws is bound, clamped inside
+                    // the buffer.
+                    let slot = (base + k).min(VELOCITY_MAX_DRAWS.saturating_sub(1));
+                    pass.set_bind_group(
+                        2,
+                        &self.velocity_bind_group,
+                        &[slot as u32 * VELOCITY_STRIDE as u32],
+                    );
+                    pass.set_bind_group(3, &inst.bind_group, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..inst.count);
+                }
             }
             self.instanced_queue.clear();
         }

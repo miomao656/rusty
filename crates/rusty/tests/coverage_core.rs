@@ -3725,11 +3725,11 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
     assert!(full.supported(Feature::RayTracing));
     assert!(full.supported(Feature::MeshShaders));
     // The hardware has them. Ray tracing and ray queries ship (the
-    // renderer-side acceleration-structure path), so the gate claims them;
-    // mesh shaders stay unimplemented — the wgpu 31 API is verified present,
-    // the renderer integration is the follow-up card.
+    // renderer-side acceleration-structure path), and mesh shaders ship
+    // (the task+mesh draw path, `render::meshpass`), so the gate claims all
+    // three on capable hardware.
     assert!(full.active(Feature::RayTracing));
-    assert!(!full.active(Feature::MeshShaders));
+    assert!(full.active(Feature::MeshShaders));
     // Every implemented feature is active on capable hardware.
     assert_eq!(
         full.active_list().len(),
@@ -3740,9 +3740,8 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
             .count()
     );
 
-    // set moves the user's choice; an implemented feature toggles in both
-    // directions, and an unimplemented one stays inactive while the hardware
-    // still reports support.
+    // set moves the user's choice; every shipped feature toggles in both
+    // directions while the hardware reports support.
     let mut gate = FeatureGate::new(rich.clone());
     gate.set(Feature::RayTracing, false);
     assert!(
@@ -3758,9 +3757,11 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
     );
     gate.set(Feature::MeshShaders, true);
     assert!(
-        !gate.active(Feature::MeshShaders),
-        "not implemented, so never active"
+        gate.active(Feature::MeshShaders),
+        "implemented and supported, so active"
     );
+    gate.set(Feature::MeshShaders, false);
+    assert!(!gate.active(Feature::MeshShaders));
     // An implemented feature toggles in both directions.
     gate.set(Feature::Bloom, false);
     assert!(!gate.active(Feature::Bloom));

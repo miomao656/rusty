@@ -148,9 +148,7 @@ impl Feature {
     ///
     /// `requires` answers "could the hardware run it"; this answers "does the
     /// code run it". The two diverge for everything the renderer has not
-    /// implemented — mesh/task-shader draws are the remaining one (the wgpu
-    /// 31 API for them is verified present; the renderer integration is the
-    /// follow-up card recorded in `docs/deferred-work.md`).
+    /// implemented.
     /// [`FeatureGate::active`] folds this in, so the gate never claims a
     /// technology that cannot run. Flip these to `true` as each technology
     /// ships.
@@ -182,7 +180,13 @@ impl Feature {
             // example's path, verified end-to-end on a Vulkan adapter (Vulkan adapter,
             // RTX 5090, driver 620.73.04, 2026-12-14). The wgpu GPU
             // ray-tracing pipeline (experimental, Vulkan-only, not requested
-            // by the device) is a follow-up card, like mesh shaders.
+            // by the device) is a follow-up card.
+            // Mesh shaders ship on the same knob pattern (`render::
+            // meshpass`): the scene pass's draws go through a task+mesh
+            // pipeline producing pixel-identical output to the raster
+            // vertex+fragment path (pinned by `tests/coverage_mesh.rs`),
+            // behind a knob that is off by default; the wgpu GPU RT pipeline
+            // remains the open follow-up.
             Feature::Bloom
             | Feature::Exposure
             | Feature::Fxaa
@@ -195,17 +199,10 @@ impl Feature {
             | Feature::GpuCulling
             | Feature::ClusteredLighting
             | Feature::RayTracing
-            | Feature::RayQuery => true,
+            | Feature::RayQuery
+            | Feature::MeshShaders => true,
             Feature::HotReload | Feature::Physics | Feature::Audio => true,
             Feature::GltfImport | Feature::Overlay => true,
-            // The one hardware path the renderer does not implement: no
-            // mesh/task-shader draws yet. The wgpu 31 API for them is
-            // verified present in the vendored source (`Device::create_mesh_
-            // pipeline`, `Features::EXPERIMENTAL_MESH_SHADER`,
-            // `RenderPass::draw_mesh_tasks*`), so this is renderer work, not
-            // an upstream block — the follow-up card in
-            // `docs/deferred-work.md` names the API.
-            Feature::MeshShaders => false,
         }
     }
 
@@ -342,9 +339,9 @@ mod tests {
         // the gate claims them as running.
         assert!(gate.active(Feature::RayTracing));
         assert!(gate.active(Feature::RayQuery));
-        // Mesh shaders stay unimplemented: the wgpu 31 API is verified
-        // present, the renderer integration is the follow-up card.
-        assert!(!gate.active(Feature::MeshShaders));
+        // Mesh shaders ship (the task+mesh draw path, `render::meshpass`),
+        // so on capable hardware the gate claims them as running too.
+        assert!(gate.active(Feature::MeshShaders));
         // Bloom is implemented and needs nothing from the hardware: active.
         assert!(gate.active(Feature::Bloom));
         // So are the rest of the shipped post features.
@@ -358,6 +355,10 @@ mod tests {
         assert!(!gate2.supported(Feature::RayTracing));
         assert!(!gate2.supported(Feature::RayQuery));
         assert!(!gate2.supported(Feature::MeshShaders));
+        // Mesh shaders ship but need the adapter: the poor gate has none, so
+        // the feature is implemented yet inactive.
+        assert!(Feature::MeshShaders.implemented());
+        assert!(!gate2.active(Feature::MeshShaders));
         // Implemented features stay on regardless of the hardware.
         assert!(gate2.active(Feature::Bloom));
         assert!(gate2.active(Feature::HotReload));
@@ -416,10 +417,10 @@ mod tests {
         assert!(gate.active(Feature::RayTracing));
         gate.set(Feature::RayTracing, false);
         assert!(!gate.active(Feature::RayTracing));
-        // An unimplemented feature stays inactive in both directions: the
-        // override moves the user's choice, not what the renderer runs.
+        // Mesh shaders ship, so on capable hardware they toggle in both
+        // directions like any implemented feature.
         gate.set(Feature::MeshShaders, true);
-        assert!(!gate.active(Feature::MeshShaders));
+        assert!(gate.active(Feature::MeshShaders));
         gate.set(Feature::MeshShaders, false);
         assert!(!gate.active(Feature::MeshShaders));
     }

@@ -430,12 +430,16 @@ impl GpuMesh {
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh vertices"),
             contents: bytemuck::cast_slice(&mb.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
+            // STORAGE rides along for the mesh-shader draw path
+            // (`render::meshpass`), whose stages read the geometry from a
+            // storage binding; the raster path's usage is unchanged, so its
+            // pixels are unaffected by the extra flag.
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
         });
         let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh indices"),
             contents: bytemuck::cast_slice(&mb.indices),
-            usage: wgpu::BufferUsages::INDEX,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE,
         });
         GpuMesh {
             vertex_buffer,
@@ -458,13 +462,17 @@ impl GpuMesh {
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("dynamic mesh vertices"),
             size: (vertices * std::mem::size_of::<Vertex>() as u64).max(4),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("dynamic mesh indices"),
             size: (indices * 4).max(4),
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::INDEX
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         GpuMesh {

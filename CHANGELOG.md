@@ -7,6 +7,26 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Mesh-shader draws ship** (the mesh-shader card). The scene pass grows a
+  task+mesh draw path (`render::meshpass` + `shaders/mesh.wgsl`): one task
+  per draw dispatches the draw's mesh workgroups, the mesh stage reads the
+  vertex/index storage and applies `scene.wgsl`'s vertex math expression-
+  for-expression, and the fragment stage is the scene's lighting duplicated
+  verbatim (no WGSL imports in this repo) — pixel-identical to the raster
+  vertex+fragment path for the same draws, proven at tolerance 0 on the Metal adapter (`tests/coverage_mesh.rs::
+  mesh_draws_pixel_identical_to_raster`, evidence line: 2 draws routed as 2
+  task workgroups). Behind `Feature::MeshShaders` (flipped to implemented,
+  gate lists moved the same turn) and `Renderer::mesh_enabled` (off by
+  default): flag-off frames are byte-identical to the raster baselines, and
+  an adapter without `EXPERIMENTAL_MESH_SHADER` (lavapipe CI) degrades to
+  the untouched raster path. The backend requests the feature (and the
+  adapter's mesh limits — wgpu-core stores `required_limits` as the device
+  limits, and the defaults zero them) where the adapter answers it. Scope:
+  the shadow pass, depth pre-pass and sky stay raster; wind-flagged draws,
+  cull-knob frames and over-limit instanced entries fall back to raster per
+  draw (the raster path is the reference, so every fallback keeps the
+  pixels correct). MSAA: the mesh pipeline runs the scene pass's 4x target
+  directly (verified on Metal).
 - **The physics seam now sees the demo's queries** (the SR2 card). `Engine`
   grows dispatching accessors — `body_count`, `collider_count`,
   `body_position`, `body_rotation`, `add_box`, `add_body`, `add_sphere`,

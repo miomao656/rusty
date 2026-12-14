@@ -115,7 +115,7 @@ replaces the 16-light forward loop, un-clamped beyond it.
 Each is a few hundred lines after the foundation. The foundation itself is
 shared infrastructure — do it once, deliberately.
 
-### 5. RT / mesh-shader paths — RT shipped renderer-side; GPU pipeline + mesh draws are the follow-ups
+### 5. RT / mesh-shader paths — RT and mesh draws shipped renderer-side; the GPU RT pipeline is the follow-up
 
 **VERIFIED 2026-12-14 (Vulkan adapter, test environment):** RTX 5090 + NVIDIA 620.73.04 +
 Vulkan → the wgpu 31 adapter exposes `ray_tracing_pipelines=true`,
@@ -135,21 +135,43 @@ wgpu 31) answers `ray_query=true` and `mesh_shaders=true` (with
 **active** here and the CPU-side path runs on Metal too — the earlier
 "Metal is raster-fallback-only" assumption does not hold on the test environment.
 
-**Mesh-shader API check (this card, in the vendored wgpu 31.0.1 source):**
-the P8 note below was wrong — wgpu 31.0.1 **does** expose a mesh-shading
-pipeline API: `Device::create_mesh_pipeline(&MeshPipelineDescriptor)`
+**Mesh-shader draws SHIPPED 2026-12-14 (the mesh-shader card).** The P8
+note below was wrong — wgpu 31.0.1 **does** expose a mesh-shading pipeline
+API: `Device::create_mesh_pipeline(&MeshPipelineDescriptor)`
 (wgpu-31.0.1/src/api/device.rs:289), `RenderPass::draw_mesh_tasks*`
 (render_pass.rs:277+) and `Features::EXPERIMENTAL_MESH_SHADER`
-(wgpu-types features.rs:1026). Mesh-shader draws are renderer work, not an
-upstream block: `Feature::MeshShaders` stays unimplemented until the
-renderer integrates the API — the follow-up card.
+(wgpu-types features.rs:1026) — and the renderer now integrates it:
+`render::meshpass` + `shaders/mesh.wgsl` draw the scene pass through a task
+stage (one task per draw) and a mesh stage (vertex math duplicated
+expression-for-expression from `scene.wgsl`'s `vs_main`) with the scene's
+fragment math duplicated verbatim (no WGSL imports in this repo). The
+equivalence is pinned at tolerance 0 on the Metal adapter
+(`tests/coverage_mesh.rs::mesh_draws_pixel_identical_to_raster` — evidence:
+2 draws routed as 2 task workgroups, pixel-identical to raster).
+`Feature::MeshShaders` flipped to implemented with the gate lists moving the
+same turn; the path is behind `Renderer::mesh_enabled` (off by default) and
+degrades to the untouched raster path where the adapter lacks the feature
+(lavapipe CI). Findings from the vendored source: wgpu-core stores
+`required_limits` as the device limits and `Limits::default()` zeroes the
+mesh/task fields, so the backend requests the adapter's own mesh limits
+where the feature is negotiated; experimental features need the
+`DeviceDescriptor::experimental_features` token; a dynamic-offset storage
+binding binds a window, not the whole buffer; and TASK/MESH visibility on a
+layout requires the mesh feature, so the raster layouts stay untouched and
+the mesh stage's camera/light reads ride a task/mesh-visible group. MSAA:
+the mesh pipeline runs the scene pass's 4x target directly (verified on
+Metal). Scope: shadow pass, depth pre-pass and sky stay raster; wind
+draws, cull-knob frames and over-limit instanced entries fall back to
+raster per draw.
 
 The remaining GPU lane: the wgpu GPU ray-tracing pipeline
 (`create_ray_tracing_pipeline` + `create_blas`/`create_tlas` + trace-rays
 dispatch; `EXPERIMENTAL_RAY_TRACING_PIPELINES`, wgpu-types features.rs:688,
-backend path in wgpu-hal's **Vulkan** adapter/device) and mesh-shader draws.
-Both are experimental and unverifiable on the Metal adapter, so they
-stay follow-up cards rather than shipping as uncovered code here.
+backend path in wgpu-hal's **Vulkan** adapter/device). It is experimental
+and unverifiable on the Metal adapter (which answers
+`ray_tracing_pipelines=false`), so it stays a follow-up card rather than
+shipping as uncovered code here. Mesh-shader draws are no longer in this
+lane — shipped above.
 
 **VERIFIED 2026-12-13 (P8, in the vendored wgpu 31.0.1 source):** RT is
 `EXPERIMENTAL_RAY_TRACING_PIPELINES` (wgpu-types features.rs:688) with the

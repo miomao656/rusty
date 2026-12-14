@@ -13,6 +13,7 @@ pub mod lightgrid;
 pub mod material;
 pub mod mesh;
 pub mod meshlet;
+pub mod meshpass;
 pub mod overlay;
 pub mod particles;
 pub mod passes;

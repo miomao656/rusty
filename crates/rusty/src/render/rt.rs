@@ -18,9 +18,9 @@
 //! runs here). The report is evidence and stats — the frame's pixels always
 //! come from the raster forward pass. The wgpu GPU ray-tracing pipeline
 //! (`create_ray_tracing_
-//! pipeline` + BLAS/TLAS uploads, experimental and Vulkan-only) and
-//! mesh-shader draws (`Feature::MeshShaders`, API verified present in
-//! wgpu 31.0.1) are follow-up cards, recorded in `docs/deferred-work.md`.
+//! pipeline` + BLAS/TLAS uploads, experimental and Vulkan-only) is a
+//! follow-up card, recorded in `docs/deferred-work.md`; mesh-shader draws
+//! (`Feature::MeshShaders`) shipped alongside it (`render::meshpass`).
 
 use crate::math::{Aabb, Vec3};
 use crate::render::mesh::GpuMesh;
