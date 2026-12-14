@@ -12,6 +12,7 @@ use crate::input::{InputMapper, InputState};
 use crate::jobs::{Log, Scheduler};
 use crate::math::Vec3;
 use crate::physics;
+use crate::physics::backend::{BodyHandle, BodyKind, Shape};
 use crate::reflect::Registry;
 use crate::render::{Camera, Gpu, Renderer, SceneView};
 use crate::scene::SceneGraph;
@@ -57,6 +58,9 @@ pub struct Engine {
     pub plugins: crate::plugin::PluginRegistry,
     /// An optional physics backend replacing the built-in rapier world.
     pub physics_backend: Option<Box<dyn crate::physics::backend::PhysicsBackend>>,
+    /// True once a backend physics query has degraded and been logged — the
+    /// log-once rule: the warning appears a single time per engine.
+    physics_degrade_logged: std::cell::Cell<bool>,
     /// An optional audio backend replacing the built-in cpal mixer.
     pub audio_backend: Option<Box<dyn crate::audio::backend::AudioBackend>>,
     /// The HUD overlay, drawn into the same presented target as the scene so a
@@ -139,6 +143,7 @@ impl Engine {
             features: crate::render::features::FeatureGate::new(caps_for_gate),
             plugins: crate::plugin::PluginRegistry::new(),
             physics_backend: None,
+            physics_degrade_logged: std::cell::Cell::new(false),
             audio_backend: None,
             overlay: None,
             gpu: renderer.gpu_clone(),
@@ -613,6 +618,124 @@ impl Engine {
         backend: Option<Box<dyn crate::physics::backend::PhysicsBackend>>,
     ) {
         self.physics_backend = backend;
+    }
+
+    // ---- Physics dispatching accessors -------------------------------------
+    //
+    // The seam's query side: every physics read/write an application makes
+    // goes through these, so a backend set with `set_physics_backend` sees
+    // the queries, not just the simulation steps. Unset ⇒ the built-in rapier
+    // world, byte-identical to touching `Engine::physics` directly. Degrade
+    // rule: a backend that cannot answer a query (`position`/`rotation`
+    // answering `None`) hands the degrade value back and the miss is logged
+    // once per engine — never a panic.
+
+    /// Number of live physics bodies: the set backend's, else the built-in
+    /// rapier world's.
+    pub fn body_count(&self) -> usize {
+        match self.physics_backend.as_ref() {
+            Some(b) => b.body_count(),
+            None => self.physics.body_count(),
+        }
+    }
+
+    /// Number of live colliders: the set backend's, else the built-in rapier
+    /// world's.
+    pub fn collider_count(&self) -> usize {
+        match self.physics_backend.as_ref() {
+            Some(b) => b.collider_count(),
+            None => self.physics.collider_count(),
+        }
+    }
+
+    /// A body's position through the seam: the set backend answers, else the
+    /// built-in world. A backend that cannot answer degrades to `None` and
+    /// logs once.
+    pub fn body_position(&self, handle: usize) -> Option<Vec3> {
+        if let Some(b) = self.physics_backend.as_ref() {
+            let pos = b.position(BodyHandle(handle as u32));
+            if pos.is_none() {
+                self.log_physics_degrade("body_position", handle);
+            }
+            return pos;
+        }
+        self.physics.position(handle)
+    }
+
+    /// A body's rotation (w-first) through the seam, with the same degrade
+    /// rule as [`Engine::body_position`].
+    pub fn body_rotation(&self, handle: usize) -> Option<[f32; 4]> {
+        if let Some(b) = self.physics_backend.as_ref() {
+            let rot = b.rotation(BodyHandle(handle as u32));
+            if rot.is_none() {
+                self.log_physics_degrade("body_rotation", handle);
+            }
+            return rot;
+        }
+        self.physics.rotation(handle)
+    }
+
+    /// A static box collider through the seam: the set backend receives a
+    /// [`Shape::Box`] with `yaw` baked into the rotation, else the built-in
+    /// world's `add_box`. The returned handle feeds the query accessors.
+    pub fn add_box(&mut self, center: Vec3, half: Vec3, yaw: f32) -> usize {
+        if let Some(b) = self.physics_backend.as_mut() {
+            let h = yaw * 0.5;
+            return b
+                .add_static(Shape::Box { half }, center, [h.cos(), 0.0, 0.0, h.sin()])
+                .0 as usize;
+        }
+        self.physics.add_box(center, half, yaw)
+    }
+
+    /// A dynamic box body through the seam (the backend gets a
+    /// [`Shape::Box`] with [`BodyKind::Dynamic`]), else the built-in world's
+    /// `add_body`.
+    pub fn add_body(&mut self, center: Vec3, half: Vec3, mass: f32) -> usize {
+        if let Some(b) = self.physics_backend.as_mut() {
+            return b
+                .add_body(Shape::Box { half }, center, mass, BodyKind::Dynamic)
+                .0 as usize;
+        }
+        self.physics.add_body(center, half, mass)
+    }
+
+    /// A dynamic sphere body through the seam, else the built-in world's
+    /// `add_sphere`.
+    pub fn add_sphere(&mut self, center: Vec3, radius: f32, mass: f32) -> usize {
+        if let Some(b) = self.physics_backend.as_mut() {
+            return b
+                .add_body(Shape::Sphere { radius }, center, mass, BodyKind::Dynamic)
+                .0 as usize;
+        }
+        self.physics.add_sphere(center, radius, mass)
+    }
+
+    /// Make a body kinematic (or back to dynamic) through the seam: the set
+    /// backend's `set_kind`, else the built-in world's `set_kinematic`.
+    pub fn set_kinematic(&mut self, handle: usize, kinematic: bool) {
+        if let Some(b) = self.physics_backend.as_mut() {
+            let kind = if kinematic {
+                BodyKind::Kinematic
+            } else {
+                BodyKind::Dynamic
+            };
+            b.set_kind(BodyHandle(handle as u32), kind);
+            return;
+        }
+        self.physics.set_kinematic(handle, kinematic);
+    }
+
+    /// The log-once degrade warning: the first backend query that could not
+    /// be answered logs, every later one stays silent.
+    fn log_physics_degrade(&self, query: &str, handle: usize) {
+        if self.physics_degrade_logged.replace(true) {
+            return;
+        }
+        self.log.warn(
+            format!("physics backend cannot answer {query}({handle}); degrading"),
+            self.clock.time.elapsed,
+        );
     }
 
     /// Replace the audio backend. Passing `None` restores the built-in cpal

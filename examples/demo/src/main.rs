@@ -1375,7 +1375,7 @@ impl Demo {
         // ---- physics ----------------------------------------------------
         // A static floor collider under everything, so the props settle on the
         // courtyard instead of falling forever.
-        engine.physics.add_box(
+        engine.add_box(
             Vec3::new(0.0, 0.0, -60.0),
             Vec3::new(2000.0, 2000.0, 60.0),
             0.0,
@@ -1421,8 +1421,8 @@ impl Demo {
             true,
             "platform",
         );
-        let body_count = engine.physics.body_count();
-        let collider_count = engine.physics.collider_count();
+        let body_count = engine.body_count();
+        let collider_count = engine.collider_count();
 
         // ---- lights -----------------------------------------------------
         let mut lights = Vec::new();
@@ -1815,15 +1815,14 @@ impl Demo {
                     .world
                     .get::<Transform>(prop.entity)
                     .map(|t| t.position)
-                    .or_else(|| engine.physics.position(prop.handle))
+                    .or_else(|| engine.body_position(prop.handle))
                     .unwrap_or(prop.rest)
             };
             let rotation = if prop.kinematic {
                 [0.0, 0.0, 0.0, 1.0]
             } else {
                 engine
-                    .physics
-                    .rotation(prop.handle)
+                    .body_rotation(prop.handle)
                     .unwrap_or([0.0, 0.0, 0.0, 1.0])
             };
             if !prop.kinematic {
@@ -2051,13 +2050,16 @@ fn add_prop(engine: &mut Engine, pos: Vec3, shape: PropShape, kinematic: bool, n
         PropShape::Platform => PLATFORM_HALF,
     };
     let handle = match shape {
-        PropShape::Crate => engine.physics.add_body(pos, half, 40.0),
-        PropShape::Sphere => engine.physics.add_sphere(pos, SPHERE_RADIUS, 25.0),
-        PropShape::Platform => engine.physics.add_body(pos, half, 0.0),
+        PropShape::Crate => engine.add_body(pos, half, 40.0),
+        PropShape::Sphere => engine.add_sphere(pos, SPHERE_RADIUS, 25.0),
+        PropShape::Platform => engine.add_body(pos, half, 0.0),
     };
+    // The entity→handle bind stays on the built-in world: it feeds
+    // `RapierWorld::step`'s transform sync, a built-in-only internal. A set
+    // backend never steps the built-in world, so the bind is inert there.
     engine.physics.bind(entity, handle);
     if kinematic {
-        engine.physics.set_kinematic(handle, true);
+        engine.set_kinematic(handle, true);
     }
 
     let mut mb = MeshBuilder::new();

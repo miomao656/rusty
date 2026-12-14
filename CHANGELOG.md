@@ -7,6 +7,24 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **The physics seam now sees the demo's queries** (the SR2 card). `Engine`
+  grows dispatching accessors — `body_count`, `collider_count`,
+  `body_position`, `body_rotation`, `add_box`, `add_body`, `add_sphere`,
+  `set_kinematic` — that route to the set `PhysicsBackend` when one is
+  installed and to the built-in rapier world otherwise; a backend that
+  cannot answer a query degrades to `None` and logs once per engine, never
+  panics. The demo's floor collider, prop bodies, kinematic platform,
+  settle positions/rotations and HUD body/collider counts move onto them,
+  so a swapped backend sees the demo's whole physics surface, not just the
+  simulation steps. The entity→handle `bind` stays on `RapierWorld` (it
+  feeds the built-in step's transform sync — a built-in-only internal,
+  inert under a set backend), and the walk/fps player controllers and
+  terrain-collider builders keep their direct rapier uses (rapier-shaped
+  API, example-internal). Tests: the recording backend sees every accessor
+  query when set (red→green — the accessors did not exist before), the
+  unset control is byte-identical to the built-in path, and the degrade
+  warning logs exactly once; the demo landscape/wide BMPs are cmp-identical
+  with no backend set.
 - **The demo landscape's trees stand up, and five CC-BY species join them**
   (the poly-trees card). `assets/models/polytrees.glb` vendors five
   higher-poly Google-Poly trees (2.9k–11.7k verts each against the CC0

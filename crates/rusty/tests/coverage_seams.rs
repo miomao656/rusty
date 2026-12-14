@@ -1,8 +1,9 @@
 //! Integration coverage for the three wired seams: `RenderPass` (the frame
 //! path runs registered passes at their declared stage boundaries),
-//! `PhysicsBackend` (a set backend dispatches the simulation step) and
-//! `AudioBackend` (a set backend takes play/mute). Every control side — no
-//! pass registered, no backend set — pins the built-in path unchanged.
+//! `PhysicsBackend` (a set backend dispatches the simulation step and the
+//! accessor queries — the SR2 seam accessors) and `AudioBackend` (a set
+//! backend takes play/mute). Every control side — no pass registered, no
+//! backend set — pins the built-in path unchanged.
 //!
 //! The GPU-backed tests build a real device through `Engine::new`, serialised
 //! by the same local lock the other coverage files keep (the crate's own lock
@@ -285,10 +286,15 @@ fn pass_stage_order_is_respected() {
 
 // ---- PhysicsBackend --------------------------------------------------------
 
-/// A backend that delegates to [`NullPhysics`] and records every `step`.
+/// A backend that delegates to [`NullPhysics`], records every `step` and
+/// every query the engine routes through the seam (the SR2 accessors).
 struct RecordingPhysics {
     inner: NullPhysics,
     steps: Arc<Mutex<Vec<f32>>>,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+    /// When true the backend answers nothing: position/rotation miss (the
+    /// degrade-rule probe).
+    blind: bool,
 }
 
 impl PhysicsBackend for RecordingPhysics {
@@ -302,9 +308,11 @@ impl PhysicsBackend for RecordingPhysics {
         self.inner.set_gravity(gravity)
     }
     fn add_static(&mut self, shape: Shape, center: Vec3, rotation: [f32; 4]) -> BodyHandle {
+        self.calls.lock().unwrap().push("add_static");
         self.inner.add_static(shape, center, rotation)
     }
     fn add_body(&mut self, shape: Shape, center: Vec3, mass: f32, kind: BodyKind) -> BodyHandle {
+        self.calls.lock().unwrap().push("add_body");
         self.inner.add_body(shape, center, mass, kind)
     }
     fn remove(&mut self, handle: BodyHandle) {
@@ -314,18 +322,27 @@ impl PhysicsBackend for RecordingPhysics {
         self.inner.contains(handle)
     }
     fn position(&self, handle: BodyHandle) -> Option<Vec3> {
+        self.calls.lock().unwrap().push("position");
+        if self.blind {
+            return None;
+        }
         self.inner.position(handle)
     }
     fn velocity(&self, handle: BodyHandle) -> Option<Vec3> {
         self.inner.velocity(handle)
     }
     fn rotation(&self, handle: BodyHandle) -> Option<[f32; 4]> {
+        self.calls.lock().unwrap().push("rotation");
+        if self.blind {
+            return None;
+        }
         self.inner.rotation(handle)
     }
     fn set_transform(&mut self, handle: BodyHandle, position: Vec3, rotation: [f32; 4]) {
         self.inner.set_transform(handle, position, rotation)
     }
     fn set_kind(&mut self, handle: BodyHandle, kind: BodyKind) {
+        self.calls.lock().unwrap().push("set_kind");
         self.inner.set_kind(handle, kind)
     }
     fn apply_impulse(&mut self, handle: BodyHandle, impulse: Vec3) {
@@ -359,9 +376,11 @@ impl PhysicsBackend for RecordingPhysics {
         self.inner.grounded(handle)
     }
     fn body_count(&self) -> usize {
+        self.calls.lock().unwrap().push("body_count");
         self.inner.body_count()
     }
     fn collider_count(&self) -> usize {
+        self.calls.lock().unwrap().push("collider_count");
         self.inner.collider_count()
     }
 }
@@ -376,6 +395,8 @@ fn physics_backend_dispatches_when_set() {
     engine.set_physics_backend(Some(Box::new(RecordingPhysics {
         inner: NullPhysics::new(),
         steps: Arc::clone(&steps),
+        calls: Arc::new(Mutex::new(Vec::new())),
+        blind: false,
     })));
 
     engine.simulate(1.0 / 60.0);
@@ -419,6 +440,161 @@ fn physics_unset_is_unchanged() {
         "the built-in rapier world did not step the body: {} -> {}",
         p0.z,
         p1.z
+    );
+}
+
+// ---- PhysicsBackend accessors (SR2) -----------------------------------------
+
+/// The query side of the seam (SR2): with a backend set, the dispatching
+/// accessors route to it — the backend sees the adds, the kinematic flip,
+/// the position/rotation reads and both counts, and the built-in world
+/// stays empty. Red before SR2: the accessors did not exist and the demo's
+/// direct `engine.physics` uses never reached a set backend.
+#[test]
+fn physics_accessors_dispatch_when_set() {
+    let _gpu = gpu_lock();
+    let mut engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    engine.set_physics_backend(Some(Box::new(RecordingPhysics {
+        inner: NullPhysics::new(),
+        steps: Arc::clone(&steps),
+        calls: Arc::clone(&calls),
+        blind: false,
+    })));
+
+    let floor = engine.add_box(
+        Vec3::new(0.0, 0.0, -60.0),
+        Vec3::new(2000.0, 2000.0, 60.0),
+        0.0,
+    );
+    let crate_body = engine.add_body(Vec3::ZERO, Vec3::ONE, 40.0);
+    let ball = engine.add_sphere(Vec3::X * 10.0, 5.0, 25.0);
+    engine.set_kinematic(crate_body, true);
+    let ball_pos = engine.body_position(ball);
+    let crate_rot = engine.body_rotation(crate_body);
+    let bodies = engine.body_count();
+    let colliders = engine.collider_count();
+
+    let calls = calls.lock().unwrap();
+    for expected in [
+        "add_static",
+        "add_body",
+        "set_kind",
+        "position",
+        "rotation",
+        "body_count",
+        "collider_count",
+    ] {
+        assert!(
+            calls.contains(&expected),
+            "the backend never saw {expected} through the seam"
+        );
+    }
+    assert_eq!(
+        calls.iter().filter(|c| **c == "add_body").count(),
+        2,
+        "the two dynamic adds did not both reach the backend"
+    );
+    drop(calls);
+
+    // The values round-trip through the backend: NullPhysics stores the add
+    // position and answers the identity rotation.
+    assert_eq!(ball_pos, Some(Vec3::X * 10.0));
+    assert_eq!(crate_rot, Some([0.0, 0.0, 0.0, 1.0]));
+    assert_eq!(bodies, 3);
+    assert_eq!(colliders, 3);
+    assert_ne!(floor, crate_body, "handles must stay distinct");
+    // The built-in world saw nothing: a set backend owns the queries.
+    assert_eq!(engine.physics.body_count(), 0);
+    assert_eq!(engine.physics.collider_count(), 0);
+}
+
+/// The degrade rule: a backend that cannot answer a query hands the degrade
+/// value back and logs once — later misses stay silent, nothing panics.
+#[test]
+fn physics_query_degrade_logs_once() {
+    let _gpu = gpu_lock();
+    let mut engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
+    engine.set_physics_backend(Some(Box::new(RecordingPhysics {
+        inner: NullPhysics::new(),
+        steps: Arc::new(Mutex::new(Vec::new())),
+        calls: Arc::new(Mutex::new(Vec::new())),
+        blind: true,
+    })));
+
+    let degrade_lines = |engine: &Engine| {
+        engine
+            .log
+            .snapshot()
+            .iter()
+            .filter(|e| e.message.contains("cannot answer"))
+            .count()
+    };
+
+    // The blind backend answers nothing: every position/rotation query
+    // misses and degrades.
+    assert_eq!(engine.body_position(999), None);
+    assert_eq!(engine.body_rotation(999), None);
+    assert_eq!(
+        degrade_lines(&engine),
+        1,
+        "the degrade warning must log once"
+    );
+
+    // Later misses degrade silently.
+    assert_eq!(engine.body_position(998), None);
+    assert_eq!(engine.body_rotation(998), None);
+    assert_eq!(
+        degrade_lines(&engine),
+        1,
+        "the degrade warning logged more than once"
+    );
+}
+
+/// No backend set ⇒ the accessors are the built-in rapier path: the adds
+/// land in `Engine::physics` with the built-in counts (the box is a
+/// collider-only entry), the position query reads it back and the body
+/// falls under gravity — byte-identical to the pre-SR2 direct uses, and no
+/// degrade log appears.
+#[test]
+fn physics_accessors_unset_use_builtin() {
+    let _gpu = gpu_lock();
+    let mut engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
+    assert!(engine.physics_backend.is_none());
+
+    engine.add_box(
+        Vec3::new(0.0, 0.0, -60.0),
+        Vec3::new(2000.0, 2000.0, 60.0),
+        0.0,
+    );
+    let body = engine.add_body(Vec3::new(0.0, 0.0, 100.0), Vec3::ONE, 1.0);
+    let ball = engine.add_sphere(Vec3::ZERO, 5.0, 25.0);
+    engine.set_kinematic(body, true);
+
+    // add_box is collider-only in the built-in world; the two bodies count.
+    assert_eq!(engine.body_count(), 2);
+    assert_eq!(engine.collider_count(), 3);
+    assert_eq!(engine.body_count(), engine.physics.body_count());
+    assert_eq!(engine.collider_count(), engine.physics.collider_count());
+
+    let p0 = engine.body_position(ball).expect("builtin position");
+    engine.simulate(1.0 / 60.0);
+    let p1 = engine.body_position(ball).expect("builtin position");
+    // Gravity is -981 ups/s²: one 1/60 s step drops ≈0.27 ups.
+    assert!(
+        p1.z < p0.z - 0.1,
+        "the built-in path did not step the body: {} -> {}",
+        p0.z,
+        p1.z
+    );
+    assert!(
+        engine
+            .log
+            .snapshot()
+            .iter()
+            .all(|e| !e.message.contains("cannot answer")),
+        "the built-in path logged a degrade warning"
     );
 }
 

@@ -177,8 +177,20 @@ it). The review's recommendation #6 was "wire it or remove it."
 **WIRED 2026-12-14 (SR1):** `PassContext.render` + `run_passes_at_stage` run
 registered passes at six stage boundaries; physics dispatches at
 `Engine::simulate`'s sole call site; audio via `Engine::play_sfx`/`mute`;
-plugin_demo's pass runs in the frame path. Residual divergence risk stands:
-direct `engine.physics` uses (demo body counts, editor) bypass a set backend.
+plugin_demo's pass runs in the frame path.
+
+**SR2 (2026-12-14):** the residual query divergence is closed — `Engine`
+gains dispatching accessors (`body_count`, `collider_count`, `body_position`,
+`body_rotation`, `add_box`, `add_body`, `add_sphere`, `set_kinematic`; a
+backend that cannot answer degrades and logs once) and the demo's physics
+uses route through them, so a set backend sees the demo's queries, not just
+the steps. Remaining direct `engine.physics` uses are built-in-only
+internals: `RapierWorld::bind` (feeds the built-in step's transform sync;
+inert under a set backend), the fps/walk `PlayerController` +
+terrain-collider builders (rapier-shaped API, example-internal), and the
+editor — which has no `.physics` uses at all (the earlier residual line
+named it wrongly). The full trait-object refactor below stays open as the
+deeper fix.
 
 **Why this is a lane, not a tweak:** the traits are wide — `PhysicsBackend`
 ~20 methods, `AudioBackend` ~12 — and the engine talks to the *concrete*
