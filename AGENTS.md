@@ -129,11 +129,17 @@ gates under `xvfb-run` with lavapipe; it does **not** wipe
 - **`Renderer::scene_view` is a stub** (empty view, fixed sun/fog). Real
   consumers build their own `SceneView` and call `Engine::render_view`.
 - **Feature system:** every optional technology is a `Feature` variant behind
-  `FeatureGate` (`render/features.rs`). Implemented today (16): Bloom,
+  `FeatureGate` (`render/features.rs`). Implemented today (18): Bloom,
   Exposure, Fxaa, Dof, Ssao, Ssr, Taa, GpuParticles, GpuSkinning,
   GpuCulling, ClusteredLighting, HotReload, Physics, Audio, GltfImport,
-  Overlay. Unimplemented (3): RayTracing, RayQuery, MeshShaders — P8
-  verifies wgpu 31 support first and the gate stays honest either way.
+  Overlay, RayTracing, RayQuery — the last two ship a CPU-side RT path
+  (`render::rt`, BLAS/TLAS + evaluate) gated caps-relative: active only
+  where the adapter answers `ray_query` (the Metal adapter does; lavapipe CI
+  does not and takes the SSR fallback). Unimplemented (1): MeshShaders —
+  wgpu 31 DOES expose a mesh-shading pipeline API (`create_mesh_pipeline`,
+  `draw_mesh_tasks*`, `Features::EXPERIMENTAL_MESH_SHADER`); GPU RT
+  pipeline + mesh-shader draws are the follow-up lane, names recorded in
+  `docs/deferred-work.md` §5.
   The CPU references (cluster grid, meshlets, CPU ray traces, CPU particles)
   are **diagnostics, not the rendering path** — except where a GPU path is
   proven ≡ them (particles, skinning, cull, light grid). Compute since P7a
@@ -264,9 +270,11 @@ GPU particles/skinning/culling/clustered lighting); what remains:
    the frame path now). Residual: direct `engine.physics` uses (demo body
    counts, editor) bypass a set backend — the divergence risk
    `docs/deferred-work.md` §seam story still names.
-2. **RT / mesh shaders** — upstream-blocked on wgpu 31 here (verified in
-   source: RT experimental + Vulkan-only; mesh shaders absent); re-verify on
-   a Vulkan driver before ever flipping the gate.
+2. **RT / mesh shaders** — CPU RT path **SHIPPED** (rt-card: `render::rt` +
+   gate flip, caps-relative; Vulkan adapter's RTX 5090/Vulkan verified RT + mesh-shader
+   support end-to-end, and the Metal adapter answers `ray_query=true`).
+   Follow-ups: wgpu GPU RT pipeline + mesh-shader draws (API names in
+   `docs/deferred-work.md` §5).
 3. ~~ssao.wgsl latent derivative pattern~~ **hoisted** (same UB class as the
    SSR fix; derivatives now in uniform control flow; the horizon-band boundary
    pixels change ≤15/255 as the SSR fix's did — interior bit-identical,
