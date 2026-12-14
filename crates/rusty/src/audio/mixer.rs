@@ -456,6 +456,56 @@ fn mix_at(out: &mut [f32], clip: &Clip, from: usize, gain: f32, rate: f32) {
     }
 }
 
+impl crate::audio::backend::AudioBackend for Mixer {
+    fn name(&self) -> &'static str {
+        "cpal-mixer"
+    }
+
+    fn enabled(&self) -> bool {
+        self.enabled()
+    }
+
+    fn volume(&self) -> f32 {
+        self.volume()
+    }
+
+    fn set_volume(&mut self, volume: f32) {
+        self.set_volume(volume);
+    }
+
+    fn set_listener(&mut self, position: Vec3, right: Vec3, forward: Vec3) {
+        self.set_listener(position, right, forward);
+    }
+
+    fn play(&mut self, request: crate::audio::backend::PlayRequest) {
+        self.play(request.id, request.position, request.gain, request.rate);
+    }
+
+    fn set_loop(&mut self, id: Sfx, on: bool, gain: f32) {
+        self.set_loop(id, on, gain);
+    }
+
+    fn reap(&mut self) {
+        self.reap();
+    }
+
+    fn stop_all(&mut self) {
+        self.stop_all();
+    }
+
+    fn render_block(&mut self, out: &mut [f32]) {
+        self.render_block(out);
+    }
+
+    fn samples_played(&self) -> u64 {
+        self.samples_played()
+    }
+
+    fn voice_count(&self) -> usize {
+        self.voice_count()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

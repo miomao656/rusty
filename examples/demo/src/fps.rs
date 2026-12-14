@@ -203,10 +203,17 @@ pub fn run_offscreen(engine: &mut Engine, state: &Arc<Mutex<Demo>>, frames: u32)
             .expect("the fps mode runs on the landscape preset");
         // The handles are bookkeeping only — the physics world owns the
         // colliders — so the offscreen path drops them.
-        build_terrain_colliders(&mut engine.physics, &land.hf);
+        // These are example-internal utilities that need concrete RapierWorld access.
+        if let Some(rapier) = engine.physics_as_rapier() {
+            build_terrain_colliders(rapier, &land.hf);
+        }
         spawn_feet(&land.hf)
     };
-    let mut player = PlayerController::new(&mut engine.physics, spawn, PlayerConfig::default());
+    let mut player = if let Some(rapier) = engine.physics_as_rapier() {
+        PlayerController::new(rapier, spawn, PlayerConfig::default())
+    } else {
+        panic!("FPS mode requires the built-in RapierWorld backend");
+    };
     player.yaw = SPAWN_YAW;
 
     let aspect = engine.width as f32 / engine.height as f32;
@@ -217,7 +224,10 @@ pub fn run_offscreen(engine: &mut Engine, state: &Arc<Mutex<Demo>>, frames: u32)
     for frame in 0..frames {
         engine.simulate(STEP);
         let input = script_input(frame);
-        player.update(&input, &mut engine.physics, STEP);
+        // PlayerController::update needs concrete RapierWorld access.
+        if let Some(rapier) = engine.physics_as_rapier() {
+            player.update(&input, rapier, STEP);
+        }
         let pos = player.position();
         moved += ((pos.x - prev.x).powi(2) + (pos.y - prev.y).powi(2)).sqrt();
         prev = pos;

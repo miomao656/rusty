@@ -31,6 +31,7 @@
 
 use crate::ecs::{Entity, RigidBody as RigidBodyComponent, Transform};
 use crate::math::Vec3;
+use crate::physics::backend::{BodyHandle, BodyKind, PhysicsBackend, RayHit, Shape, ShapeHit};
 use crate::physics::brush::Brush;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::parry::query::ShapeCastOptions;
@@ -658,6 +659,141 @@ fn brush_trimesh(brush: &Brush) -> (Vec<Vector>, Vec<[u32; 3]>) {
     (verts, indices)
 }
 
+impl PhysicsBackend for RapierWorld {
+    fn name(&self) -> &'static str {
+        "rapier"
+    }
+
+    fn gravity(&self) -> Vec3 {
+        self.gravity
+    }
+
+    fn set_gravity(&mut self, gravity: Vec3) {
+        self.set_gravity(gravity);
+    }
+
+    fn add_static(&mut self, shape: Shape, center: Vec3, rotation: [f32; 4]) -> BodyHandle {
+        match shape {
+            Shape::Box { half } => {
+                // Extract yaw from the rotation quaternion.
+                let yaw = 2.0
+                    * (rotation[0] * rotation[3] + rotation[1] * rotation[2])
+                        .atan2(1.0 - 2.0 * (rotation[1] * rotation[1] + rotation[2] * rotation[2]));
+                BodyHandle(self.add_box(center, half, yaw) as u32)
+            }
+            _ => panic!("RapierWorld::add_static only supports Box shapes"),
+        }
+    }
+
+    fn add_body(&mut self, shape: Shape, center: Vec3, mass: f32, kind: BodyKind) -> BodyHandle {
+        match (shape, kind) {
+            (Shape::Box { half }, BodyKind::Dynamic) => {
+                BodyHandle(self.add_body(center, half, mass) as u32)
+            }
+            (Shape::Sphere { radius }, BodyKind::Dynamic) => {
+                BodyHandle(self.add_sphere(center, radius, mass) as u32)
+            }
+            _ => panic!("RapierWorld::add_body only supports Box/Sphere with Dynamic kind"),
+        }
+    }
+
+    fn remove(&mut self, handle: BodyHandle) {
+        self.remove(handle.0 as usize);
+    }
+
+    fn contains(&self, handle: BodyHandle) -> bool {
+        (handle.0 as usize) < self.entries.len()
+    }
+
+    fn position(&self, handle: BodyHandle) -> Option<Vec3> {
+        self.position(handle.0 as usize)
+    }
+
+    fn velocity(&self, handle: BodyHandle) -> Option<Vec3> {
+        self.velocity(handle.0 as usize)
+    }
+
+    fn rotation(&self, handle: BodyHandle) -> Option<[f32; 4]> {
+        self.rotation(handle.0 as usize)
+    }
+
+    fn set_transform(&mut self, handle: BodyHandle, position: Vec3, rotation: [f32; 4]) {
+        self.set_transform(handle.0 as usize, position, rotation);
+    }
+
+    fn set_kind(&mut self, handle: BodyHandle, kind: BodyKind) {
+        let kinematic = matches!(kind, BodyKind::Kinematic);
+        self.set_kinematic(handle.0 as usize, kinematic);
+    }
+
+    fn apply_impulse(&mut self, handle: BodyHandle, impulse: Vec3) {
+        self.apply_impulse(handle.0 as usize, impulse);
+    }
+
+    fn apply_force(&mut self, handle: BodyHandle, force: Vec3, at: Vec3) {
+        self.apply_force(handle.0 as usize, force, at);
+    }
+
+    fn step(&mut self, dt: f32, world: &mut crate::ecs::World) {
+        self.step(dt, world);
+    }
+
+    fn ray_cast(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Option<RayHit> {
+        let (distance, point, normal) = self.ray_cast(origin, dir, max_t)?;
+        // RapierWorld::ray_cast doesn't return a body handle, so we return a dummy.
+        // This is a limitation of the current RapierWorld API.
+        Some(RayHit {
+            distance,
+            point,
+            normal,
+            body: BodyHandle(0),
+        })
+    }
+
+    fn shape_cast(&self, shape: &Shape, origin: Vec3, delta: Vec3, max_t: f32) -> Option<ShapeHit> {
+        // Convert Shape to rapier shape for casting.
+        let fraction = match shape {
+            Shape::Sphere { radius } => {
+                let collider = rapier3d::prelude::ColliderBuilder::ball(*radius).build();
+                self.shape_cast(&collider, origin, delta, max_t)?
+            }
+            _ => panic!("RapierWorld::shape_cast only supports Sphere shapes"),
+        };
+        // We don't have normal or body info from the current API.
+        Some(ShapeHit {
+            fraction,
+            normal: Vec3::Z,     // Default normal
+            body: BodyHandle(0), // Dummy body
+        })
+    }
+
+    fn move_character(
+        &mut self,
+        handle: BodyHandle,
+        velocity: Vec3,
+        dt: f32,
+        step_size: f32,
+        slide: bool,
+    ) -> Vec3 {
+        self.move_character(handle.0 as usize, velocity, dt, step_size, slide)
+    }
+
+    fn grounded(&self, handle: BodyHandle) -> bool {
+        self.grounded(handle.0 as usize)
+    }
+
+    fn body_count(&self) -> usize {
+        self.body_count()
+    }
+
+    fn collider_count(&self) -> usize {
+        self.collider_count()
+    }
+
+    fn bind(&mut self, entity: crate::ecs::Entity, handle: usize) {
+        self.bind(entity, handle);
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

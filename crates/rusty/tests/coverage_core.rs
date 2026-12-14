@@ -3111,13 +3111,13 @@ fn a_new_engine_is_offscreen_and_fully_wired() {
     assert!(e.log.snapshot()[0].message.contains("engine starting"));
     // Input starts focused, as a windowed engine would.
     assert!(e.input_state().focused);
-    // The subsystems exist.
-    assert!(e.physics_backend.is_none());
-    assert!(e.audio_backend.is_none());
+    // The subsystems exist. With the trait-object refactor, physics/audio are
+    // always trait objects (defaulting to RapierWorld/NullAudio offscreen).
+    assert_eq!(e.physics.name(), "rapier");
     // An offscreen engine opens no cpal stream: tests and headless runs stay
     // silent on machines with an audio device. Windowed engines build the
     // mixer; the replaceable seam is `audio_backend`.
-    assert!(e.audio.is_none());
+    assert_eq!(e.audio.name(), "null");
     assert!(e.scene.nodes().is_empty());
     assert!(e.world.entities().is_empty() || true);
     assert!(e.jobs.threads() >= 1);
@@ -3477,10 +3477,9 @@ fn plugins_build_update_and_shut_down_in_order() {
     assert!(e.renderer.pass_names().contains(&"plugin_pass"));
     assert!(e.assets.loader("plug").is_some());
     assert!(e.scene.format("plg").is_some());
-    assert!(e.physics_backend.is_some());
-    assert!(e.audio_backend.is_some());
-    assert_eq!(e.physics_backend.as_ref().unwrap().name(), "null");
-    assert_eq!(e.audio_backend.as_ref().unwrap().name(), "null");
+    // With the trait-object refactor, physics/audio are always trait objects.
+    assert_eq!(e.physics.name(), "null");
+    assert_eq!(e.audio.name(), "null");
 
     e.update_plugins(true, 1.0 / 60.0);
     e.update_plugins(true, 1.0 / 60.0);
@@ -3510,8 +3509,9 @@ fn plugins_build_update_and_shut_down_in_order() {
 #[test]
 fn the_backends_can_be_swapped_and_restored() {
     let mut e = engine();
-    assert!(e.physics_backend.is_none());
-    assert!(e.audio_backend.is_none());
+    // Default backends are RapierWorld and NullAudio (offscreen).
+    assert_eq!(e.physics.name(), "rapier");
+    assert_eq!(e.audio.name(), "null");
 
     let mut physics = NullPhysics::new();
     let body = physics.add_body(
@@ -3522,28 +3522,23 @@ fn the_backends_can_be_swapped_and_restored() {
     );
     assert_eq!(physics.body_count(), 1);
     e.set_physics_backend(Some(Box::new(physics)));
-    assert!(e.physics_backend.is_some());
-    assert_eq!(e.physics_backend.as_ref().unwrap().name(), "null");
-    assert_eq!(
-        e.physics_backend.as_ref().unwrap().position(body),
-        Some(Vec3::X)
-    );
+    // With the trait-object refactor, physics IS the backend now.
+    assert_eq!(e.physics.name(), "null");
+    assert_eq!(e.physics.position(body), Some(Vec3::X));
 
     let mut audio = NullAudio::new();
     audio.set_volume(0.25);
     e.set_audio_backend(Some(Box::new(audio)));
-    assert!(e.audio_backend.is_some());
-    assert_eq!(e.audio_backend.as_ref().unwrap().volume(), 0.25);
-    assert!(!e.audio_backend.as_ref().unwrap().enabled());
+    assert_eq!(e.audio.volume(), 0.25);
+    assert!(!e.audio.enabled());
 
-    // Passing None restores the built-in implementations.
+    // Passing None is a no-op with the trait-object refactor (the field is
+    // always a trait object; there's no "restore" to a separate concrete world).
     e.set_physics_backend(None);
     e.set_audio_backend(None);
-    assert!(e.physics_backend.is_none());
-    assert!(e.audio_backend.is_none());
-    // Restoring None leaves the offscreen engine silent: no built-in mixer
-    // was ever opened for it, and the seam field is clear.
-    assert!(e.audio.is_none());
+    // The backends remain as they were.
+    assert_eq!(e.physics.name(), "null");
+    assert_eq!(e.audio.name(), "null");
 }
 
 // ---------------------------------------------------------------------------

@@ -258,22 +258,20 @@ internals: `RapierWorld::bind` (feeds the built-in step's transform sync;
 inert under a set backend), the fps/walk `PlayerController` +
 terrain-collider builders (rapier-shaped API, example-internal), and the
 editor — which has no `.physics` uses at all (the earlier residual line
-named it wrongly). The full trait-object refactor below stays open as the
-deeper fix.
+named it wrongly).
 
-**Why this is a lane, not a tweak:** the traits are wide — `PhysicsBackend`
-~20 methods, `AudioBackend` ~12 — and the engine talks to the *concrete*
-worlds at many sites (the demo queries body/collider counts, raycasts; the
-editor displays them). Dispatching only `step` through an optional backend
-would let the backend's bodies and the concrete world's diverge — a lying
-seam, worse than none. Honest wiring means the engine's fields *become* the
-trait objects (`physics: Box<dyn PhysicsBackend>`, constructed as
-`RapierWorld` by default; `set_physics_backend` replaces it), which is an
-engine-wide mechanical refactor across `Engine`, the demo and the editor.
-`RenderPass` needs a `PassContext` that can actually draw (device/queue/
-encoder) — the review noted "a seam that can't draw is worse than no seam."
-
-Slots in anywhere — it is mechanical, not creative.
+**SHIPPED 2026-12-14 (trait-object refactor):** the engine's `physics` and
+`audio` fields *became* the trait objects (`physics: Box<dyn PhysicsBackend>`,
+`audio: Box<dyn AudioBackend>`), constructed as `RapierWorld` / the built-in
+mixer (or `NullAudio` offscreen) by default. `set_physics_backend` /
+`set_audio_backend` replace the field directly. The SR1/SR2 call-site branches
+collapsed into plain trait-object calls. `PhysicsBackend` gained a `bind`
+method (default no-op) for the built-in world's ECS sync; `RapierWorld` and
+`Mixer` now implement their respective traits. Example-internal utilities that
+need concrete `RapierWorld` access (terrain collider builders, player
+controllers) use `Engine::physics_as_rapier()` to downcast. The seam is now
+honest: a set backend owns all physics/audio calls, with no divergence between
+the backend's state and a separate concrete world's state.
 
 ---
 

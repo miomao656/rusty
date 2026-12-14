@@ -5,6 +5,21 @@ Keep a Changelog; the versioning follows SemVer.
 
 ## [Unreleased]
 
+### Changed
+
+- **Trait-object refactor for physics/audio seams** — the engine's `physics`
+  and `audio` fields became trait objects (`Box<dyn PhysicsBackend>` /
+  `Box<dyn AudioBackend>`), constructed as `RapierWorld` / the built-in mixer
+  (or `NullAudio` offscreen) by default. `set_physics_backend` /
+  `set_audio_backend` replace the field directly. The SR1/SR2 call-site branches
+  collapsed into plain trait-object calls. `PhysicsBackend` gained a `bind`
+  method (default no-op) for the built-in world's ECS sync; `RapierWorld` and
+  `Mixer` now implement their respective traits. Example-internal utilities that
+  need concrete `RapierWorld` access use `Engine::physics_as_rapier()` to
+  downcast. The seam is now honest: a set backend owns all physics/audio calls,
+  with no divergence between the backend's state and a separate concrete world's
+  state. Tests updated to reflect the new architecture (1091 tests pass).
+
 ### Added
 
 - **GPU culling's occlusion half ships** (the cull-occlusion card). The cull

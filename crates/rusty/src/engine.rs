@@ -12,7 +12,6 @@ use crate::input::{InputMapper, InputState};
 use crate::jobs::{Log, Scheduler};
 use crate::math::Vec3;
 use crate::physics;
-use crate::physics::backend::{BodyHandle, BodyKind, Shape};
 use crate::reflect::Registry;
 use crate::render::{Camera, Gpu, Renderer, SceneView};
 use crate::scene::SceneGraph;
@@ -67,13 +66,9 @@ pub struct Engine {
     pub features: crate::render::features::FeatureGate,
     /// Plugins built into this engine.
     pub plugins: crate::plugin::PluginRegistry,
-    /// An optional physics backend replacing the built-in rapier world.
-    pub physics_backend: Option<Box<dyn crate::physics::backend::PhysicsBackend>>,
     /// True once a backend physics query has degraded and been logged — the
     /// log-once rule: the warning appears a single time per engine.
     physics_degrade_logged: std::cell::Cell<bool>,
-    /// An optional audio backend replacing the built-in cpal mixer.
-    pub audio_backend: Option<Box<dyn crate::audio::backend::AudioBackend>>,
     /// The HUD overlay, drawn into the same presented target as the scene so a
     /// windowed app gets gizmos and debug drawing on screen without naming any
     /// wgpu type.
@@ -83,9 +78,12 @@ pub struct Engine {
     pub world: ecs::World,
     pub scene: SceneGraph,
     pub assets: AssetServer,
-    pub physics: physics::RapierWorld,
+    /// The physics world. Defaults to RapierWorld; `set_physics_backend` replaces it.
+    pub physics: Box<dyn crate::physics::backend::PhysicsBackend>,
     pub brush_world: physics::World,
-    pub audio: Option<Mixer>,
+    /// The audio mixer. Defaults to the built-in cpal mixer (when windowed) or
+    /// a null backend (offscreen); `set_audio_backend` replaces it.
+    pub audio: Box<dyn crate::audio::backend::AudioBackend>,
     pub input: InputMapper,
     pub jobs: Scheduler,
     pub clock: Clock,
@@ -138,14 +136,21 @@ impl Engine {
         let world = ecs::World::new();
         let scene = SceneGraph::new();
         let assets = AssetServer::new();
-        let physics_world = physics::RapierWorld::new();
+        let physics_world: Box<dyn crate::physics::backend::PhysicsBackend> =
+            Box::new(physics::RapierWorld::new());
         let brush_world = physics::World::new(Vec::new());
         // The cpal mixer opens and starts a real output stream, so an
         // offscreen/headless engine (tests, verify's headless binaries) must
         // not build one — it would make the machine speak during every run.
         // Windowed engines keep the audible mixer; `set_audio_backend` can
         // still replace or mute either way.
-        let audio = if window.is_some() { Mixer::new() } else { None };
+        let audio: Box<dyn crate::audio::backend::AudioBackend> = if window.is_some() {
+            Mixer::new()
+                .map(|m| Box::new(m) as Box<dyn crate::audio::backend::AudioBackend>)
+                .unwrap_or_else(|| Box::new(crate::audio::backend::NullAudio::new()))
+        } else {
+            Box::new(crate::audio::backend::NullAudio::new())
+        };
         let mut input = InputMapper::new();
         input.state_mut().focused = true;
 
@@ -153,9 +158,7 @@ impl Engine {
             window,
             features: crate::render::features::FeatureGate::new(caps_for_gate),
             plugins: crate::plugin::PluginRegistry::new(),
-            physics_backend: None,
             physics_degrade_logged: std::cell::Cell::new(false),
-            audio_backend: None,
             overlay: None,
             gpu: renderer.gpu_clone(),
             renderer,
@@ -257,14 +260,9 @@ impl Engine {
 
     /// One fixed simulation step.
     pub fn simulate(&mut self, dt: f32) {
-        // Physics first so systems see settled transforms. A set backend
-        // dispatches the step (the physics seam); unset ⇒ the built-in rapier
-        // world, unchanged.
-        if let Some(b) = self.physics_backend.as_mut() {
-            b.step(dt, &mut self.world);
-        } else {
-            self.physics.step(dt, &mut self.world);
-        }
+        // Physics first so systems see settled transforms. The physics field is
+        // a trait object, so this is a plain dyn call.
+        self.physics.step(dt, &mut self.world);
         // Then the scheduled systems.
         self.world.run_scheduled(dt, &mut self.jobs);
     }
@@ -459,7 +457,12 @@ mod tests {
     fn offscreen_engine_opens_no_audio_stream() {
         let _gpu = crate::testsupport::gpu_lock();
         let engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
-        assert!(engine.audio.is_none(), "offscreen engine opened a mixer");
+        // Offscreen engines get a NullAudio backend instead of a real mixer.
+        assert_eq!(
+            engine.audio.name(),
+            "null",
+            "offscreen engine should use NullAudio, not a mixer"
+        );
     }
 
     #[test]
@@ -629,119 +632,107 @@ mod window_tests {
 }
 
 impl Engine {
-    /// Replace the physics backend. Passing `None` restores the built-in rapier
-    /// world.
+    /// Replace the physics backend. The field is replaced directly.
     pub fn set_physics_backend(
         &mut self,
         backend: Option<Box<dyn crate::physics::backend::PhysicsBackend>>,
     ) {
-        self.physics_backend = backend;
+        if let Some(b) = backend {
+            self.physics = b;
+        }
     }
 
     // ---- Physics dispatching accessors -------------------------------------
     //
     // The seam's query side: every physics read/write an application makes
     // goes through these, so a backend set with `set_physics_backend` sees
-    // the queries, not just the simulation steps. Unset ⇒ the built-in rapier
-    // world, byte-identical to touching `Engine::physics` directly. Degrade
-    // rule: a backend that cannot answer a query (`position`/`rotation`
-    // answering `None`) hands the degrade value back and the miss is logged
-    // once per engine — never a panic.
+    // the queries, not just the simulation steps. The field is a trait object,
+    // so these are plain dyn calls. Degrade rule: a backend that cannot answer
+    // a query (`position`/`rotation` answering `None`) hands the degrade value
+    // back and the miss is logged once per engine — never a panic.
 
-    /// Number of live physics bodies: the set backend's, else the built-in
-    /// rapier world's.
+    /// Number of live physics bodies.
     pub fn body_count(&self) -> usize {
-        match self.physics_backend.as_ref() {
-            Some(b) => b.body_count(),
-            None => self.physics.body_count(),
-        }
+        self.physics.body_count()
     }
 
-    /// Number of live colliders: the set backend's, else the built-in rapier
-    /// world's.
+    /// Number of live colliders.
     pub fn collider_count(&self) -> usize {
-        match self.physics_backend.as_ref() {
-            Some(b) => b.collider_count(),
-            None => self.physics.collider_count(),
-        }
+        self.physics.collider_count()
     }
 
-    /// A body's position through the seam: the set backend answers, else the
-    /// built-in world. A backend that cannot answer degrades to `None` and
-    /// logs once.
+    /// A body's position through the seam. A backend that cannot answer degrades
+    /// to `None` and logs once.
     pub fn body_position(&self, handle: usize) -> Option<Vec3> {
-        if let Some(b) = self.physics_backend.as_ref() {
-            let pos = b.position(BodyHandle(handle as u32));
-            if pos.is_none() {
-                self.log_physics_degrade("body_position", handle);
-            }
-            return pos;
+        let pos = self
+            .physics
+            .position(crate::physics::backend::BodyHandle(handle as u32));
+        if pos.is_none() {
+            self.log_physics_degrade("body_position", handle);
         }
-        self.physics.position(handle)
+        pos
     }
 
     /// A body's rotation (w-first) through the seam, with the same degrade
     /// rule as [`Engine::body_position`].
     pub fn body_rotation(&self, handle: usize) -> Option<[f32; 4]> {
-        if let Some(b) = self.physics_backend.as_ref() {
-            let rot = b.rotation(BodyHandle(handle as u32));
-            if rot.is_none() {
-                self.log_physics_degrade("body_rotation", handle);
-            }
-            return rot;
+        let rot = self
+            .physics
+            .rotation(crate::physics::backend::BodyHandle(handle as u32));
+        if rot.is_none() {
+            self.log_physics_degrade("body_rotation", handle);
         }
-        self.physics.rotation(handle)
+        rot
     }
 
-    /// A static box collider through the seam: the set backend receives a
-    /// [`Shape::Box`] with `yaw` baked into the rotation, else the built-in
-    /// world's `add_box`. The returned handle feeds the query accessors.
+    /// A static box collider through the seam: the backend receives a
+    /// [`Shape::Box`] with `yaw` baked into the rotation. The returned handle
+    /// feeds the query accessors.
     pub fn add_box(&mut self, center: Vec3, half: Vec3, yaw: f32) -> usize {
-        if let Some(b) = self.physics_backend.as_mut() {
-            let h = yaw * 0.5;
-            return b
-                .add_static(Shape::Box { half }, center, [h.cos(), 0.0, 0.0, h.sin()])
-                .0 as usize;
-        }
-        self.physics.add_box(center, half, yaw)
+        let h = yaw * 0.5;
+        self.physics
+            .add_static(
+                crate::physics::backend::Shape::Box { half },
+                center,
+                [h.cos(), 0.0, 0.0, h.sin()],
+            )
+            .0 as usize
     }
 
     /// A dynamic box body through the seam (the backend gets a
-    /// [`Shape::Box`] with [`BodyKind::Dynamic`]), else the built-in world's
-    /// `add_body`.
+    /// [`Shape::Box`] with [`BodyKind::Dynamic`]).
     pub fn add_body(&mut self, center: Vec3, half: Vec3, mass: f32) -> usize {
-        if let Some(b) = self.physics_backend.as_mut() {
-            return b
-                .add_body(Shape::Box { half }, center, mass, BodyKind::Dynamic)
-                .0 as usize;
-        }
-        self.physics.add_body(center, half, mass)
+        self.physics
+            .add_body(
+                crate::physics::backend::Shape::Box { half },
+                center,
+                mass,
+                crate::physics::backend::BodyKind::Dynamic,
+            )
+            .0 as usize
     }
 
-    /// A dynamic sphere body through the seam, else the built-in world's
-    /// `add_sphere`.
+    /// A dynamic sphere body through the seam.
     pub fn add_sphere(&mut self, center: Vec3, radius: f32, mass: f32) -> usize {
-        if let Some(b) = self.physics_backend.as_mut() {
-            return b
-                .add_body(Shape::Sphere { radius }, center, mass, BodyKind::Dynamic)
-                .0 as usize;
-        }
-        self.physics.add_sphere(center, radius, mass)
+        self.physics
+            .add_body(
+                crate::physics::backend::Shape::Sphere { radius },
+                center,
+                mass,
+                crate::physics::backend::BodyKind::Dynamic,
+            )
+            .0 as usize
     }
 
-    /// Make a body kinematic (or back to dynamic) through the seam: the set
-    /// backend's `set_kind`, else the built-in world's `set_kinematic`.
+    /// Make a body kinematic (or back to dynamic) through the seam.
     pub fn set_kinematic(&mut self, handle: usize, kinematic: bool) {
-        if let Some(b) = self.physics_backend.as_mut() {
-            let kind = if kinematic {
-                BodyKind::Kinematic
-            } else {
-                BodyKind::Dynamic
-            };
-            b.set_kind(BodyHandle(handle as u32), kind);
-            return;
-        }
-        self.physics.set_kinematic(handle, kinematic);
+        let kind = if kinematic {
+            crate::physics::backend::BodyKind::Kinematic
+        } else {
+            crate::physics::backend::BodyKind::Dynamic
+        };
+        self.physics
+            .set_kind(crate::physics::backend::BodyHandle(handle as u32), kind);
     }
 
     /// The log-once degrade warning: the first backend query that could not
@@ -756,40 +747,41 @@ impl Engine {
         );
     }
 
-    /// Replace the audio backend. Passing `None` restores the built-in cpal
-    /// mixer.
+    /// Replace the audio backend. The field is replaced directly.
     pub fn set_audio_backend(
         &mut self,
         backend: Option<Box<dyn crate::audio::backend::AudioBackend>>,
     ) {
-        self.audio_backend = backend;
+        if let Some(b) = backend {
+            self.audio = b;
+        }
     }
 
-    /// Queue a one-shot sound effect — the audio seam's play path. With an
-    /// audio backend set the request routes to it; otherwise it goes to the
-    /// built-in mixer when one exists (windowed engines) and is dropped
-    /// offscreen, where no mixer is built (the AU1 silence gate).
+    /// Queue a one-shot sound effect — the audio seam's play path. The field is
+    /// a trait object, so this is a plain dyn call.
     pub fn play_sfx(&mut self, id: crate::audio::synth::Sfx, pos: Vec3, gain: f32, rate: f32) {
-        if let Some(b) = self.audio_backend.as_mut() {
-            b.play(crate::audio::backend::PlayRequest {
-                id,
-                position: pos,
-                gain,
-                rate,
-            });
-        } else if let Some(m) = self.audio.as_mut() {
-            m.play(id, pos, gain, rate);
-        }
+        self.audio.play(crate::audio::backend::PlayRequest {
+            id,
+            position: pos,
+            gain,
+            rate,
+        });
     }
 
-    /// Stop every voice — the audio seam's mute path. Routes to the set
-    /// backend's `stop_all`, or to the built-in mixer's; a no-op with neither.
+    /// Stop every voice — the audio seam's mute path.
     pub fn mute(&mut self) {
-        if let Some(b) = self.audio_backend.as_mut() {
-            b.stop_all();
-        } else if let Some(m) = self.audio.as_mut() {
-            m.stop_all();
-        }
+        self.audio.stop_all();
+    }
+
+    /// Downcast the physics backend to the built-in RapierWorld, if it is one.
+    /// Example-internal utilities (terrain collider builders, player controllers)
+    /// need concrete RapierWorld access for methods like `add_brush` and
+    /// `add_capsule` that are not part of the `PhysicsBackend` trait. Returns
+    /// `None` when a custom backend is set.
+    pub fn physics_as_rapier(&mut self) -> Option<&mut physics::RapierWorld> {
+        // Cast the trait object to dyn Any, then downcast.
+        let any: &mut dyn std::any::Any = &mut *self.physics;
+        any.downcast_mut::<physics::RapierWorld>()
     }
 
     /// The serialized pipeline cache, for persisting between runs; hand it

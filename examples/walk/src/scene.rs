@@ -342,7 +342,7 @@ fn build_ground(engine: &mut Engine) -> (u32, u32) {
     );
     // The static floor collider under the drawn quad, top face at z = 0
     // (the same pattern the demo uses to settle its props).
-    engine.physics.add_box(
+    engine.add_box(
         Vec3::new(0.0, 0.0, -50.0),
         Vec3::new(GROUND, GROUND, 50.0),
         0.0,
@@ -501,14 +501,12 @@ fn scatter_forest(rng: &mut Rng, site: &Site) -> ForestMeshes {
 /// since one merged mesh means one material per part. Trunks are solid:
 /// one static box collider each.
 fn build_forest(engine: &mut Engine, rng: &mut Rng, site: &Site) -> Forest {
-    let device = &engine.gpu.device;
     let meshes = scatter_forest(rng, site);
     // Trunks are solid: one static box collider each, in scatter order.
     for &(x, y, r, h) in &meshes.colliders {
-        engine
-            .physics
-            .add_box(Vec3::new(x, y, h / 2.0), Vec3::new(r, r, h / 2.0), 0.0);
+        engine.add_box(Vec3::new(x, y, h / 2.0), Vec3::new(r, r, h / 2.0), 0.0);
     }
+    let device = &engine.gpu.device;
     let trunk_mat = engine.renderer.add_material(
         Material::new(TexId::Wood)
             .tinted([0.95, 0.90, 0.85, 1.0])
@@ -569,20 +567,20 @@ fn build_lanterns(engine: &mut Engine) -> (u32, Vec<PointLightGpu>) {
 /// [`Water`]'s animated grid, built by [`Water::build`] and stepped every
 /// frame. Returns `(banks_mesh, banks_mat)`.
 fn build_stream(engine: &mut Engine) -> (u32, u32) {
-    let device = &engine.gpu.device;
     let mut banks = MeshBuilder::new();
     banks.box_at(Vec3::new(0.0, 390.0, 7.0), Vec3::new(1500.0, 10.0, 7.0));
     banks.box_at(Vec3::new(0.0, 470.0, 7.0), Vec3::new(1500.0, 10.0, 7.0));
-    engine.physics.add_box(
+    engine.add_box(
         Vec3::new(0.0, 390.0, 7.0),
         Vec3::new(1500.0, 10.0, 7.0),
         0.0,
     );
-    engine.physics.add_box(
+    engine.add_box(
         Vec3::new(0.0, 470.0, 7.0),
         Vec3::new(1500.0, 10.0, 7.0),
         0.0,
     );
+    let device = &engine.gpu.device;
     let banks_mesh = engine.renderer.add_mesh(GpuMesh::new(device, &banks));
     let banks_mat = engine.renderer.add_material(
         Material::new(TexId::ConcreteWall)
@@ -601,7 +599,6 @@ fn build_stream(engine: &mut Engine) -> (u32, u32) {
 /// point light inside. Returns `(walls_mesh, walls_mat, roof_mesh,
 /// roof_mat, house_light)`.
 fn build_house(engine: &mut Engine) -> (u32, u32, u32, u32, PointLightGpu) {
-    let device = &engine.gpu.device;
     // Wall segments as (center, half) boxes: the south wall split around
     // the door (x∈[882,918]), the east wall split around the window
     // (y∈[588,612], z∈[24,48]).
@@ -620,8 +617,9 @@ fn build_house(engine: &mut Engine) -> (u32, u32, u32, u32, PointLightGpu) {
         let center = Vec3::new(c.0, c.1, c.2);
         let half = Vec3::new(h.0, h.1, h.2);
         walls_mb.box_at(center, half);
-        engine.physics.add_box(center, half, 0.0);
+        engine.add_box(center, half, 0.0);
     }
+    let device = &engine.gpu.device;
     // Interior floor, z = +1, inside the walls.
     let uv = |x: f32, y: f32| [x / 64.0, y / 64.0];
     walls_mb.quad(

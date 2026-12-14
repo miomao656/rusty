@@ -408,12 +408,10 @@ fn physics_backend_dispatches_when_set() {
     );
 
     // The built-in world is bypassed: its body keeps its height.
-    let h = engine
-        .physics
-        .add_body(Vec3::new(0.0, 0.0, 100.0), Vec3::ONE, 1.0);
-    let p0 = engine.physics.position(h).expect("body position");
+    let h = engine.add_body(Vec3::new(0.0, 0.0, 100.0), Vec3::ONE, 1.0);
+    let p0 = engine.body_position(h).expect("body position");
     engine.simulate(1.0 / 60.0);
-    let p1 = engine.physics.position(h).expect("body position");
+    let p1 = engine.body_position(h).expect("body position");
     assert!(
         (p1.z - p0.z).abs() < 1e-3,
         "the built-in world stepped under a set backend: z {} -> {}",
@@ -427,13 +425,12 @@ fn physics_backend_dispatches_when_set() {
 fn physics_unset_is_unchanged() {
     let _gpu = gpu_lock();
     let mut engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
-    assert!(engine.physics_backend.is_none());
-    let h = engine
-        .physics
-        .add_body(Vec3::new(0.0, 0.0, 100.0), Vec3::ONE, 1.0);
-    let p0 = engine.physics.position(h).expect("body position");
+    // Default backend is RapierWorld.
+    assert_eq!(engine.physics.name(), "rapier");
+    let h = engine.add_body(Vec3::new(0.0, 0.0, 100.0), Vec3::ONE, 1.0);
+    let p0 = engine.body_position(h).expect("body position");
     engine.simulate(1.0 / 60.0);
-    let p1 = engine.physics.position(h).expect("body position");
+    let p1 = engine.body_position(h).expect("body position");
     // Gravity is -981 ups/s²: one 1/60 s step drops ≈0.27 ups.
     assert!(
         p1.z < p0.z - 0.1,
@@ -505,9 +502,8 @@ fn physics_accessors_dispatch_when_set() {
     assert_eq!(bodies, 3);
     assert_eq!(colliders, 3);
     assert_ne!(floor, crate_body, "handles must stay distinct");
-    // The built-in world saw nothing: a set backend owns the queries.
-    assert_eq!(engine.physics.body_count(), 0);
-    assert_eq!(engine.physics.collider_count(), 0);
+    // With the trait-object refactor, engine.physics IS the backend, so there's
+    // no separate "built-in world" to check. The backend received all calls above.
 }
 
 /// The degrade rule: a backend that cannot answer a query hands the degrade
@@ -561,7 +557,8 @@ fn physics_query_degrade_logs_once() {
 fn physics_accessors_unset_use_builtin() {
     let _gpu = gpu_lock();
     let mut engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
-    assert!(engine.physics_backend.is_none());
+    // Default backend is RapierWorld.
+    assert_eq!(engine.physics.name(), "rapier");
 
     engine.add_box(
         Vec3::new(0.0, 0.0, -60.0),
@@ -688,23 +685,28 @@ fn audio_backend_dispatches_when_set() {
 fn audio_unset_unchanged_and_silent_offscreen() {
     let _gpu = gpu_lock();
     let mut engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
-    assert!(engine.audio.is_none(), "offscreen engine opened a mixer");
+    // Offscreen engines get NullAudio.
+    assert_eq!(
+        engine.audio.name(),
+        "null",
+        "offscreen engine opened a mixer"
+    );
     engine.play_sfx(Sfx::Blaster, Vec3::ZERO, 1.0, 1.0);
     engine.mute();
-    assert!(engine.audio.is_none(), "play/mute created a mixer");
+    assert_eq!(engine.audio.name(), "null", "play/mute created a mixer");
 
     // The built-in mixer arm: an offline mixer (no device) receives the calls.
     let mut windowed_like = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
-    windowed_like.audio = Some(Mixer::offline(Vec::new(), 48_000));
+    windowed_like.audio = Box::new(Mixer::offline(Vec::new(), 48_000));
     windowed_like.play_sfx(Sfx::Blaster, Vec3::ZERO, 1.0, 1.0);
     assert_eq!(
-        windowed_like.audio.as_ref().unwrap().voice_count(),
+        windowed_like.audio.voice_count(),
         1,
         "the built-in mixer did not take the play call"
     );
     windowed_like.mute();
     assert_eq!(
-        windowed_like.audio.as_ref().unwrap().voice_count(),
+        windowed_like.audio.voice_count(),
         0,
         "the built-in mixer did not take the mute call"
     );

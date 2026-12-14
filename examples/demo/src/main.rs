@@ -3676,11 +3676,13 @@ impl App {
             let spawn = fps::spawn_feet(&land.hf);
             // The handles are bookkeeping only — the physics world owns the
             // colliders — so they are dropped here.
-            fps::build_terrain_colliders(&mut engine.physics, &land.hf);
-            let mut player =
-                PlayerController::new(&mut engine.physics, spawn, PlayerConfig::default());
-            player.yaw = fps::SPAWN_YAW;
-            self.fps_state = Some(fps::Fps { player });
+            // These are example-internal utilities that need concrete RapierWorld access.
+            if let Some(rapier) = engine.physics_as_rapier() {
+                fps::build_terrain_colliders(rapier, &land.hf);
+                let mut player = PlayerController::new(rapier, spawn, PlayerConfig::default());
+                player.yaw = fps::SPAWN_YAW;
+                self.fps_state = Some(fps::Fps { player });
+            }
         }
         self.mode = fps::Mode::Fps;
         self.capture_cursor();
@@ -3796,7 +3798,10 @@ impl ApplicationHandler for App {
                 } else {
                     InputState::default()
                 };
-                fps.player.update(&steer, &mut engine.physics, STEP);
+                // PlayerController::update needs concrete RapierWorld access.
+                if let Some(rapier) = engine.physics_as_rapier() {
+                    fps.player.update(&steer, rapier, STEP);
+                }
             }
         }
         {

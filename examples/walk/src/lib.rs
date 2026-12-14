@@ -143,8 +143,12 @@ fn run_offscreen(args: &Args) {
     let mut engine = Engine::new(None, None, args.width, args.height, STEP, 2);
     engine.renderer.ensure_offscreen();
     let mut scene = Scene::new(&mut engine, args.seed);
-    let mut player =
-        PlayerController::new(&mut engine.physics, Vec3::ZERO, PlayerConfig::default());
+    // PlayerController needs concrete RapierWorld access.
+    let mut player = if let Some(rapier) = engine.physics_as_rapier() {
+        PlayerController::new(rapier, Vec3::ZERO, PlayerConfig::default())
+    } else {
+        panic!("Walk example requires the built-in RapierWorld backend");
+    };
 
     let mut sim_time = 0.0f32;
     let mut next_evidence = 1.0f32;
@@ -164,7 +168,10 @@ fn run_offscreen(args: &Args) {
             jumps += 1;
         }
         engine.simulate(STEP);
-        player.update(&input, &mut engine.physics, STEP);
+        // PlayerController::update needs concrete RapierWorld access.
+        if let Some(rapier) = engine.physics_as_rapier() {
+            player.update(&input, rapier, STEP);
+        }
         // The herd wanders, animates, skins and uploads itself.
         scene.animals.update(&mut engine, STEP);
         sim_time += STEP;
@@ -419,8 +426,12 @@ impl ApplicationHandler for App {
         // through `render_view_with_overlay`.
         engine.build_overlay();
         let scene = Scene::new(&mut engine, self.args.seed);
-        let player =
-            PlayerController::new(&mut engine.physics, Vec3::ZERO, PlayerConfig::default());
+        // PlayerController needs concrete RapierWorld access.
+        let player = if let Some(rapier) = engine.physics_as_rapier() {
+            PlayerController::new(rapier, Vec3::ZERO, PlayerConfig::default())
+        } else {
+            panic!("Walk example requires the built-in RapierWorld backend");
+        };
         self.hud = OverlayCmds::new(engine.width as f32, engine.height as f32);
         self.engine = Some(engine);
         self.scene = Some(scene);
@@ -469,7 +480,10 @@ impl ApplicationHandler for App {
             InputState::default()
         };
         engine.simulate(STEP);
-        player.update(&steer, &mut engine.physics, STEP);
+        // PlayerController::update needs concrete RapierWorld access.
+        if let Some(rapier) = engine.physics_as_rapier() {
+            player.update(&steer, rapier, STEP);
+        }
         // The herd steps with the simulation; `RedrawRequested` only draws.
         if let Some(scene) = self.scene.as_mut() {
             scene.animals.update(engine, STEP);

@@ -57,7 +57,7 @@ pub struct ShapeHit {
 }
 
 /// The contract every physics backend implements.
-pub trait PhysicsBackend: Send {
+pub trait PhysicsBackend: Send + std::any::Any {
     /// Stable name, for logs and the editor.
     fn name(&self) -> &'static str;
     /// Gravity, Z-up, units per second squared.
@@ -108,6 +108,9 @@ pub trait PhysicsBackend: Send {
     fn is_empty(&self) -> bool {
         self.body_count() == 0
     }
+    /// Bind an ECS entity to a body handle. Built-in RapierWorld uses this for
+    /// its step's transform sync; other backends can ignore it (default no-op).
+    fn bind(&mut self, _entity: crate::ecs::Entity, _handle: usize) {}
 }
 
 /// A backend that does nothing, used when physics is switched off and as the
