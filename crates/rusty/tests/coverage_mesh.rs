@@ -5,13 +5,20 @@
 //! flag-off identity (the report stays the empty default, frames stay
 //! deterministic), and the poor-caps degrade.
 //!
+//! A software rasterizer (lavapipe/swiftshader — the shared
+//! `rusty::render::backend::software_rasterizer` detection) skips the two
+//! rendering tests with a log: the engine guard degrades the mesh path to
+//! raster there, and lavapipe's LLVM codegen has crashed the process on this
+//! pipeline (CI run 49291790666). The gate-honesty and poor-caps tests run
+//! everywhere — they never build a pipeline.
+//!
 //! Same ground rules as the other coverage files: the public API only, a
 //! real wgpu device behind the crate's serialisation lock.
 
 use rusty::asset::texture::TexId;
 use rusty::engine::{Capabilities, Engine};
 use rusty::math::{Mat4, Vec3};
-use rusty::render::backend::Camera;
+use rusty::render::backend::{Camera, software_rasterizer};
 use rusty::render::features::{Feature, FeatureGate};
 use rusty::render::mesh::{GpuMesh, MeshBuilder};
 use rusty::render::meshpass::MeshReport;
@@ -87,11 +94,26 @@ fn mesh_draws_pixel_identical_to_raster() {
     // it ran (two draws routed as two tasks), and the pixels are the proof
     // it ran *correctly*: a mesh path that silently did nothing would leave
     // the target cleared and could not match the raster frame. Where the
-    // adapter does not answer (lavapipe CI), the flag degrades to raster:
-    // the frames still match, and the report stays the empty default.
+    // adapter is a software rasterizer the test skips with a log (below);
+    // where a *hardware* adapter does not answer the feature, the flag
+    // degrades to raster: the frames still match, and the report stays the
+    // empty default.
     let mut e = engine();
+    let adapter = e.renderer.gpu.adapter.get_info().name.clone();
+    let software = software_rasterizer(&adapter);
+    if software {
+        eprintln!(
+            "skip: software rasterizer ({adapter}) — the engine guard \
+             degrades the mesh path to raster; this equivalence test needs a \
+             hardware adapter that answers the feature"
+        );
+        return;
+    }
     let view = two_box_scene(&mut e);
-    let supported = e.caps.mesh_shaded();
+    // The skip above guarantees a hardware adapter, so this is the
+    // "caps && !software" condition: the ran=true assertions fire exactly
+    // where the mesh path must run.
+    let supported = e.caps.mesh_shaded() && !software;
 
     // Flag off: the raster baseline.
     e.renderer.mesh_enabled = false;
@@ -153,6 +175,11 @@ fn mesh_off_is_byte_identical() {
     // binary-level cmp control (cube/wide BMPs, `verify.sh`) — the knob is
     // off by default there, so those binaries run the untouched raster path.
     let mut e = engine();
+    let adapter = e.renderer.gpu.adapter.get_info().name.clone();
+    if software_rasterizer(&adapter) {
+        eprintln!("skip: software rasterizer ({adapter}) — see the equivalence test");
+        return;
+    }
     let view = two_box_scene(&mut e);
     let supported = e.caps.mesh_shaded();
 
@@ -193,6 +220,18 @@ fn mesh_poor_caps_inactive() {
     forced.set(Feature::MeshShaders, true);
     assert!(forced.wants_but_unsupported(Feature::MeshShaders));
     assert!(!forced.active(Feature::MeshShaders));
+    // The software-rasterizer fold: a software adapter advertising the
+    // feature claims nothing (the engine's degrade rule — the mesh guard
+    // and the caps fold share one detection).
+    let soft = Capabilities {
+        mesh_shaders: true,
+        software_rasterizer: true,
+        compute: true,
+        ..Default::default()
+    };
+    let gate = FeatureGate::new(soft);
+    assert!(!gate.supported(Feature::MeshShaders));
+    assert!(!gate.active(Feature::MeshShaders));
     // The rich case: supported and implemented ⇒ active.
     let rich = Capabilities {
         mesh_shaders: true,

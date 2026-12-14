@@ -1026,9 +1026,11 @@ pub struct Renderer {
     /// supports it); this knob is what turns the path on.
     pub mesh_enabled: bool,
     /// Whether the adapter exposes mesh shading (the gate's `supported`
-    /// fold); without it the knob degrades to the raster path, so unsupported
-    /// frames are byte-identical either way. (the Metal adapter
-    /// answers `mesh_shaders=true`; lavapipe CI never has it.)
+    /// fold — which also folds in the software-rasterizer guard, so a
+    /// software adapter never arms the path even where its caps advertise
+    /// the feature); without it the knob degrades to the raster path, so
+    /// unsupported frames are byte-identical either way. (the Metal adapter
+    /// adapter answers `mesh_shaders=true`; lavapipe CI is guarded off.)
     mesh_supported: bool,
     /// The mesh-shader draw path: `None` where the device lacks
     /// `EXPERIMENTAL_MESH_SHADER` or the adapter's mesh-output limits are
@@ -1639,9 +1641,11 @@ impl Renderer {
         // The mesh-shader draw path (`render::meshpass`): built only where
         // the device runs mesh pipelines — the backend requests
         // `EXPERIMENTAL_MESH_SHADER` where the adapter answers it, and
-        // `MeshPass::new` also checks the adapter's mesh-output limits
-        // against the shader's workgroup arrays. `None` ⇒ the scene pass
-        // stays on the raster path (the degrade rule).
+        // `MeshPass::new` also declines on a software-rasterizer adapter
+        // (lavapipe's LLVM aborted the build, CI run 49291790666) and
+        // checks the adapter's mesh-output limits against the shader's
+        // workgroup arrays. `None` ⇒ the scene pass stays on the raster
+        // path (the degrade rule).
         let mesh_pass = meshpass::MeshPass::new(
             &gpu,
             &global_layout,

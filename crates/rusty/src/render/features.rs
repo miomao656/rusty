@@ -119,7 +119,11 @@ impl Feature {
         match self {
             Feature::RayTracing => caps.ray_tracing_pipelines || caps.ray_query,
             Feature::RayQuery => caps.ray_query,
-            Feature::MeshShaders => caps.mesh_shaders,
+            // Mesh shaders fold in the software-rasterizer guard: a software
+            // adapter advertising the feature never claims it (lavapipe's LLVM
+            // aborted building the mesh pipeline, CI run 49291790666) —
+            // `Capabilities::mesh_shaded` carries the fold.
+            Feature::MeshShaders => caps.mesh_shaded(),
             // Compute is assumed everywhere wgpu runs; these report what the
             // hardware could do. Most of them are not implemented in the
             // renderer yet — `implemented` is what keeps the gate from
@@ -315,6 +319,7 @@ mod tests {
             ray_tracing_pipelines: rt,
             ray_query: rq,
             mesh_shaders: ms,
+            software_rasterizer: false,
             compute: true,
             texture_compression_bc: false,
             texture_compression_astc: false,

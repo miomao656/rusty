@@ -164,6 +164,22 @@ Metal). Scope: shadow pass, depth pre-pass and sky stay raster; wind
 draws, cull-knob frames and over-limit instanced entries fall back to
 raster per draw.
 
+**Software-rasterizer guard for mesh shaders, 2026-12-14 (ledger MSH-2).**
+CI's lavapipe runner *advertises* the mesh-shader feature, so the mesh path
+engaged there and lavapipe's LLVM codegen aborted building the pipeline
+(`LLVM ERROR: Cannot emit physreg copy instruction`, SIGABRT in
+`coverage_mesh`, CI run 49291790666). Fix per the degrade rule:
+`Capabilities.software_rasterizer` (detected from the adapter name by the
+shared pure fn `render::backend::software_rasterizer` — llvmpipe/lavapipe/
+swiftshader) folds into `mesh_shaded()`, `MeshPass::new` declines on a
+software adapter, and the `coverage_mesh` rendering tests skip with a log
+there (the equivalence test still runs and asserts engagement on Metal).
+Not reproducible on Linux CI: its in-job mesa 25.0.7 lavapipe runs
+the mesh path pixel-identically (measured, evidence line); the abort is
+specific to the CI runner's lavapipe build. **Upstream bug worth
+reporting:** lavapipe's LLVM should not abort on a valid mesh-shader
+pipeline.
+
 **GPU RT pipeline SHIPPED 2026-12-14 (the GPU-RT card).** The wgpu GPU
 ray-tracing pipeline is now integrated: `render::gpu_rt` + `shaders/rt.wgsl`
 build wgpu acceleration structures from the frame's meshes

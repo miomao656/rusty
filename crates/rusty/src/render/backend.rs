@@ -62,6 +62,25 @@ impl Camera {
     }
 }
 
+/// Whether an adapter name is a software (CPU) rasterizer: lavapipe — which
+/// wgpu reports under its llvmpipe driver name, e.g. `llvmpipe (LLVM 15.0.6,
+/// 256 bits)` — or swiftshader, the two software Vulkan ICDs. A hardware
+/// adapter (Metal, or a discrete/integrated GPU on any backend) never
+/// carries these names. (Matching the literal "lavapipe" alone would
+/// silently miss: the reported name is "llvmpipe".)
+///
+/// The engine's degrade rule rides on this: experimental GPU codegen on a
+/// software rasterizer has crashed the process — lavapipe's LLVM aborted
+/// building the mesh-shader pipeline (CI run 49291790666) — so
+/// `engine::Capabilities::software_rasterizer` records the flag,
+/// `Capabilities::mesh_shaded()` folds it in, and `render::meshpass`
+/// declines to build where it is true. One pure fn, reused by the caps
+/// fold, the mesh guard and the coverage tests' software skip.
+pub fn software_rasterizer(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.contains("llvmpipe") || name.contains("lavapipe") || name.contains("swiftshader")
+}
+
 /// The GPU side of the engine: device, queue and the swapchain.
 pub struct Gpu {
     pub instance: wgpu::Instance,
@@ -648,5 +667,19 @@ mod tests {
         assert!((c2.dir() - Vec3::Y).length() < 1e-4);
         let c3 = Camera::new(Vec3::ZERO, 0.0, std::f32::consts::FRAC_PI_2, 1.0);
         assert!((c3.dir() - Vec3::Z).length() < 1e-4);
+    }
+
+    #[test]
+    fn software_rasterizer_names_the_software_icds() {
+        // The three software names, in the shapes wgpu/ash actually report
+        // (lavapipe surfaces as "llvmpipe", never the literal "lavapipe").
+        assert!(software_rasterizer("llvmpipe (LLVM 15.0.6, 256 bits)"));
+        assert!(software_rasterizer("lavapipe"));
+        assert!(software_rasterizer("SwiftShader Device (LLVM 15.0.6)"));
+        // Hardware adapters never carry them — the equivalence test's
+        // hardware path and the mesh guard's build path stay live there.
+        assert!(!software_rasterizer("Apple M1 Max"));
+        assert!(!software_rasterizer("NVIDIA GeForce RTX 5090/PCIe/SSE2"));
+        assert!(!software_rasterizer("AMD Radeon RX 7900 XTX (RADV NAVI31)"));
     }
 }

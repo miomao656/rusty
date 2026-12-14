@@ -757,6 +757,22 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **The mesh-shader path degrades on software rasterizers instead of
+  crashing them (ledger MSH-2).** lavapipe advertises the mesh-shader
+  feature in its caps, so the mesh path engaged on CI's lavapipe runner,
+  where its LLVM codegen aborted building the pipeline — `LLVM ERROR:
+  Cannot emit physreg copy instruction`, SIGABRT inside
+  `coverage_mesh::mesh_draws_pixel_identical_to_raster` (CI run
+  49291790666). The engine's degrade rule says nothing panics/aborts:
+  `Capabilities` now records a `software_rasterizer` flag from the adapter
+  name (one shared pure fn, `render::backend::software_rasterizer`, reused
+  by the caps fold, the `meshpass` build guard and `coverage_render.rs`'s
+  tolerance gate), `mesh_shaded()` folds it in, and the mesh gate requires
+  `mesh_shaders && !software_rasterizer` — a software adapter never builds
+  or runs the mesh pipeline. The `coverage_mesh` rendering tests skip with
+  a log on software backends (belt-and-braces); on Metal the equivalence
+  test still runs and asserts the path engaged. Upstream bug worth
+  reporting: lavapipe's LLVM should not abort on a valid mesh pipeline.
 - **The demo integration tests' scratch dirs are per-process (ledger F5).**
   The `scratch()` helper keyed its temp dir by test name only
   (`demo_example_<name>`), so two *concurrent* `cargo test` processes running

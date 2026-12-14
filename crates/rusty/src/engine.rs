@@ -25,6 +25,14 @@ pub struct Capabilities {
     pub ray_tracing_pipelines: bool,
     pub ray_query: bool,
     pub mesh_shaders: bool,
+    /// True when the adapter is a software (CPU) rasterizer — lavapipe (wgpu
+    /// reports it under its llvmpipe driver name) or swiftshader — detected
+    /// from the adapter name by `render::backend::software_rasterizer`.
+    /// Experimental GPU codegen on such drivers has crashed the process
+    /// (lavapipe's LLVM aborted building the mesh-shader pipeline, CI run
+    /// 49291790666), so [`Capabilities::mesh_shaded`] folds this in and the
+    /// mesh path never engages there.
+    pub software_rasterizer: bool,
     pub compute: bool,
     pub texture_compression_bc: bool,
     pub texture_compression_astc: bool,
@@ -40,9 +48,12 @@ impl Capabilities {
     pub fn ray_traced(&self) -> bool {
         self.ray_tracing_pipelines || self.ray_query
     }
-    /// True when mesh/task shader draws can be used.
+    /// True when mesh/task shader draws can be used: the adapter answers the
+    /// feature AND it is not a software rasterizer (whose experimental
+    /// codegen has crashed the process — see the `software_rasterizer`
+    /// field).
     pub fn mesh_shaded(&self) -> bool {
-        self.mesh_shaders
+        self.mesh_shaders && !self.software_rasterizer
     }
 }
 
@@ -377,6 +388,9 @@ impl Capabilities {
                 .contains(wgpu::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES),
             ray_query: features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
             mesh_shaders: features.contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER),
+            software_rasterizer: crate::render::backend::software_rasterizer(
+                &gpu.adapter.get_info().name,
+            ),
             compute: true,
             texture_compression_bc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
             texture_compression_astc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
@@ -409,6 +423,10 @@ mod tests {
         assert!(c.ray_traced());
         c.mesh_shaders = true;
         assert!(c.mesh_shaded());
+        // The software guard folds in: the same adapter advertising the
+        // feature claims nothing while it is a software rasterizer.
+        c.software_rasterizer = true;
+        assert!(!c.mesh_shaded());
     }
 
     #[test]

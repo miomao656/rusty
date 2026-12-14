@@ -14,7 +14,7 @@
 
 use rusty::asset::texture::TexId;
 use rusty::math::{Mat4, Vec3};
-use rusty::render::backend::{Camera, Gpu};
+use rusty::render::backend::{Camera, Gpu, software_rasterizer};
 use rusty::render::overlay::{Overlay, OverlayCmds};
 use rusty::render::renderer::{
     Draw, Material, PointLightGpu, Renderer, SceneView, SplatLayerTextures, SplatSpec,
@@ -55,18 +55,12 @@ fn brightness(bytes: &[u8]) -> u64 {
     bytes.iter().map(|b| *b as u64).sum()
 }
 
-/// Whether this adapter is a software (CPU) rasterizer.
-///
-/// CI runs the Vulkan backend on lavapipe, which wgpu reports under its
-/// llvmpipe driver name (measured on the Linux CI lavapipe runner:
-/// `llvmpipe (LLVM 15.0.6, 256 bits)`); swiftshader is the other software
-/// Vulkan ICD. A hardware adapter — Metal, or a discrete/integrated GPU on
-/// any backend — never carries these names, so this gates the pass-through
-/// tolerance below without touching the hardware path. (Matching the literal
-/// "lavapipe" alone would silently miss: the reported name is "llvmpipe".)
+/// Whether this adapter is a software (CPU) rasterizer — the shared pure
+/// detection ([`software_rasterizer`], the same fn the engine's caps fold
+/// and the mesh guard use), so this tolerance gate and the engine's degrade
+/// rule can never disagree about what "software" means.
 fn is_software_rasterizer(renderer: &Renderer) -> bool {
-    let name = renderer.gpu.adapter.get_info().name.to_lowercase();
-    name.contains("llvmpipe") || name.contains("lavapipe") || name.contains("swiftshader")
+    software_rasterizer(&renderer.gpu.adapter.get_info().name)
 }
 
 /// The pass-through assertion shared by the four intensity-0 / miss tests.
@@ -3183,6 +3177,7 @@ fn feature_fallbacks_and_capabilities() {
         ray_tracing_pipelines: true,
         ray_query: false,
         mesh_shaders: false,
+        software_rasterizer: false,
         compute: true,
         texture_compression_bc: false,
         texture_compression_astc: false,

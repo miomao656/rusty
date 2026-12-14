@@ -6,9 +6,12 @@
 //! The path is flag-gated (`Renderer::mesh_enabled`, off by default) and
 //! caps-relative: [`MeshPass::new`] returns `None` where the device lacks
 //! `EXPERIMENTAL_MESH_SHADER` (the backend requests it where the adapter
-//! answers it) or where the adapter's mesh-output limits are smaller than
-//! the shader's workgroup arrays, and the renderer then draws the scene
-//! through the untouched raster path — the degrade rule, no panics.
+//! answers it), where the adapter is a software rasterizer (lavapipe's LLVM
+//! aborted building this pipeline, CI run 49291790666 — the degrade rule
+//! beats "the caps happen to advertise it"), or where the adapter's
+//! mesh-output limits are smaller than the shader's workgroup arrays, and
+//! the renderer then draws the scene through the untouched raster path —
+//! the degrade rule, no panics.
 //!
 //! What rides where:
 //!
@@ -119,8 +122,10 @@ pub struct MeshPass {
 
 impl MeshPass {
     /// Build the path, or `None` where the device cannot run it: no
-    /// `EXPERIMENTAL_MESH_SHADER`, or mesh-output limits smaller than the
-    /// shader's workgroup arrays ([`PRIMS_PER_WG`] / [`MAX_VERTS`]).
+    /// `EXPERIMENTAL_MESH_SHADER`, a software-rasterizer adapter (the
+    /// shared `render::backend::software_rasterizer` detection), or
+    /// mesh-output limits smaller than the shader's workgroup arrays
+    /// ([`PRIMS_PER_WG`] / [`MAX_VERTS`]).
     pub fn new(
         gpu: &crate::render::backend::Gpu,
         global_layout: &wgpu::BindGroupLayout,
@@ -137,6 +142,14 @@ impl MeshPass {
             .features()
             .contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER)
         {
+            return None;
+        }
+        // The software-rasterizer guard: a software adapter never builds the
+        // mesh path even where its caps advertise the feature — lavapipe's
+        // LLVM codegen aborted on this pipeline (CI run 49291790666), and
+        // the degrade rule beats the caps. Shared with the caps fold
+        // (`Capabilities::software_rasterizer`) and the coverage tests' skip.
+        if crate::render::backend::software_rasterizer(&gpu.adapter.get_info().name) {
             return None;
         }
         let limits = device.limits();
