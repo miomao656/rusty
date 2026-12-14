@@ -415,6 +415,14 @@ pub struct GpuMesh {
     pub index_buffer: wgpu::Buffer,
     pub index_count: u32,
     pub bounds: Aabb,
+    /// CPU-side mirror of the uploaded triangle geometry, for the
+    /// renderer's ray-tracing path (`render::rt`) to build bottom-level
+    /// acceleration structures from. The vectors track what the GPU buffers
+    /// hold (the same capacity clip the uploads apply); a dynamic mesh is
+    /// empty until its caller uploads. Kept because the BLAS build is
+    /// CPU-side and the GPU buffers are not readable back cheaply.
+    pub cpu_positions: Vec<[f32; 3]>,
+    pub cpu_indices: Vec<u32>,
 }
 
 impl GpuMesh {
@@ -434,6 +442,8 @@ impl GpuMesh {
             index_buffer,
             index_count: mb.index_count(),
             bounds: mb.bounds(),
+            cpu_positions: mb.vertices.iter().map(|v| v.pos).collect(),
+            cpu_indices: mb.indices.clone(),
         }
     }
 
@@ -462,6 +472,8 @@ impl GpuMesh {
             index_buffer,
             index_count: 0,
             bounds: Aabb::empty(),
+            cpu_positions: Vec::new(),
+            cpu_indices: Vec::new(),
         }
     }
 
@@ -474,6 +486,10 @@ impl GpuMesh {
             return;
         }
         queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices[..n]));
+        // Keep the CPU mirror in step with what was uploaded.
+        self.cpu_positions.clear();
+        self.cpu_positions
+            .extend(vertices[..n].iter().map(|v| v.pos));
         // Keep `bounds` in step with what was uploaded. A dynamic mesh that
         // reports an empty box is invisible to the shadow frustum fit, so its
         // geometry casts nothing and nothing says so.
@@ -492,13 +508,19 @@ impl GpuMesh {
     }
 
     /// Rewrite the index buffer. Silently drops indices that do not fit.
-    pub fn update_indices(&self, queue: &wgpu::Queue, indices: &[u32]) {
+    ///
+    /// Takes `&mut self` because the CPU mirror of the geometry (for the
+    /// ray-tracing path's BLAS build) is rewritten with the upload.
+    pub fn update_indices(&mut self, queue: &wgpu::Queue, indices: &[u32]) {
         let capacity = self.index_buffer.size() / 4;
         let n = (indices.len() as u64).min(capacity) as usize;
         if n == 0 {
             return;
         }
         queue.write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&indices[..n]));
+        // Keep the CPU mirror in step with what was uploaded.
+        self.cpu_indices.clear();
+        self.cpu_indices.extend_from_slice(&indices[..n]);
     }
 
     /// Set how many indices are drawn.
@@ -862,6 +884,36 @@ mod dynamic_tests {
         assert!(mesh.vertex_capacity() <= 1);
         assert!(mesh.index_capacity() <= 1);
         assert_eq!(mesh.index_count, 0);
+    }
+
+    #[test]
+    fn cpu_geometry_mirrors_the_uploads() {
+        let (_gpu, device, queue) = device();
+        // A static mesh mirrors the builder's geometry at construction.
+        let mut mb = MeshBuilder::new();
+        mb.box_at(Vec3::ZERO, Vec3::ONE * 2.0);
+        let mesh = GpuMesh::new(&device, &mb);
+        assert_eq!(mesh.cpu_positions.len(), mb.vertices.len());
+        assert_eq!(mesh.cpu_indices, mb.indices);
+        // A dynamic mesh starts empty and mirrors each upload, clipped to
+        // what fits — the same clip the GPU write applies.
+        let mut dyn_mesh = GpuMesh::dynamic(&device, 4, 6);
+        assert!(dyn_mesh.cpu_positions.is_empty());
+        assert!(dyn_mesh.cpu_indices.is_empty());
+        let vertices: Vec<Vertex> = (0..10)
+            .map(|i| Vertex::plain(Vec3::new(i as f32, 0.0, 0.0), Vec3::Z))
+            .collect();
+        dyn_mesh.update_vertices(&queue, &vertices);
+        assert_eq!(dyn_mesh.cpu_positions.len(), 4, "clipped to capacity");
+        assert_eq!(dyn_mesh.cpu_positions[3], vertices[3].pos);
+        let indices: Vec<u32> = (0..10).collect();
+        dyn_mesh.update_indices(&queue, &indices);
+        assert_eq!(dyn_mesh.cpu_indices.len(), 6, "clipped to capacity");
+        // Empty writes are no-ops and leave the mirror alone.
+        dyn_mesh.update_vertices(&queue, &[]);
+        dyn_mesh.update_indices(&queue, &[]);
+        assert_eq!(dyn_mesh.cpu_positions.len(), 4);
+        assert_eq!(dyn_mesh.cpu_indices.len(), 6);
     }
 }
 

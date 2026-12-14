@@ -115,25 +115,55 @@ replaces the 16-light forward loop, un-clamped beyond it.
 Each is a few hundred lines after the foundation. The foundation itself is
 shared infrastructure — do it once, deliberately.
 
-### 5. RT / mesh-shader paths — largest lane, verify support first
+### 5. RT / mesh-shader paths — RT shipped renderer-side; GPU pipeline + mesh draws are the follow-ups
 
-The CPU references exist and are tested (the `raytracing` example, CPU TLAS
-build, `reflections=cpu_tlas` in the demo evidence). The GPU path needs a
-wgpu ray-tracing pipeline — **check wgpu 31's RT support status before
-committing to this lane**; it has historically been limited/experimental, and
-if it is upstream-blocked it joins the list below rather than becoming a
-local lane. Mesh-shader draws (`Feature::MeshShaders`) ride along or follow.
+**VERIFIED 2026-12-14 (Vulkan adapter, test environment):** RTX 5090 + NVIDIA 620.73.04 +
+Vulkan → the wgpu 31 adapter exposes `ray_tracing_pipelines=true`,
+`ray_query=true` and `mesh_shaders=true`, and the `raytracing` example runs
+its ray-traced path end-to-end there. The renderer-side integration shipped
+the same turn: `render::rt` builds the frame's acceleration structures from
+the draws' meshes (CPU-side BLAS/TLAS, cached per geometry) and evaluates
+ray-traced shadow occlusion and reflection hits against them — the example's
+path, generalised — behind `Renderer::rt_enabled` (off by default, so frames
+stay byte-identical) and the gate; `Feature::RayTracing` and
+`Feature::RayQuery` flipped to implemented with the gate lists moving the
+same turn. The report is evidence/stats — the pixels always come from the
+raster forward pass; a CPU-only adapter reports the features inactive and
+resolves the SSR fallback. Note: the Metal adapter (Apple M1 Max,
+wgpu 31) answers `ray_query=true` and `mesh_shaders=true` (with
+`ray_tracing_pipelines=false`), so the gate reports RayTracing/RayQuery
+**active** here and the CPU-side path runs on Metal too — the earlier
+"Metal is raster-fallback-only" assumption does not hold on the test environment.
+
+**Mesh-shader API check (this card, in the vendored wgpu 31.0.1 source):**
+the P8 note below was wrong — wgpu 31.0.1 **does** expose a mesh-shading
+pipeline API: `Device::create_mesh_pipeline(&MeshPipelineDescriptor)`
+(wgpu-31.0.1/src/api/device.rs:289), `RenderPass::draw_mesh_tasks*`
+(render_pass.rs:277+) and `Features::EXPERIMENTAL_MESH_SHADER`
+(wgpu-types features.rs:1026). Mesh-shader draws are renderer work, not an
+upstream block: `Feature::MeshShaders` stays unimplemented until the
+renderer integrates the API — the follow-up card.
+
+The remaining GPU lane: the wgpu GPU ray-tracing pipeline
+(`create_ray_tracing_pipeline` + `create_blas`/`create_tlas` + trace-rays
+dispatch; `EXPERIMENTAL_RAY_TRACING_PIPELINES`, wgpu-types features.rs:688,
+backend path in wgpu-hal's **Vulkan** adapter/device) and mesh-shader draws.
+Both are experimental and unverifiable on the Metal adapter, so they
+stay follow-up cards rather than shipping as uncovered code here.
 
 **VERIFIED 2026-12-13 (P8, in the vendored wgpu 31.0.1 source):** RT is
 `EXPERIMENTAL_RAY_TRACING_PIPELINES` (wgpu-types features.rs:688) with the
 backend path in wgpu-hal's **Vulkan** adapter/device (`VK_KHR_ray_tracing_
 pipeline`); the Metal backend imports `MTLAccelerationStructure` but the
 feature is experimental and off on this device — the `raytracing` example's
-`raster-fallback` evidence is the proof. **Mesh shaders do not exist in
+`raster-fallback` evidence is the proof. ~~**Mesh shaders do not exist in
 wgpu 31 at all** (no `mesh_shader`/`task_shader` surface anywhere in
-wgpu-types or wgpu-hal). Verdict: both stay upstream-blocked here; the gate
-keeps RayTracing/RayQuery/MeshShaders unimplemented and honest. Re-verify on
-a Vulkan driver (Linux/Windows) before ever flipping them.
+wgpu-types or wgpu-hal).~~ **(Superseded 2026-12-14: the mesh-shader API
+exists in wgpu 31.0.1 — see the check above; the P8 sweep missed
+wgpu-core's `create_mesh_pipeline` surface.)** Verdict at the time: both
+stay upstream-blocked here; the gate keeps RayTracing/RayQuery/MeshShaders
+unimplemented and honest. Re-verify on a Vulkan driver (Linux/Windows)
+before ever flipping them.
 
 ---
 
@@ -207,7 +237,9 @@ Slots in anywhere — it is mechanical, not creative.
 ## Recommended order
 
 1. **Compute foundation → particles → skinning → culling → clustered lighting — all shipped.**
-2. **RT / mesh shaders** — verify wgpu 31 RT support first.
+2. **RT / mesh shaders** — renderer-side RT shipped 2026-12-14 (§5); the
+   wgpu GPU RT pipeline + mesh-shader draws (API verified present) are the
+   follow-up lane.
 3. **Seam refactor** — anywhere; mechanical.
 
 (SSAO, SSR and TAA have all shipped — see the lanes above.)

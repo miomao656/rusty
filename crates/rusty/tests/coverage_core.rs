@@ -3423,15 +3423,17 @@ fn features_can_be_turned_on_and_off_through_the_engine() {
     assert!(!e.feature_active(Feature::Bloom));
     e.set_feature(Feature::Bloom, true);
     assert!(e.feature_active(Feature::Bloom));
-    // Ray tracing: the gate reports the adapter's answer under `supported`,
-    // but the renderer does not implement it, so it is never active — in
-    // either setting.
+    // Ray tracing: the renderer ships the path (implemented), so the gate
+    // reports it active exactly where the adapter supports it — the macOS
+    // Metal adapter answers ray_query=true, a CPU-only adapter answers
+    // nothing. The assertion follows the adapter's answer, not a hardcoded
+    // one, so it holds on every machine.
+    let rt_supported = e.caps.ray_traced();
+    assert_eq!(e.feature_active(Feature::RayTracing), rt_supported);
+    e.set_feature(Feature::RayTracing, false);
     assert!(!e.feature_active(Feature::RayTracing));
     e.set_feature(Feature::RayTracing, true);
-    assert!(
-        !e.feature_active(Feature::RayTracing),
-        "unimplemented features stay inactive"
-    );
+    assert_eq!(e.feature_active(Feature::RayTracing), rt_supported);
     e.set_feature(Feature::RayTracing, false);
     assert!(!e.feature_active(Feature::RayTracing));
     // The gate reports every feature with its support and active flags.
@@ -3722,8 +3724,11 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
     let full = FeatureGate::new(rich.clone());
     assert!(full.supported(Feature::RayTracing));
     assert!(full.supported(Feature::MeshShaders));
-    // The hardware has them; the renderer does not implement those paths.
-    assert!(!full.active(Feature::RayTracing));
+    // The hardware has them. Ray tracing and ray queries ship (the
+    // renderer-side acceleration-structure path), so the gate claims them;
+    // mesh shaders stay unimplemented — the wgpu 31 API is verified present,
+    // the renderer integration is the follow-up card.
+    assert!(full.active(Feature::RayTracing));
     assert!(!full.active(Feature::MeshShaders));
     // Every implemented feature is active on capable hardware.
     assert_eq!(
@@ -3735,8 +3740,9 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
             .count()
     );
 
-    // set moves the user's choice; an unimplemented feature stays inactive in
-    // both directions while the hardware still reports support.
+    // set moves the user's choice; an implemented feature toggles in both
+    // directions, and an unimplemented one stays inactive while the hardware
+    // still reports support.
     let mut gate = FeatureGate::new(rich.clone());
     gate.set(Feature::RayTracing, false);
     assert!(
@@ -3747,7 +3753,12 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
     assert!(!gate.wants_but_unsupported(Feature::RayTracing));
     gate.set(Feature::RayTracing, true);
     assert!(
-        !gate.active(Feature::RayTracing),
+        gate.active(Feature::RayTracing),
+        "implemented and supported, so active"
+    );
+    gate.set(Feature::MeshShaders, true);
+    assert!(
+        !gate.active(Feature::MeshShaders),
         "not implemented, so never active"
     );
     // An implemented feature toggles in both directions.
@@ -3816,9 +3827,19 @@ fn the_feature_gate_reports_lists_and_fallbacks() {
     assert_eq!(active, expected);
 
     // fallback_for is None while the feature is active, and names the
-    // substitute when it is not. RayTracing is never active (unimplemented),
-    // so it always resolves to its fallback — SSR, which ships.
-    assert_eq!(gate.fallback_for(Feature::RayTracing), Some(Feature::Ssr));
+    // substitute when it is not. RayTracing ships, so on the rich gate it is
+    // active and needs no fallback; a gate without ray-tracing support still
+    // resolves it to SSR, which ships.
+    assert_eq!(gate.fallback_for(Feature::RayTracing), None);
+    let poor_rt = FeatureGate::new(Capabilities {
+        compute: true,
+        ..Default::default()
+    });
+    assert!(!poor_rt.active(Feature::RayTracing));
+    assert_eq!(
+        poor_rt.fallback_for(Feature::RayTracing),
+        Some(Feature::Ssr)
+    );
     assert_eq!(Feature::RayTracing.fallback(), Some(Feature::Ssr));
     assert_eq!(Feature::GpuSkinning.fallback(), None);
     assert_eq!(Feature::Bloom.fallback(), None);

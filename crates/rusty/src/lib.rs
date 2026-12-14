@@ -23,10 +23,14 @@
 //!   driven by a single-sample depth pre-pass — a velocity-buffer temporal
 //!   resolve (per-frame sub-pixel jitter, motion-vector reprojection with a
 //!   neighborhood clamp and history accumulation) — and an FXAA
-//!   edge-antialiasing resolve. CPU
-//!   reference implementations of the cluster grid, meshlet clustering and
-//!   ray-traced shadows/reflections exist and are tested, but they are
-//!   diagnostics, not the render path. The compute foundation
+//!   edge-antialiasing resolve. Ray-traced shadows/reflections ship on the
+//!   renderer-side path ([`render::rt`]: CPU-side BLAS/TLAS built from the
+//!   frame's meshes + trace evaluation, behind `Renderer::rt_enabled` and
+//!   the feature gate; the pixels come from the raster forward pass, and a
+//!   CPU-only adapter reports the features inactive). CPU reference
+//!   implementations of the cluster grid and meshlet clustering exist and
+//!   are tested, but they are diagnostics, not the render path. The compute
+//!   foundation
 //!   ([`render::compute`]), the GPU particle simulation
 //!   ([`render::particles::GpuSim`], proven slot-for-slot against the CPU
 //!   reference), GPU skinning ([`render::anim::GpuSkin`], proven component
