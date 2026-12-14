@@ -21,7 +21,7 @@ the CI-fix commit; the open-cards campaign landed 2026-12-13/14: rename,
 rapier slope, ssao hoist, instancing, audio mute, editor determinism,
 composition pose, poly trees, draw compaction, seam wiring — each gated on a
 full verify), tree clean, `./verify.sh` → **21/21 PASS** (rusty line coverage
-98.67%, editor 95.51%, 1055 tests, fmt + clippy `-D warnings` clean). Rule 7:
+96.55%, editor 95.08%, 1087 tests, fmt + clippy `-D warnings` clean). Rule 7:
 validation runs before the push, not after.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -134,17 +134,16 @@ gates under `xvfb-run` with lavapipe; it does **not** wipe
 - **`Renderer::scene_view` is a stub** (empty view, fixed sun/fog). Real
   consumers build their own `SceneView` and call `Engine::render_view`.
 - **Feature system:** every optional technology is a `Feature` variant behind
-  `FeatureGate` (`render/features.rs`). Implemented today (18): Bloom,
+  `FeatureGate` (`render/features.rs`). Implemented today (19): Bloom,
   Exposure, Fxaa, Dof, Ssao, Ssr, Taa, GpuParticles, GpuSkinning,
   GpuCulling, ClusteredLighting, HotReload, Physics, Audio, GltfImport,
-  Overlay, RayTracing, RayQuery — the last two ship a CPU-side RT path
-  (`render::rt`, BLAS/TLAS + evaluate) gated caps-relative: active only
-  where the adapter answers `ray_query` (the Metal adapter does; lavapipe CI
-  does not and takes the SSR fallback). Unimplemented (1): MeshShaders —
-  wgpu 31 DOES expose a mesh-shading pipeline API (`create_mesh_pipeline`,
-  `draw_mesh_tasks*`, `Features::EXPERIMENTAL_MESH_SHADER`); GPU RT
-  pipeline + mesh-shader draws are the follow-up lane, names recorded in
-  `docs/deferred-work.md` §5.
+  Overlay, RayTracing, RayQuery, MeshShaders — RT ships CPU-side
+  (`render::rt`) plus a GPU pipeline (`render::gpu_rt`, wgpu BLAS/TLAS +
+  ray-tracing pass) both caps-relative: active only where the adapter
+  answers the feature (the Metal adapter answers ray_query but not RT
+  pipelines; Vulkan adapter's Vulkan answers both; lavapipe CI takes the raster/SSR
+  fallback). MeshShaders ships `render::meshpass` (task+mesh stages,
+  pixel-identical to raster on Metal). Unimplemented (0).
   The CPU references (cluster grid, meshlets, CPU ray traces, CPU particles)
   are **diagnostics, not the rendering path** — except where a GPU path is
   proven ≡ them (particles, skinning, cull, light grid). Compute since P7a
@@ -274,11 +273,12 @@ GPU particles/skinning/culling/clustered lighting); what remains:
    the residual closed; editor had no physics uses; what remains rapier-shaped
    is example-internal and documented at each site). The deeper trait-object
    refactor in `docs/deferred-work.md` §seam story stays open as recorded.
-2. **RT / mesh shaders** — CPU RT path **SHIPPED** (rt-card: `render::rt` +
-   gate flip, caps-relative; Vulkan adapter's RTX 5090/Vulkan verified RT + mesh-shader
-   support end-to-end, and the Metal adapter answers `ray_query=true`).
-   Follow-ups: wgpu GPU RT pipeline + mesh-shader draws (API names in
-   `docs/deferred-work.md` §5).
+2. ~~RT / mesh shaders~~ **SHIPPED** — CPU RT path (`render::rt`), GPU RT
+   pipeline (`render::gpu_rt`, proven on Vulkan adapter's RTX 5090/Vulkan with exact
+   CPU↔GPU count agreement), mesh-shader draws (`render::meshpass`,
+   pixel-identical to raster on Metal). All caps-relative; raster/SSR
+   degrade where unsupported. Residual open item: F5 scratch-dir per-process
+   hardening (ledger).
 3. ~~ssao.wgsl latent derivative pattern~~ **hoisted** (same UB class as the
    SSR fix; derivatives now in uniform control flow; the horizon-band boundary
    pixels change ≤15/255 as the SSR fix's did — interior bit-identical,
