@@ -16,10 +16,13 @@ CC0 content with credits — `assets/models/` (glb packs) and `assets/textures/`
 (PBR terrain) — each with its own `CREDITS.md`, and every seam degrades to the
 procedural path without them (`docs/subsystems.md`).
 
-**Current state (verified):** `main` == `origin/main` == `627ad19` (the
-campaign branch `perf/frame-assembly` merged fast-forward and pushed on user
-approval, 2026-12-13), tree clean, `./verify.sh` → **21/21 PASS** (rusty line
-coverage 98.87%, editor 95.52%, 1026 tests, fmt + clippy `-D warnings` clean).
+**Current state (verified):** `main` is **16 commits ahead of `origin/main`**
+(`627ad19`; the open-cards campaign landed 2026-12-13/14: rename, rapier
+slope, ssao hoist, instancing, audio mute, editor determinism, composition
+pose, poly trees, draw compaction, seam wiring — each gated on a full
+verify), tree clean, `./verify.sh` → **21/21 PASS** (rusty line coverage
+98.67%, editor 95.51%, 1055 tests, fmt + clippy `-D warnings` clean). Push
+awaits user approval.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
 offscreen render + PNG capture, `rusty::vegetation` with wind sway, and the
