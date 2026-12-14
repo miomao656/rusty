@@ -61,8 +61,9 @@ fn plugin_registrations_reach_the_engine_and_run() {
     engine.simulate(1.0 / 60.0);
     assert_eq!(counters.ticks.load(Ordering::SeqCst), 1);
 
-    // …and the pass runs through the public run_passes seam (the frame path
-    // does not consult registered passes — documented seam status).
+    // …and the pass runs through the public run_passes seam, which still
+    // drives passes directly (the frame path also runs them — that is what
+    // coverage_seams.rs pins; this test drives the seam without a frame).
     let camera = BackendCamera::new(Vec3::ZERO, 0.0, 0.0, 1.0);
     let view_proj = camera.view_proj();
     let mut scratch = Vec::new();
@@ -76,6 +77,7 @@ fn plugin_registrations_reach_the_engine_and_run() {
         name: "frame",
         headless: true,
         scratch: &mut scratch,
+        render: None,
     };
     engine.renderer.run_passes(&mut ctx);
     assert_eq!(counters.pass_runs.load(Ordering::SeqCst), 1);

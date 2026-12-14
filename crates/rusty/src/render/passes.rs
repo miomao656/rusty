@@ -5,11 +5,13 @@
 //! graph it sits; [`order_passes`] topologically orders the declared passes
 //! and reports a cycle by name.
 //!
-//! STATUS: this seam is not yet wired into the frame. `Renderer::run_passes`
-//! exists but has no caller in the render path, and [`PassContext`] carries
-//! no device, queue or encoder — a registered pass could not draw even if it
-//! ran. Until that lands, the built-in passes are the only ones that run, and
-//! adding a technique is not "one file and one `add_pass` call".
+//! STATUS: wired. `Renderer::render` runs the registered passes at their
+//! declared stage boundaries (stage rank first, registration order within a
+//! stage) through [`run_passes_at_stage`], and [`PassContext::render`] carries
+//! the frame's device, queue, encoder and final target — a pass can draw.
+//! [`crate::render::renderer::Renderer::run_passes`] remains for driving
+//! passes directly (its context carries no GPU resources). With no pass
+//! registered the frame path does no extra work and stays byte-identical.
 
 use crate::math::{Mat4, Vec2};
 
@@ -56,6 +58,34 @@ pub enum PassTarget {
     Swapchain,
 }
 
+/// The GPU resources a pass needs to draw this frame, built by the renderer
+/// at each stage boundary. A pass that needs nothing ignores it (the field is
+/// `Option` on [`PassContext`] so a directly-driven context —
+/// [`crate::render::renderer::Renderer::run_passes`] — can carry none).
+///
+/// The encoder is the frame's command encoder at the boundary for the
+/// pre-submit stages (`Shadow`..`Screen`), and a dedicated encoder for the
+/// post-submit stages (`Present`, `Overlay`), which the renderer submits
+/// after the frame encoder. `target` is always the final frame target — the
+/// swapchain texture windowed, the offscreen target headless — so a pass
+/// draws on top of everything drawn before it.
+pub struct PassRender<'a> {
+    /// The frame's device.
+    pub device: &'a wgpu::Device,
+    /// The frame's queue.
+    pub queue: &'a wgpu::Queue,
+    /// The frame's command encoder, at this stage's boundary.
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The final frame target (swapchain or offscreen view).
+    pub target: &'a wgpu::TextureView,
+    /// The target's pixel format — a pipeline's color format must match it.
+    pub target_format: wgpu::TextureFormat,
+    /// The target's width in pixels.
+    pub width: u32,
+    /// The target's height in pixels.
+    pub height: u32,
+}
+
 /// Everything a pass is given when it runs.
 ///
 /// The renderer fills this in; a pass reads what it declared and writes what it
@@ -79,6 +109,28 @@ pub struct PassContext<'a> {
     pub headless: bool,
     /// Scratch space a pass may reuse across frames without allocating.
     pub scratch: &'a mut Vec<u8>,
+    /// The frame's GPU resources, when the pass runs inside the frame path.
+    /// `None` for a context built by a direct [`Renderer::run_passes`] driver.
+    pub render: Option<PassRender<'a>>,
+}
+
+/// Run every enabled pass that declares `stage`, in registration order
+/// (the slice's own order — stage ties break by declaration). The frame path
+/// calls this at each stage boundary; [`Renderer::run_passes`] calls it once
+/// per stage over the whole list.
+pub fn run_passes_at_stage(
+    passes: &mut [Box<dyn RenderPass>],
+    stage: PassStage,
+    ctx: &mut PassContext,
+) {
+    let order: Vec<usize> = (0..passes.len())
+        .filter(|i| passes[*i].stage() == stage)
+        .collect();
+    for i in order {
+        if passes[i].enabled() {
+            passes[i].execute(ctx);
+        }
+    }
 }
 
 /// One rendering technique.
@@ -306,11 +358,113 @@ mod tests {
             name: "null",
             headless: true,
             scratch: &mut Vec::new(),
+            render: None,
         };
         p.execute(&mut ctx);
         p.execute(&mut ctx);
         assert_eq!(p.runs.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert_eq!(ctx.name, "null");
+        assert!(ctx.render.is_none());
+    }
+
+    /// The frame path's stage dispatcher: only the passes declaring the stage
+    /// run, in registration order; disabled passes are skipped.
+    #[test]
+    fn run_passes_at_stage_runs_only_the_matching_stage_in_order() {
+        struct Counting {
+            name: &'static str,
+            stage: PassStage,
+            runs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl RenderPass for Counting {
+            fn name(&self) -> &'static str {
+                self.name
+            }
+            fn stage(&self) -> PassStage {
+                self.stage
+            }
+            fn inputs(&self) -> &[String] {
+                &[]
+            }
+            fn outputs(&self) -> &[String] {
+                &[]
+            }
+            fn execute(&mut self, _ctx: &mut PassContext) {
+                self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        struct Off;
+        impl RenderPass for Off {
+            fn name(&self) -> &'static str {
+                "off"
+            }
+            fn stage(&self) -> PassStage {
+                PassStage::Screen
+            }
+            fn inputs(&self) -> &[String] {
+                &[]
+            }
+            fn outputs(&self) -> &[String] {
+                &[]
+            }
+            fn execute(&mut self, _ctx: &mut PassContext) {
+                panic!("a disabled pass must not run");
+            }
+            fn enabled(&self) -> bool {
+                false
+            }
+        }
+        let b = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let a = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let screen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut passes: Vec<Box<dyn RenderPass>> = vec![
+            Box::new(Counting {
+                name: "overlay_b",
+                stage: PassStage::Overlay,
+                runs: std::sync::Arc::clone(&b),
+            }),
+            Box::new(Counting {
+                name: "screen",
+                stage: PassStage::Screen,
+                runs: std::sync::Arc::clone(&screen),
+            }),
+            Box::new(Counting {
+                name: "overlay_a",
+                stage: PassStage::Overlay,
+                runs: std::sync::Arc::clone(&a),
+            }),
+            Box::new(Off),
+        ];
+        let mut scratch = Vec::new();
+        let mut ctx = PassContext {
+            time: 0.0,
+            frame: 0,
+            camera: crate::render::backend::Camera::new(crate::math::Vec3::ZERO, 0.0, 0.0, 1.0),
+            view_proj: Mat4::IDENTITY,
+            inv_view_proj: Mat4::IDENTITY,
+            screen: Vec2::new(64.0, 48.0),
+            name: "frame",
+            headless: true,
+            scratch: &mut scratch,
+            render: None,
+        };
+        run_passes_at_stage(&mut passes, PassStage::Overlay, &mut ctx);
+        assert_eq!(a.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(b.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(screen.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // The Screen stage runs its enabled pass; `Off` is disabled and its
+        // execute panics — no panic proves it was skipped.
+        run_passes_at_stage(&mut passes, PassStage::Screen, &mut ctx);
+        assert_eq!(
+            screen.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the enabled Screen pass ran"
+        );
+        assert_eq!(
+            a.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "other stages untouched"
+        );
     }
 
     #[test]

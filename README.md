@@ -117,10 +117,10 @@ toggle, scale slider — on the ESC menu's Quality page.
 
 The capability gate (`render::features`) reports what the hardware supports and
 what the engine actually ships (`Feature::implemented`), so "active" always
-means "runs". The render graph's ordering machinery (`order_passes`,
-`run_passes`) exists and is tested, but the frame path does not consult
-registered passes yet — `docs/architecture.md` carries the per-seam status
-table.
+means "runs". The frame path consults the extension seams: registered
+`RenderPass`es run at their declared stage boundaries, and a set
+`PhysicsBackend`/`AudioBackend` dispatches the simulation step and play/mute —
+`docs/architecture.md` carries the per-seam status table.
 
 **Physics** — rapier3d rigid bodies, colliders, ray and shape casts, and a
 character controller with step-up and slide. The engine's own convex brush

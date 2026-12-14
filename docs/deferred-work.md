@@ -144,6 +144,12 @@ a Vulkan driver (Linux/Windows) before ever flipping them.
 them (`docs/architecture.md` marks each seam's status; the CHANGELOG records
 it). The review's recommendation #6 was "wire it or remove it."
 
+**WIRED 2026-12-14 (SR1):** `PassContext.render` + `run_passes_at_stage` run
+registered passes at six stage boundaries; physics dispatches at
+`Engine::simulate`'s sole call site; audio via `Engine::play_sfx`/`mute`;
+plugin_demo's pass runs in the frame path. Residual divergence risk stands:
+direct `engine.physics` uses (demo body counts, editor) bypass a set backend.
+
 **Why this is a lane, not a tweak:** the traits are wide — `PhysicsBackend`
 ~20 methods, `AudioBackend` ~12 — and the engine talks to the *concrete*
 worlds at many sites (the demo queries body/collider counts, raycasts; the

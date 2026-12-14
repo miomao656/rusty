@@ -115,12 +115,12 @@ gates under `xvfb-run` with lavapipe; it does **not** wipe
   `render/` (19 submodules + `shaders/`), `physics/`, `audio/`, `math/`,
   `settings.rs`, `reflect.rs`, `jobs.rs`, `time.rs`, `input.rs`, `rng.rs`.
 - **Seams — know which are live:** `Plugin`, `AssetLoader`, `SceneFormat`
-  dispatch. `RenderPass`, `PhysicsBackend`, `AudioBackend` are **stored but
-  never consulted by the frame path** (`run_passes` has test-only callers;
-  `PassContext` carries no device/queue/encoder; the engine talks to concrete
-  `RapierWorld`/cpal mixer). Wiring them is the "seam story" lane — a
-  mechanical engine-wide refactor, recorded in `docs/deferred-work.md`. Do not
-  add features to a dead seam.
+  dispatch. `RenderPass` now runs in-frame at six stage boundaries
+  (`PassContext.render` + `run_passes_at_stage`), and `PhysicsBackend` /
+  `AudioBackend` dispatch when set (`Engine::simulate`; `Engine::play_sfx` /
+  `mute`) — SR1, 2026-12-14. Unset ⇒ the built-in `RapierWorld`/cpal mixer
+  paths, byte-identical. Residual: direct `engine.physics` uses (demo body
+  counts, editor) bypass a set backend.
 - **`Renderer::scene_view` is a stub** (empty view, fixed sun/fog). Real
   consumers build their own `SceneView` and call `Engine::render_view`.
 - **Feature system:** every optional technology is a `Feature` variant behind
@@ -253,8 +253,12 @@ degrades to empty on a bad/foreign blob). Serialize with
 2026-12-13 the GPU lane is shipped (SSAO, SSR, TAA, compute foundation,
 GPU particles/skinning/culling/clustered lighting); what remains:
 
-1. **Seam refactor** (RenderPass/Physics/Audio dispatch) — mechanical, not
-   creative; the three dead seams stay dead until wired.
+1. ~~Seam refactor~~ **WIRED** (SR1: `PassContext.render` + `run_passes_at_stage`
+   at six stage boundaries; physics dispatch at its sole `Engine::simulate`
+   call site; audio via `Engine::play_sfx`/`mute`; plugin_demo's pass runs in
+   the frame path now). Residual: direct `engine.physics` uses (demo body
+   counts, editor) bypass a set backend — the divergence risk
+   `docs/deferred-work.md` §seam story still names.
 2. **RT / mesh shaders** — upstream-blocked on wgpu 31 here (verified in
    source: RT experimental + Vulkan-only; mesh shaders absent); re-verify on
    a Vulkan driver before ever flipping the gate.

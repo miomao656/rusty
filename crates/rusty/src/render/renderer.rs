@@ -13,6 +13,11 @@
 //! 5. bloom extract + blur + ACES composite (+ FXAA resolve) into the
 //!    swapchain.
 //!
+//! Plugin-registered [`crate::render::passes::RenderPass`]es run at their
+//! declared stage boundaries inside this sequence (stage rank, then
+//! registration order within a stage); with none registered the sequence is
+//! exactly the built-in one.
+//!
 //! The HUD is drawn afterwards by [`crate::render::overlay`].
 
 use crate::asset::texture::{TexId, TextureData};
@@ -1037,8 +1042,14 @@ pub struct Renderer {
     /// The post bind-group layout, created once. It is immutable; rebuilding
     /// it on every resize re-created an identical object.
     pub post_layout: wgpu::BindGroupLayout,
-    /// Plugin-registered render passes, run after the built-in ones.
+    /// Plugin-registered render passes. The frame path runs them at their
+    /// declared stage boundaries ([`Renderer::render`]); [`Renderer::run_passes`]
+    /// drives them directly with a context that carries no GPU resources.
     pub passes: Vec<Box<dyn crate::render::passes::RenderPass>>,
+    /// The frame number handed to registered passes ([`crate::render::passes::PassContext::frame`]).
+    pass_frame: u64,
+    /// Scratch space the registered passes share within one frame.
+    pass_scratch: Vec<u8>,
     /// The serialized pipeline cache every pipeline was created through,
     /// or `None` when the device lacks the PIPELINE_CACHE feature.
     pub pipeline_cache: Option<wgpu::PipelineCache>,
@@ -2940,6 +2951,8 @@ impl Renderer {
             offscreen_view_cached: None,
             post_layout,
             passes: Vec::new(),
+            pass_frame: 0,
+            pass_scratch: Vec::new(),
             pipeline_cache,
             exposure: 1.1,
             bloom_threshold: 0.85,
@@ -4409,6 +4422,19 @@ impl Renderer {
             label: Some("frame encoder"),
         });
 
+        // Registered passes at their stage boundaries: no pass declared for a
+        // stage ⇒ the boundary is a no-op, and with no pass registered at all
+        // the frame is exactly the built-in sequence (byte-identical).
+        if let Some(t) = target {
+            self.run_registered_at(
+                crate::render::passes::PassStage::Shadow,
+                &mut encoder,
+                t,
+                view,
+                vp,
+            );
+        }
+
         // ---- GPU culling (knobs, default off) ------------------------------
         // The cull compute runs before the scene pass: per-draw world AABBs
         // against the six frustum planes. Fixed-slot mode (compaction off):
@@ -4652,6 +4678,18 @@ impl Renderer {
             bytemuck::cast_slice(&self.velocity_scratch),
         );
 
+        // Sky boundary: everything before the sky draw has run; a Sky-stage
+        // pass draws under the sky and the scene.
+        if let Some(t) = target {
+            self.run_registered_at(
+                crate::render::passes::PassStage::Sky,
+                &mut encoder,
+                t,
+                view,
+                vp,
+            );
+        }
+
         // ---- pass 2: sky then scene into the MSAA target, one pass ----------
         {
             // The sky writes no depth and draws first, so sky and scene share
@@ -4807,6 +4845,18 @@ impl Renderer {
                 pass.draw_indexed(0..mesh.index_count, 0, 0..inst.count);
             }
             self.instanced_queue.clear();
+        }
+
+        // Scene boundary: the MSAA scene has resolved; registered passes see
+        // the lit geometry.
+        if let Some(t) = target {
+            self.run_registered_at(
+                crate::render::passes::PassStage::Scene,
+                &mut encoder,
+                t,
+                view,
+                vp,
+            );
         }
 
         // The post chain's input flips with the SSR/SSAO/DoF/TAA toggles;
@@ -4990,6 +5040,18 @@ impl Renderer {
             self.taa_frame += 1;
         }
 
+        // Lighting boundary: the screen-space lighting effects (DoF/SSAO/SSR/
+        // TAA) have run; registered passes see the accumulated screen.
+        if let Some(t) = target {
+            self.run_registered_at(
+                crate::render::passes::PassStage::Lighting,
+                &mut encoder,
+                t,
+                view,
+                vp,
+            );
+        }
+
         // ---- pass 3: bloom + composite -------------------------------------
         {
             let post_uniform = PostUniform {
@@ -5146,8 +5208,47 @@ impl Renderer {
                 pass.set_bind_group(0, &self.fxaa_bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
+            // Screen boundary: the whole post chain is done; registered passes
+            // draw on the finished screen before the frame submits.
+            if let Some(t) = target {
+                self.run_registered_at(
+                    crate::render::passes::PassStage::Screen,
+                    &mut encoder,
+                    t,
+                    view,
+                    vp,
+                );
+            }
             queue.submit([encoder.finish()]);
         }
+
+        // The post-submit stages (Present, Overlay) run on their own encoder:
+        // the frame encoder is finished and submitted above, and these passes
+        // draw on top of the finished frame. The engine's HUD overlay is drawn
+        // after all of it, by the caller (`Engine::render_view_with_overlay`).
+        if !self.passes.is_empty()
+            && let Some(t) = target
+        {
+            let mut pass_encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("plugin passes"),
+            });
+            self.run_registered_at(
+                crate::render::passes::PassStage::Present,
+                &mut pass_encoder,
+                t,
+                view,
+                vp,
+            );
+            self.run_registered_at(
+                crate::render::passes::PassStage::Overlay,
+                &mut pass_encoder,
+                t,
+                view,
+                vp,
+            );
+            queue.submit([pass_encoder.finish()]);
+        }
+        self.pass_frame += 1;
 
         // State the next frame's velocity and jitter read: the jittered
         // projection the velocity reprojection reprojects through, the frame
@@ -5189,10 +5290,58 @@ pub fn debug_vertex(pos: Vec3, normal: Vec3) -> Vertex {
 }
 
 impl Renderer {
-    /// Register a render pass. Passes run in stage order after the built-in
-    /// passes, and a plugin can add as many as it likes.
+    /// Register a render pass. The frame path runs registered passes at their
+    /// declared stage boundaries ([`Renderer::render`]: stage rank, then
+    /// registration order within a stage), and a plugin can add as many as it
+    /// likes. [`Renderer::run_passes`] remains for driving them directly.
     pub fn add_pass(&mut self, pass: Box<dyn crate::render::passes::RenderPass>) {
         self.passes.push(pass);
+    }
+
+    /// Run the registered passes that declare `stage`, in registration order,
+    /// with a context carrying the frame's GPU resources ([`crate::render::passes::PassRender`]).
+    /// The encoder is the frame's at the pre-submit boundaries; the caller
+    /// supplies a dedicated one for the post-submit stages. A stage no pass
+    /// declares is a no-op — the common case with no plugins, which keeps the
+    /// frame byte-identical.
+    fn run_registered_at(
+        &mut self,
+        stage: crate::render::passes::PassStage,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        view: &SceneView,
+        vp: Mat4,
+    ) {
+        if !self.passes.iter().any(|p| p.stage() == stage) {
+            return;
+        }
+        let device = self.gpu.device.clone();
+        let queue = self.gpu.queue.clone();
+        let headless = self.gpu.surface.is_none();
+        let target_format = self.gpu.surface_format;
+        let (w, h) = (self.size.width, self.size.height);
+        let passes = &mut self.passes;
+        let mut ctx = crate::render::passes::PassContext {
+            time: view.time,
+            frame: self.pass_frame,
+            camera: view.camera,
+            view_proj: vp,
+            inv_view_proj: vp.inverse(),
+            screen: Vec2::new(w as f32, h as f32),
+            name: "frame",
+            headless,
+            scratch: &mut self.pass_scratch,
+            render: Some(crate::render::passes::PassRender {
+                device: &device,
+                queue: &queue,
+                encoder: &mut *encoder,
+                target,
+                target_format,
+                width: w,
+                height: h,
+            }),
+        };
+        crate::render::passes::run_passes_at_stage(passes, stage, &mut ctx);
     }
 
     /// Every registered pass name, in registration order.

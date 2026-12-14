@@ -7,6 +7,29 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **The three stored-but-dead seams now dispatch** (the seam-story card).
+  `RenderPass`: `Renderer::render` runs registered passes at their declared
+  stage boundaries — Shadow before the shadow map, Sky before the sky draw,
+  Scene after the MSAA scene resolves, Lighting after the screen-space chain,
+  Screen after the post chain and before the frame submits, Present/Overlay
+  after the submit on their own encoder — stage rank first, registration order
+  within a stage, disabled passes skipped. `PassContext` gains `render:
+  Option<PassRender>`, carrying the frame's device, queue, encoder, final
+  target view, format and size, so a pass can draw; `run_passes` keeps its
+  signature for direct drivers (its context carries no GPU resources).
+  `PhysicsBackend`: `Engine::simulate` steps the set backend and bypasses the
+  built-in rapier world; unset ⇒ the built-in path unchanged. `AudioBackend`:
+  new `Engine::play_sfx`/`Engine::mute` route to the set backend, else the
+  built-in mixer (windowed engines) or silence (offscreen, AU1). No pass
+  registered and no backend set ⇒ every frame byte-identical to the built-in
+  sequence. `plugin_demo`'s registered pass now runs in-frame (its manual
+  `run_passes` driver is gone; the evidence counts in-frame runs). Tests:
+  `tests/coverage_seams.rs` (`registered_pass_runs_in_frame_at_its_stage`,
+  `pass_stage_order_is_respected`, `physics_backend_dispatches_when_set`,
+  `physics_unset_is_unchanged`, `audio_backend_dispatches_when_set`,
+  `audio_unset_unchanged_and_silent_offscreen`) + a `run_passes_at_stage`
+  unit test in `passes.rs`. Direct uses of the concrete `engine.physics`
+  field (demo/editor) still bypass a set backend — recorded, not this card.
 - **GPU cull compaction — visible-only indirect records.** The cull compute
   can compact its records into a visible-only list (compacted
   `DrawIndexedIndirectArgs` + a parallel source-slot buffer + a device-side

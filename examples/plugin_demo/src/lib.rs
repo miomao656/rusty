@@ -7,10 +7,10 @@
 //! show up in the renderer's and the asset server's registries, and the system
 //! increments a counter the demo reads for its evidence line.
 //!
-//! The frame path does not consult registered render passes (documented seam
-//! status in `docs/architecture.md`), so whoever wants the pass to run drives
-//! [`rusty::render::renderer::Renderer::run_passes`] themselves — the demo
-//! binary does, once per frame.
+//! The frame path runs registered render passes at their declared stage
+//! boundaries (documented in `docs/architecture.md`), so the pass runs once
+//! per rendered frame with no driver; [`rusty::render::renderer::Renderer::run_passes`]
+//! remains for driving passes directly.
 
 use rusty::asset::loader::{AssetKind, AssetLoader, LoadReport};
 use rusty::asset::server::AssetServer;
@@ -90,9 +90,9 @@ impl Plugin for TintPlugin {
     }
 }
 
-/// The plugin's render pass. It tints nothing — the pass seam is not wired into
-/// the frame — but every run is counted, so a driver of `run_passes` can prove
-/// the registered pass executes.
+/// The plugin's render pass. It draws nothing, but every run is counted, so
+/// the demo's evidence line proves the registered pass executes in-frame (the
+/// frame path runs it at its `PassStage::Overlay` boundary).
 pub struct TintPass {
     runs: Arc<AtomicUsize>,
 }

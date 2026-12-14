@@ -3881,6 +3881,7 @@ fn null_pass_reports_its_own_description_and_counts_runs() {
         name: p.name(),
         headless: true,
         scratch: &mut Vec::new(),
+        render: None,
     };
     p.execute(&mut ctx);
     p.execute(&mut ctx);

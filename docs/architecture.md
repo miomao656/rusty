@@ -12,15 +12,18 @@ than assumed.
 | extension | `plugin::Plugin` | anything at all | **dispatches** — systems, components, loaders, formats and feature toggles all reach live subsystems; `examples/plugin_demo` exercises the seam end to end, and the editor's Plugins panel lists the live registry |
 | file format | `asset::loader::AssetLoader` | a new asset format | **dispatches** — `asset/server.rs` looks the loader up by extension |
 | scene format | `scene::format::SceneFormat` | a new scene container | **dispatches** — `scene/graph.rs` saves and loads through it; RON is the built-in |
-| rendering technique | `render::passes::RenderPass` | a new pass in the graph | **not wired** — `Renderer::run_passes` exists but the frame never calls it, and `PassContext` carries no device/queue/encoder, so a pass could not draw. The built-in shadow/sky/scene/post passes are hardcoded, not registered |
-| physics | `physics::backend::PhysicsBackend` | a new physics engine | **not dispatched** — the backend is stored on the engine and read nowhere; the frame calls the concrete rapier world |
-| audio | `audio::backend::AudioBackend` | a new audio system | **not dispatched** — same shape as physics |
+| rendering technique | `render::passes::RenderPass` | a new pass in the graph | **dispatches** — `Renderer::render` runs registered passes at their declared stage boundaries (stage rank, then registration order within a stage) through `PassContext::render`, which carries the frame's device, queue, encoder and final target. The built-in shadow/sky/scene/post passes stay hardcoded; `Renderer::run_passes` remains for driving passes directly. No pass registered ⇒ the frame is byte-identical to the built-in sequence |
+| physics | `physics::backend::PhysicsBackend` | a new physics engine | **dispatches** — with a backend set, `Engine::simulate` steps it (and the built-in rapier world is bypassed); unset ⇒ the concrete `RapierWorld` path, unchanged |
+| audio | `audio::backend::AudioBackend` | a new audio system | **dispatches** — `Engine::play_sfx`/`Engine::mute` route to the set backend; unset ⇒ the built-in mixer when one exists (windowed engines) and silence offscreen, where no mixer is built (AU1) |
 
-The three "not wired" rows are the seam story's open debt: the traits, the
-registries and the ordering machinery exist and are tested, but the frame path
-does not consult them yet. Until it does, a plugin that registers a render
-pass, a physics backend or an audio backend changes nothing observable — which
-is why this table says so instead of listing them as live seams.
+These three rows were the seam story's open debt and are now wired:
+the frame path consults all three seams, and a plugin that registers a render
+pass, a physics backend or an audio backend changes observable behaviour. The
+dispatch is at the engine's call sites — the engine keeps its concrete
+`RapierWorld`/mixer fields, and a set backend takes the calls instead; direct
+uses of the concrete fields (the demo queries body counts and positions on
+`engine.physics`) still bypass a set backend, recorded in
+`docs/deferred-work.md`.
 
 A plugin registers through `App`, which exposes the engine and the registry and
 nothing else. That is the whole extension model: a plugin can add systems,
@@ -31,9 +34,9 @@ keeps the core small.
 `examples/plugin_demo` is the seam's reference consumer: `TintPlugin` registers
 one render pass (`tint_overlay`, `PassStage::Overlay`), one `.txt` asset loader
 (`tint_txt`) and one counting system (`tint_tick`), and the binary's evidence
-line prints all three — the frame path does not consult registered passes
-(table above), so the demo drives `Renderer::run_passes` itself and the evidence
-counts real executions. The editor's Plugins dock panel lists the engine's live
+line prints all three — the frame path runs the registered pass at its stage
+boundary, so the evidence counts real in-frame executions. The editor's Plugins
+dock panel lists the engine's live
 registry: every registered plugin's name and version, read from `Engine.plugins`
 directly. One behaviour is documented rather than graceful: the seam has no
 catch — a plugin that panics in `build` propagates the panic out of
@@ -90,7 +93,8 @@ One rendered frame (`Engine::frame`):
    skips, and a panicking system is restored and reported.
 2. **Run plugin hooks.** `Engine::update_plugins` calls every plugin's
    `update` once per frame.
-3. **Render.** The built-in passes run: one fitted orthographic shadow map,
+3. **Render.** The built-in passes run, and registered `RenderPass`es run at
+   their declared stage boundaries (see below): one fitted orthographic shadow map,
    the sky, the scene (flat forward lighting, up to 16 lights), and the post
    chain (depth-of-field, screen-space ambient occlusion and screen-space
    reflections when enabled — all driven by a single-sample depth pre-pass —
@@ -111,10 +115,18 @@ One rendered frame (`Engine::frame`):
    `SceneView` and calls `Renderer::render_view`.
 4. **Present**, or read back in headless mode.
 
-Registered `RenderPass`es are not part of this path yet: `order_passes`
-topologically sorts declared passes and reports a cycle by name, but the frame
-never calls `run_passes` and `PassContext` carries no device, queue or encoder.
-Wiring that up is the seam that is marked, not the seam that runs.
+Registered `RenderPass`es run at their declared stage boundaries inside the
+frame: `Renderer::render` calls the enabled passes of each stage — Shadow
+before the shadow map, Sky before the sky draw, Scene after the MSAA scene
+resolves, Lighting after the screen-space chain (DoF/SSAO/SSR/TAA), Screen
+after the whole post chain and before the frame submits, and Present/Overlay
+after the submit on their own encoder (the engine's HUD overlay is drawn after
+all of it). Within a stage, registration order decides. `PassContext::render`
+carries the frame's device, queue, encoder, final target view, format and
+size, so a pass can draw; a pass that needs nothing ignores it. `order_passes`
+still topologically sorts declared passes and reports a cycle by name for
+graph-level tooling. With no pass registered the frame does no extra work and
+stays byte-identical to the built-in sequence.
 
 ## Collision
 

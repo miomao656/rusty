@@ -241,8 +241,14 @@ impl Engine {
 
     /// One fixed simulation step.
     pub fn simulate(&mut self, dt: f32) {
-        // Physics first so systems see settled transforms.
-        self.physics.step(dt, &mut self.world);
+        // Physics first so systems see settled transforms. A set backend
+        // dispatches the step (the physics seam); unset ⇒ the built-in rapier
+        // world, unchanged.
+        if let Some(b) = self.physics_backend.as_mut() {
+            b.step(dt, &mut self.world);
+        } else {
+            self.physics.step(dt, &mut self.world);
+        }
         // Then the scheduled systems.
         self.world.run_scheduled(dt, &mut self.jobs);
     }
@@ -616,6 +622,33 @@ impl Engine {
         backend: Option<Box<dyn crate::audio::backend::AudioBackend>>,
     ) {
         self.audio_backend = backend;
+    }
+
+    /// Queue a one-shot sound effect — the audio seam's play path. With an
+    /// audio backend set the request routes to it; otherwise it goes to the
+    /// built-in mixer when one exists (windowed engines) and is dropped
+    /// offscreen, where no mixer is built (the AU1 silence gate).
+    pub fn play_sfx(&mut self, id: crate::audio::synth::Sfx, pos: Vec3, gain: f32, rate: f32) {
+        if let Some(b) = self.audio_backend.as_mut() {
+            b.play(crate::audio::backend::PlayRequest {
+                id,
+                position: pos,
+                gain,
+                rate,
+            });
+        } else if let Some(m) = self.audio.as_mut() {
+            m.play(id, pos, gain, rate);
+        }
+    }
+
+    /// Stop every voice — the audio seam's mute path. Routes to the set
+    /// backend's `stop_all`, or to the built-in mixer's; a no-op with neither.
+    pub fn mute(&mut self) {
+        if let Some(b) = self.audio_backend.as_mut() {
+            b.stop_all();
+        } else if let Some(m) = self.audio.as_mut() {
+            m.stop_all();
+        }
     }
 
     /// The serialized pipeline cache, for persisting between runs; hand it

@@ -24,8 +24,9 @@ fn stdout_of(out: &std::process::Output) -> String {
 /// The example runs 130 offscreen frames, prints the plugin evidence twice
 /// (once per simulated second) and the totals line, and exits zero.
 ///
-/// The counts are deterministic: one `run_passes` and one `simulate` per
-/// frame, so at the end `pass_runs=130` and `ticks=130` exactly.
+/// The counts are deterministic: the frame path runs the registered pass once
+/// per frame and the schedule runs the system once per step, so at the end
+/// `pass_runs=130` and `ticks=130` exactly.
 #[test]
 fn runs_offscreen_and_prints_the_plugin_evidence() {
     let out = run(&[

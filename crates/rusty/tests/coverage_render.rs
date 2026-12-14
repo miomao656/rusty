@@ -2264,6 +2264,7 @@ fn renderer_runs_registered_passes_in_stage_order() {
         name: "frame",
         headless: true,
         scratch: &mut scratch,
+        render: None,
     };
     renderer.run_passes(&mut ctx);
     // The two enabled passes ran; the disabled one did not.

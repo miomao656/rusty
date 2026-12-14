@@ -5,10 +5,10 @@
 //! the evidence line prints all three every simulated second — the log is the
 //! proof that the seam carried the registrations into the engine.
 //!
-//! The frame path does not consult registered render passes (documented seam
-//! status in `docs/architecture.md`), so the demo drives
-//! `Renderer::run_passes` itself, once per frame; that is what makes the
-//! `pass=tint_overlay runs=` evidence real rather than aspirational.
+//! The frame path runs registered render passes at their declared stage
+//! boundaries (documented in `docs/architecture.md`), so the demo's pass runs
+//! once per frame through `Engine::render_view` with no driver of its own; the
+//! `pass=tint_overlay runs=` evidence counts those real executions.
 //!
 //! Usage: `plugin_demo --offscreen --frames 60 --screenshot /tmp/pd.bmp` —
 //! the same flags as every other example; unknown argument → exit 2.
@@ -17,10 +17,8 @@ use plugin_demo::{
     LOADER_EXT, PASS_NAME, PLUGIN_NAME, PLUGIN_VERSION, TintCounters, TintPlugin, version_string,
 };
 use rusty::asset::texture::TexId;
-use rusty::math::{Vec2, Vec3};
-use rusty::render::backend::Camera as BackendCamera;
+use rusty::math::Vec3;
 use rusty::render::mesh::{GpuMesh, MeshBuilder, Vertex};
-use rusty::render::passes::PassContext;
 use rusty::render::{Camera, Draw, Material, SceneView};
 use rusty::{Engine, Mat4};
 use std::sync::atomic::Ordering;
@@ -199,32 +197,6 @@ impl Scene {
     }
 }
 
-/// Drive the registered render passes once. The frame path does not consult
-/// them (documented in `docs/architecture.md`), so the demo runs them itself —
-/// that is what makes the `pass=tint_overlay runs=` evidence real.
-fn run_plugin_pass(engine: &mut Engine, frame: u64) {
-    let camera = BackendCamera::new(
-        engine.camera.eye,
-        engine.camera.yaw,
-        engine.camera.pitch,
-        engine.camera.aspect,
-    );
-    let view_proj = camera.view_proj();
-    let mut scratch = Vec::new();
-    let mut ctx = PassContext {
-        time: engine.clock.time.elapsed,
-        frame,
-        camera,
-        view_proj,
-        inv_view_proj: view_proj.inverse(),
-        screen: Vec2::new(engine.width as f32, engine.height as f32),
-        name: "frame",
-        headless: true,
-        scratch: &mut scratch,
-    };
-    engine.renderer.run_passes(&mut ctx);
-}
-
 /// Print the plugin evidence once per simulated second. The threshold is the
 /// frame count (60 steps of 1/60 s), not the accumulated f32 time, so the
 /// line is deterministic even at exactly 60 frames.
@@ -262,7 +234,7 @@ fn run_offscreen(args: &Args) {
         let t0 = Instant::now();
         engine.simulate(STEP);
         sim_time += STEP;
-        run_plugin_pass(&mut engine, frame);
+        // The frame path runs the registered pass at its stage boundary.
         engine.render_view(scene.view(&engine, sim_time));
         if frame.is_multiple_of(60) {
             print_evidence(&counters, frame / 60);
@@ -363,7 +335,7 @@ impl ApplicationHandler for App {
         engine.simulate(STEP);
         self.sim_time += STEP;
         self.frame += 1;
-        run_plugin_pass(engine, self.frame);
+        // The frame path runs the registered pass at its stage boundary.
         engine.render_view(scene.view(engine, self.sim_time));
         if self.frame.is_multiple_of(60) {
             print_evidence(&counters, self.frame / 60);
