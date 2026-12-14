@@ -139,7 +139,13 @@ carries the frame's device, queue, encoder, final target view, format and
 size, so a pass can draw; a pass that needs nothing ignores it. `order_passes`
 still topologically sorts declared passes and reports a cycle by name for
 graph-level tooling. With no pass registered the frame does no extra work and
-stays byte-identical to the built-in sequence.
+stays byte-identical to the built-in sequence. The HUD overlay's text and
+widget layer is described, not submitted: pure `render::text_layout`
+(measure/wrap/layout, `Align`) is drawn through
+`OverlayCmds::text_block`/`text_wrapped`, and `render::ui` provides
+`Rect`/`Ui` button/toggle/slider widgets over `OverlayCmds` with the mouse
+and click edge fed in per frame — both CPU-only, so neither moves a pixel
+unless a caller draws with them.
 
 ## Collision
 

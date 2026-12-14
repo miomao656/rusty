@@ -50,6 +50,12 @@
 //!   ([`render::meshpass`], task+mesh stages pixel-identical to the raster
 //!   path for the same draws; the frame knob is off by default and the path
 //!   degrades to raster where the adapter lacks the feature).
+//!   The HUD overlay also carries pure text layout
+//!   ([`render::text_layout`]: measure/wrap/layout over the bitmap font,
+//!   drawn via `OverlayCmds::text_block`/`text_wrapped`) and a minimal
+//!   immediate-mode UI ([`render::ui`]: `Rect` hit-testing plus
+//!   button/toggle/slider widgets over `OverlayCmds`, mouse/click fed in
+//!   per frame).
 //!   The GPU instancing seam ([`render::renderer::Renderer::
 //!   add_instance_transforms`] + [`render::renderer::Renderer::
 //!   queue_instanced_draw`]) lets one draw carry N instance transforms

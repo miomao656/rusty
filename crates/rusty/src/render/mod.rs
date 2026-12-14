@@ -26,8 +26,13 @@ pub mod renderer;
 pub mod rt;
 pub mod shadow;
 pub mod sky;
+pub mod text_layout;
+pub mod ui;
 
 pub use backend::{Camera, Gpu};
+pub use overlay::{Overlay, OverlayCmds};
 pub use renderer::{
     Draw, DynamicRes, InstanceParams, Material, PointLightGpu, QualityPreset, Renderer, SceneView,
 };
+pub use text_layout::{Align, TextBlock, TextMetrics};
+pub use ui::{Rect, Ui};

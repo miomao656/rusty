@@ -170,7 +170,8 @@ crates/rusty/src/
   asset/        server, hot_reload, texture, font
   render/       backend, camera, mesh, meshlet, material, shadow, sky, cluster,
                 compute, post, raytrace, particles, anim, profiler,
-                render_graph, overlay, renderer, and the WGSL shaders
+                render_graph, overlay, text_layout, ui, renderer, and the
+                WGSL shaders
   physics/      brush (convex solids), rapier (rigid bodies)
   audio/        mixer, synth, wav (file decoding)
   jobs.rs       rayon scheduler and the engine log

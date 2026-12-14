@@ -49,6 +49,19 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Text layout + minimal immediate-mode UI (plan A1+B9).** New pure
+  `render::text_layout` (`measure`/`wrap`/`layout`, `TextMetrics`/
+  `TextBlock`/`Align`): per-line `font::text_width` measurement (explicit
+  `\n` segments, trailing newline counts a line), greedy word wrap with
+  character-breaking of over-wide words and one-char-per-line degradation
+  at zero/NaN widths. `OverlayCmds` gains byte-identical-preserving
+  `text_block`/`text_wrapped` (align within the block box, return height
+  consumed). New pure `render::ui` (`Rect`, `Ui::begin_frame`/`hit`,
+  `button`/`toggle`/click-to-set `slider` with shared style constants,
+  mouse/click passed in, no winit). Demo ESC menu draws a wrapped footer
+  hint per page via `text_wrapped`; panel/hit/draw heights now share
+  `menu_panel_height` (footer clicks hit no row). No offscreen pixel
+  moves: the menu is windowed-only.
 - **Audio: WAV playback, play-by-handle, volume wiring (plan B4).** New
   dependency-free `audio::wav::decode_wav`: RIFF/WAVE chunk walk with
   bounds checks, PCM (tag 1) 8-bit unsigned / 16-bit signed LE, mono or

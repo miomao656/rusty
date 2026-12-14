@@ -164,6 +164,7 @@ use rusty::render::profiler::{ProfileScope, Profiler};
 use rusty::render::raytrace::{self, TlasData};
 use rusty::render::renderer::{QualityPreset, Renderer, SplatLayerTextures, SplatSpec};
 use rusty::render::sky::{self, SkySettings};
+use rusty::render::text_layout::Align;
 use rusty::render::{Camera, Draw, Material, PointLightGpu, SceneView};
 use rusty::settings::{Control, SettingValue, Settings};
 use rusty::terrain::{Heightfield, TerrainConfig};
@@ -2473,10 +2474,28 @@ fn menu_title(page: &MenuPage) -> &'static str {
 /// The row height every page lays out on.
 const MENU_ROW_H: f32 = 34.0;
 
+/// Extra panel height below the last row for the wrapped footer hint.
+const MENU_FOOTER_H: f32 = 64.0;
+
+/// The panel height for `rows` rows, footer included. `menu_panel`,
+/// `menu_hit` and `draw_menu` all size from this one helper, so the drawn
+/// panel, the click bounds and the footer strip can never drift apart.
+fn menu_panel_height(rows: usize) -> f32 {
+    MENU_ROW_H * rows as f32 + 84.0 + MENU_FOOTER_H
+}
+
+/// The footer hint drawn (wrapped) under the rows, per page.
+fn menu_footer(page: &MenuPage) -> &'static str {
+    match page {
+        MenuPage::Main => "Click a row to change it. ESC resumes.",
+        _ => "Click the left half to decrease, the right half to increase.",
+    }
+}
+
 /// The menu panel's rectangle, sized to the rows it holds.
 fn menu_panel(w: f32, h: f32, rows: usize) -> (f32, f32, f32, f32) {
     let pw = (w * 0.36).clamp(300.0, 560.0);
-    let ph = (MENU_ROW_H * rows as f32 + 84.0).min(h - 24.0);
+    let ph = menu_panel_height(rows).min(h - 24.0);
     ((w - pw) * 0.5, (h - ph) * 0.5, pw, ph)
 }
 
@@ -2491,7 +2510,7 @@ fn menu_first(py: f32) -> f32 {
 /// click can mean "raise" or "lower" without a drag.
 fn menu_hit(pos: (f32, f32), w: f32, h: f32, rows: usize) -> Option<(usize, f32)> {
     let (px, py, pw, _ph) = menu_panel(w, h, rows);
-    if pos.0 < px || pos.0 > px + pw || pos.1 < py || pos.1 > py + rows as f32 * MENU_ROW_H + 84.0 {
+    if pos.0 < px || pos.0 > px + pw || pos.1 < py || pos.1 > py + menu_panel_height(rows) {
         return None;
     }
     let first = menu_first(py);
@@ -2543,14 +2562,14 @@ fn draw_menu(
         px,
         py,
         pw,
-        rows.len() as f32 * MENU_ROW_H + 84.0,
+        menu_panel_height(rows.len()),
         [0.10, 0.11, 0.14, 0.96],
     );
     cmds.rect_outline(
         px,
         py,
         pw,
-        rows.len() as f32 * MENU_ROW_H + 84.0,
+        menu_panel_height(rows.len()),
         1.5,
         [0.45, 0.50, 0.60, 1.0],
     );
@@ -2694,6 +2713,21 @@ fn draw_menu(
             }
         }
     }
+
+    // Wrapped footer hint under the rows, inside the panel's footer strip
+    // (`menu_panel_height` reserves MENU_FOOTER_H for it; clicks there hit
+    // no row — `menu_hit` still bounds rows to the strip above it).
+    let footer_y = first + rows.len() as f32 * MENU_ROW_H + 10.0;
+    cmds.text_wrapped(
+        px + 16.0,
+        footer_y,
+        pw - 32.0,
+        menu_footer(page),
+        1.3,
+        [0.62, 0.68, 0.80, 1.0],
+        1.0,
+        Align::Center,
+    );
 }
 
 /// The engine's name for a preset, for the menu label.
@@ -4136,5 +4170,37 @@ mod tests {
             "the effects row reached the mixer: {}",
             engine.audio.volume()
         );
+    }
+
+    /// The panel height accounts for the wrapped footer strip, and a click
+    /// in that strip (inside the panel, below every row) hits no row.
+    #[test]
+    fn menu_panel_height_accounts_for_footer() {
+        let rows = 7;
+        assert_eq!(
+            menu_panel_height(rows),
+            MENU_ROW_H * rows as f32 + 84.0 + MENU_FOOTER_H
+        );
+        let (px, py, pw, ph) = menu_panel(1600.0, 900.0, rows);
+        assert_eq!(ph, menu_panel_height(rows));
+        // Footer strip top: below the last row, inside the panel height.
+        let footer_top = menu_first(py) + rows as f32 * MENU_ROW_H + 10.0;
+        assert!(footer_top > py && footer_top < py + ph);
+        assert_eq!(
+            menu_hit((px + pw * 0.5, footer_top + 4.0), 1600.0, 900.0, rows),
+            None,
+            "footer clicks must not activate a row"
+        );
+        // Row geometry is unchanged: the first row still hit-tests.
+        assert_eq!(
+            menu_hit((px + 30.0, menu_first(py) + 4.0), 1600.0, 900.0, rows).map(|(r, _)| r),
+            Some(0)
+        );
+        assert_eq!(
+            menu_footer(&MenuPage::Main),
+            "Click a row to change it. ESC resumes."
+        );
+        assert!(!menu_footer(&MenuPage::Controls).is_empty());
+        assert!(!menu_footer(&MenuPage::Group("audio")).is_empty());
     }
 }

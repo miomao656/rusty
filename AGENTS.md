@@ -23,12 +23,15 @@ trait-object seams, the plan docs (`docs/plan-2026-12-14.md`), B1
 baked world-space meshes pass identity), B5+B8 engine input (text, gamepad
 contract, touch state machine), B3 physics collision events + sensors, B4
 audio (WAV decode, `load_file_sound`/`play_sound`, play_clip, walk
-jump/land sounds, demo master-volume wiring) — plus the earlier open-cards
+jump/land sounds, demo master-volume wiring), A1+B9 text layout
+(`render::text_layout`: measure/wrap/align; overlay `text_block`/`text_wrapped`)
++ a minimal immediate-mode UI helper (`render::ui`: Rect/Ui/button/toggle/
+slider; demo menu footer uses the wrapped text) — plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.24%, editor 95.14%,
-1138 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.31%, editor 95.14%,
+1160 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -124,9 +127,10 @@ gates under `xvfb-run` with lavapipe; it does **not** wipe
 
 - **Layout:** `crates/rusty/src/` — `engine.rs` (Engine/Capabilities/frame
   loop), `plugin.rs` (extension seam), `ecs/`, `scene/`, `asset/`,
-  `render/` (19 submodules + `shaders/`), `physics/`, `audio/` (`wav`,
-  `mixer`, `synth`, `backend`), `math/`, `settings.rs`, `reflect.rs`,
-  `jobs.rs`, `time.rs`, `input/` (`mod.rs` + `touch.rs`), `rng.rs`.
+  `render/` (19 submodules + `text_layout` + `ui` + `shaders/`), `physics/`,
+  `audio/` (`wav`, `mixer`, `synth`, `backend`), `math/`, `settings.rs`,
+  `reflect.rs`, `jobs.rs`, `time.rs`, `input/` (`mod.rs` + `touch.rs`),
+  `rng.rs`.
 - **Seams — know which are live:** `Plugin`, `AssetLoader`, `SceneFormat`
   dispatch. `RenderPass` runs in-frame at six stage boundaries
   (`PassContext.render` + `run_passes_at_stage`); `PhysicsBackend` /
@@ -227,7 +231,7 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1138 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1160 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips` and the compute/cull/lighting/scaling/asset/gltf/

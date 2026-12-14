@@ -6,7 +6,15 @@
 //!
 //! The drawing logic lives in [`OverlayCmds`] so it can be tested without a GPU;
 //! [`Overlay`] owns the GPU resources and derefs to the command list.
+//!
+//! Beyond single-line [`OverlayCmds::text`] (which honours `\n`), lay-out and
+//! alignment live in [`super::text_layout`] (`measure`/`wrap`/`layout`) and
+//! are drawn here via [`OverlayCmds::text_block`] /
+//! [`OverlayCmds::text_wrapped`]; immediate-mode widgets live in
+//! [`super::ui`]. All of them emit through the same glyph path, so existing
+//! callers' output is unchanged.
 
+use super::text_layout::{Align, TextBlock, layout};
 use crate::asset::font;
 use crate::render::renderer::Renderer;
 use bytemuck::{Pod, Zeroable};
@@ -291,6 +299,63 @@ impl OverlayCmds {
     ) {
         let w = font::text_width(s, scale, spacing);
         self.text_shadowed(x - w, y, s, scale, color, spacing);
+    }
+
+    /// Draw a laid-out [`TextBlock`]: each line is aligned inside the
+    /// block's width box anchored at `x` (`Left`: `x`; `Center`:
+    /// `x + (block.width - line_width) * 0.5`; `Right`:
+    /// `x + block.width - line_width`), lines advance by
+    /// `font::CELL_H * scale`, and text goes through the same glyph path as
+    /// [`OverlayCmds::text`].
+    ///
+    /// Returns the height consumed — `lines * CELL_H * scale`, equal to
+    /// `block.height` for blocks from [`layout`] at this scale — so callers
+    /// can stack the next block directly underneath. An empty-string block
+    /// (one empty line) draws nothing and returns one line height; a block
+    /// with no lines at all draws nothing and returns 0.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_block(
+        &mut self,
+        x: f32,
+        y: f32,
+        block: &TextBlock,
+        scale: f32,
+        color: [f32; 4],
+        spacing: f32,
+        align: Align,
+    ) -> f32 {
+        let line_h = font::CELL_H as f32 * scale;
+        let mut cy = y;
+        for line in &block.lines {
+            let lw = font::text_width(line, scale, spacing);
+            let lx = match align {
+                Align::Left => x,
+                Align::Center => x + (block.width - lw) * 0.5,
+                Align::Right => x + block.width - lw,
+            };
+            self.text(lx, cy, line, scale, color, spacing);
+            cy += line_h;
+        }
+        cy - y
+    }
+
+    /// Wrap `s` to `max_width` (see [`super::text_layout::wrap`]) and draw
+    /// the result aligned inside that width box at `x`; returns the height
+    /// consumed, as [`OverlayCmds::text_block`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_wrapped(
+        &mut self,
+        x: f32,
+        y: f32,
+        max_width: f32,
+        s: &str,
+        scale: f32,
+        color: [f32; 4],
+        spacing: f32,
+        align: Align,
+    ) -> f32 {
+        let block = layout(s, Some(max_width), scale, spacing);
+        self.text_block(x, y, &block, scale, color, spacing, align)
     }
 
     /// Crosshair: four ticks and a centre dot.
@@ -606,6 +671,66 @@ mod tests {
         let mut o = OverlayCmds::new(800.0, 600.0);
         o.crosshair(400.0, 300.0, 10.0, 4.0, [1.0, 1.0, 1.0, 1.0]);
         assert_eq!(o.vertices.len(), 20);
+    }
+
+    #[test]
+    fn text_block_aligns_lines_within_the_box() {
+        use crate::asset::font;
+        use crate::render::text_layout::{Align, layout};
+        // Block box is as wide as "ABCD"; the short line "A" sits at the
+        // box's left, centre and right under the three alignments.
+        let block = layout("ABCD\nA", None, 1.0, 0.0);
+        let short_w = font::text_width("A", 1.0, 0.0);
+        let cases = [
+            (Align::Left, 100.0),
+            (Align::Center, 100.0 + (block.width - short_w) * 0.5),
+            (Align::Right, 100.0 + block.width - short_w),
+        ];
+        for (align, want_x) in cases {
+            let mut o = OverlayCmds::new(800.0, 600.0);
+            let h = o.text_block(100.0, 10.0, &block, 1.0, [1.0; 4], 0.0, align);
+            assert_eq!(h, 2.0 * font::CELL_H as f32, "two lines consumed");
+            // First line starts at the box edge under every alignment
+            // (it is the widest line); the second line's first glyph is
+            // vertex 4 * 4 = 16 (4 glyphs x 4 vertices on line one).
+            assert_eq!(o.vertices[0].pos[0], 100.0);
+            assert_eq!(o.vertices[16].pos[0], want_x, "{align:?} short line x");
+            assert_eq!(o.vertices[16].pos[1], 10.0 + font::CELL_H as f32);
+        }
+    }
+
+    #[test]
+    fn text_wrapped_wraps_and_returns_height() {
+        use crate::asset::font;
+        use crate::render::text_layout::Align;
+        let mut o = OverlayCmds::new(800.0, 600.0);
+        let max = font::text_width("aa bb", 1.0, 0.0);
+        let h = o.text_wrapped(0.0, 0.0, max, "aa bb cc", 1.0, [1.0; 4], 0.0, Align::Left);
+        assert_eq!(h, 2.0 * font::CELL_H as f32);
+        // "aa bb" + "cc" = 7 glyphs, 4 vertices each.
+        assert_eq!(o.vertices.len(), 28);
+    }
+
+    #[test]
+    fn text_block_empty_string_draws_nothing_returns_line_height() {
+        use crate::asset::font;
+        use crate::render::text_layout::{Align, TextBlock, layout};
+        let mut o = OverlayCmds::new(800.0, 600.0);
+        let block = layout("", None, 1.0, 0.0);
+        let h = o.text_block(5.0, 7.0, &block, 1.0, [1.0; 4], 0.0, Align::Left);
+        assert_eq!(o.vertices.len(), 0);
+        assert_eq!(h, font::CELL_H as f32);
+        // A hand-built block with no lines at all consumes nothing.
+        let none = TextBlock {
+            lines: Vec::new(),
+            width: 0.0,
+            height: 0.0,
+        };
+        assert_eq!(
+            o.text_block(0.0, 0.0, &none, 1.0, [1.0; 4], 0.0, Align::Center),
+            0.0
+        );
+        assert_eq!(o.vertices.len(), 0);
     }
 
     #[test]
