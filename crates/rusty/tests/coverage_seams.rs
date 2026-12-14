@@ -14,7 +14,7 @@ use rusty::audio::{Mixer, Sfx};
 use rusty::engine::Engine;
 use rusty::math::Vec3;
 use rusty::physics::backend::{
-    BodyHandle, BodyKind, NullPhysics, PhysicsBackend, RayHit, Shape, ShapeHit,
+    BodyHandle, BodyKind, CollisionEvent, NullPhysics, PhysicsBackend, RayHit, Shape, ShapeHit,
 };
 use rusty::render::passes::{PassContext, PassStage, RenderPass};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -315,6 +315,14 @@ impl PhysicsBackend for RecordingPhysics {
         self.calls.lock().unwrap().push("add_body");
         self.inner.add_body(shape, center, mass, kind)
     }
+    fn add_sensor(&mut self, shape: Shape, center: Vec3, rotation: [f32; 4]) -> BodyHandle {
+        self.calls.lock().unwrap().push("add_sensor");
+        self.inner.add_sensor(shape, center, rotation)
+    }
+    fn drain_collision_events(&mut self) -> Vec<CollisionEvent> {
+        self.calls.lock().unwrap().push("drain_collision_events");
+        self.inner.drain_collision_events()
+    }
     fn remove(&mut self, handle: BodyHandle) {
         self.inner.remove(handle)
     }
@@ -545,6 +553,51 @@ fn physics_query_degrade_logs_once() {
         degrade_lines(&engine),
         1,
         "the degrade warning logged more than once"
+    );
+}
+
+/// The B3 accessors dispatch through the seam: `Engine::add_sensor` reaches
+/// the backend's `add_sensor` and `Engine::drain_collision_events` reaches
+/// its `drain_collision_events`. The inner `NullPhysics` degrades the sensor
+/// to a solid static collider and reports no events — empty is a valid
+/// answer, with no degrade log and no panic.
+#[test]
+fn engine_accessor_dispatches_to_backend() {
+    let _gpu = gpu_lock();
+    let mut engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    engine.set_physics_backend(Some(Box::new(RecordingPhysics {
+        inner: NullPhysics::new(),
+        steps: Arc::clone(&steps),
+        calls: Arc::clone(&calls),
+        blind: false,
+    })));
+
+    let sensor = engine.add_sensor(Vec3::new(0.0, 0.0, 50.0), Vec3::ONE, 0.25);
+    let events = engine.drain_collision_events();
+    engine.simulate(1.0 / 60.0);
+    let after_step = engine.drain_collision_events();
+
+    let calls = calls.lock().unwrap();
+    assert!(
+        calls.contains(&"add_sensor"),
+        "the backend never saw add_sensor through the seam: {calls:?}"
+    );
+    assert!(
+        calls.contains(&"drain_collision_events"),
+        "the backend never saw drain_collision_events through the seam: {calls:?}"
+    );
+    drop(calls);
+
+    // The NullPhysics inner degrades the sensor to a static collider (one
+    // live body) and reports no events.
+    assert_eq!(engine.body_count(), 1);
+    assert_ne!(sensor, 999);
+    assert!(events.is_empty(), "NullPhysics reported events: {events:?}");
+    assert!(
+        after_step.is_empty(),
+        "NullPhysics reported events after a step: {after_step:?}"
     );
 }
 

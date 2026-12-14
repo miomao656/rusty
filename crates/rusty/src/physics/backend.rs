@@ -56,6 +56,17 @@ pub struct ShapeHit {
     pub body: BodyHandle,
 }
 
+/// One collision that started or stopped during the most recent step, in
+/// engine handles. `started` is true when the pair began touching this step
+/// and false when it separated. Order is backend-defined; consumers should
+/// treat `{a, b}` as an unordered pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CollisionEvent {
+    pub a: BodyHandle,
+    pub b: BodyHandle,
+    pub started: bool,
+}
+
 /// The contract every physics backend implements.
 pub trait PhysicsBackend: Send + std::any::Any {
     /// Stable name, for logs and the editor.
@@ -65,6 +76,13 @@ pub trait PhysicsBackend: Send + std::any::Any {
     fn set_gravity(&mut self, gravity: Vec3);
     /// Add a static collider from a shape at a transform.
     fn add_static(&mut self, shape: Shape, center: Vec3, rotation: [f32; 4]) -> BodyHandle;
+    /// Add a sensor: a collider that reports collisions without blocking
+    /// them (bodies pass through). Default for backends without sensors:
+    /// degrades to a solid static collider via [`PhysicsBackend::add_static`],
+    /// so callers never panic and the returned handle stays valid.
+    fn add_sensor(&mut self, shape: Shape, center: Vec3, rotation: [f32; 4]) -> BodyHandle {
+        self.add_static(shape, center, rotation)
+    }
     /// Add a dynamic or kinematic body.
     fn add_body(&mut self, shape: Shape, center: Vec3, mass: f32, kind: BodyKind) -> BodyHandle;
     /// Remove a body and its colliders.
@@ -87,6 +105,14 @@ pub trait PhysicsBackend: Send + std::any::Any {
     fn apply_force(&mut self, handle: BodyHandle, force: Vec3, at: Vec3);
     /// Step the world and sync every entity that carries a rigid body.
     fn step(&mut self, dt: f32, world: &mut World);
+    /// Take the collision events produced by the most recent [`PhysicsBackend::step`].
+    ///
+    /// Events describe only that step: each step clears the pending list, so
+    /// an app that never drains loses the previous step's events (memory stays
+    /// bounded). Backends without event reporting return an empty vec.
+    fn drain_collision_events(&mut self) -> Vec<CollisionEvent> {
+        Vec::new()
+    }
     /// Ray cast against everything.
     fn ray_cast(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Option<RayHit>;
     /// Shape cast, used by character controllers.

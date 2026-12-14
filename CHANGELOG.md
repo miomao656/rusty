@@ -49,6 +49,26 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Physics collision events + sensors/triggers (plan B3).** `PhysicsBackend`
+  gains `drain_collision_events` (default: empty vec) and `add_sensor`
+  (default: degrades to a solid static collider, so a backend without sensors
+  never panics and the handle stays valid). `RapierWorld` now enables
+  `ActiveEvents::COLLISION_EVENTS` on every collider it creates (brush
+  trimesh and its degenerate fallback, static box, dynamic box, sphere,
+  capsule character) and its step collects started/stopped pairs through
+  rapier's `ChannelEventCollector`, mapping collider handles back to engine
+  handles (pairs whose collider is no longer registered are skipped). Events
+  describe only the most recent step — drain after stepping, because the next
+  step clears the pending list (memory stays bounded). Sensors are
+  non-blocking trigger colliders (`sensor(true)`): bodies pass through and
+  report started/stopped events. `Engine::add_sensor` (box + yaw, like
+  `add_box`) and `Engine::drain_collision_events` dispatch through the seam
+  with no degrade logging — empty is a valid answer. Tests: new
+  `coverage_physics_events` (started/stopped between handles, sensor
+  pass-through without blocking, no-contact silence, latest-step-only,
+  NullPhysics degrade, every sensor shape, default-world usability) plus a
+  `coverage_seams` dispatch test through the recording backend.
+
 - **Engine input completeness — text, gamepad contract, touch (plan B5+B8).**
   `InputState` gains `text: String` (characters typed this frame, cleared
   by `end_frame`): `InputMapper::handle`'s `KeyboardInput` arm now forwards

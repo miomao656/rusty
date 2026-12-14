@@ -61,7 +61,8 @@
 //!   replacing the `TexId` slot) and a vertex-colour attribute (white by
 //!   default, multiplied into albedo) that glTF `COLOR_0` fills.
 //! - [`physics`] rapier rigid bodies plus the convex brush world for static
-//!   level geometry.
+//!   level geometry, behind the `PhysicsBackend` seam with collision-event
+//!   draining and sensor (trigger) colliders.
 //! - [`player`] a CPU-only first-person player controller: input → look,
 //!   move, jump and view bob through the rapier capsule character controller.
 //! - [`terrain`] a seeded procedural heightfield: height, normal, slope and

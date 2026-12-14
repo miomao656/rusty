@@ -28,13 +28,22 @@
 //! whatever the call created: a body for the dynamic and capsule constructors,
 //! a standalone collider for the static ones. [`RapierWorld::remove`] takes the
 //! same handle and drops whichever half exists.
+//!
+//! Every collider the world creates carries `ActiveEvents::COLLISION_EVENTS`,
+//! so [`RapierWorld::step`] reports started/stopped touching pairs through
+//! [`RapierWorld::drain_collision_events`] (engine handles, order-agnostic).
+//! [`RapierWorld::add_sensor`] builds a standalone sensor collider: events
+//! fire for bodies passing through, but no contact response blocks them.
 
 use crate::ecs::{Entity, RigidBody as RigidBodyComponent, Transform};
 use crate::math::Vec3;
-use crate::physics::backend::{BodyHandle, BodyKind, PhysicsBackend, RayHit, Shape, ShapeHit};
+use crate::physics::backend::{
+    BodyHandle, BodyKind, CollisionEvent, PhysicsBackend, RayHit, Shape, ShapeHit,
+};
 use crate::physics::brush::Brush;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::parry::query::ShapeCastOptions;
+use rapier3d::prelude::CollisionEvent as RapierCollisionEvent;
 use rapier3d::prelude::*;
 use std::collections::HashMap;
 
@@ -102,7 +111,6 @@ struct Entry {
 
 /// The rapier simulation: gravity, bodies, colliders, and the engine-handle
 /// table that maps them back to the ECS.
-#[derive(Default)]
 pub struct RapierWorld {
     world: PhysicsWorld,
     /// Gravity in engine units per second squared, Z-up.
@@ -112,6 +120,22 @@ pub struct RapierWorld {
     /// ECS entity to engine handle, filled by [`RapierWorld::bind`] so `step`
     /// knows which Transform drives which body.
     bound: HashMap<Entity, usize>,
+    /// Collision-event channel: the senders are handed (cloned) to a
+    /// `ChannelEventCollector` on every step; the receiver is drained right
+    /// after the step into `pending_events`. The contact-force and tear
+    /// receivers are dropped at construction, so those kinds are discarded.
+    collision_tx: std::sync::mpsc::Sender<RapierCollisionEvent>,
+    contact_force_tx: std::sync::mpsc::Sender<rapier3d::geometry::ContactForceEvent>,
+    soft_body_tear_tx: std::sync::mpsc::Sender<rapier3d::dynamics::SoftBodyTearEvent>,
+    collision_rx: std::sync::mpsc::Receiver<RapierCollisionEvent>,
+    /// Events from the most recent step, until drained.
+    pending_events: Vec<CollisionEvent>,
+}
+
+impl Default for RapierWorld {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RapierWorld {
@@ -119,11 +143,21 @@ impl RapierWorld {
     pub fn new() -> RapierWorld {
         let mut world = PhysicsWorld::new();
         world.gravity = to_rapier_dir(DEFAULT_GRAVITY);
+        let (collision_tx, collision_rx) = std::sync::mpsc::channel();
+        let (contact_force_tx, _contact_force_rx) = std::sync::mpsc::channel();
+        let (soft_body_tear_tx, _soft_body_tear_rx) = std::sync::mpsc::channel();
+        // The contact-force and tear receivers drop at the end of this scope:
+        // only collision events are surfaced to the engine.
         RapierWorld {
             world,
             gravity: DEFAULT_GRAVITY,
             entries: Vec::new(),
             bound: HashMap::new(),
+            collision_tx,
+            contact_force_tx,
+            soft_body_tear_tx,
+            collision_rx,
+            pending_events: Vec::new(),
         }
     }
 
@@ -138,10 +172,14 @@ impl RapierWorld {
     pub fn add_brush(&mut self, brush: &Brush) -> usize {
         let (verts, indices) = brush_trimesh(brush);
         let collider = match ColliderBuilder::trimesh(verts, indices) {
-            Ok(builder) => builder.build(),
+            Ok(builder) => builder
+                .active_events(ActiveEvents::COLLISION_EVENTS)
+                .build(),
             // A degenerate brush (no usable triangle) still gets a collider so
             // the handle stays valid; an empty ball never blocks anything.
-            Err(_) => ColliderBuilder::ball(0.0).build(),
+            Err(_) => ColliderBuilder::ball(0.0)
+                .active_events(ActiveEvents::COLLISION_EVENTS)
+                .build(),
         };
         let handle = self.world.insert_collider(collider, None);
         self.refresh_queries();
@@ -160,6 +198,7 @@ impl RapierWorld {
         let collider = ColliderBuilder::cuboid(half.x, half.z, half.y)
             .translation(to_rapier(center))
             .rotation(Vector::Y * yaw)
+            .active_events(ActiveEvents::COLLISION_EVENTS)
             .build();
         let handle = self.world.insert_collider(collider, None);
         self.refresh_queries();
@@ -176,6 +215,7 @@ impl RapierWorld {
             .insert_body(RigidBodyBuilder::dynamic().translation(to_rapier(center)));
         let collider = ColliderBuilder::cuboid(half.x, half.z, half.y)
             .mass(mass)
+            .active_events(ActiveEvents::COLLISION_EVENTS)
             .build();
         let handle = self.world.insert_collider(collider, Some(body));
         self.refresh_queries();
@@ -191,7 +231,10 @@ impl RapierWorld {
         let body = self
             .world
             .insert_body(RigidBodyBuilder::dynamic().translation(to_rapier(center)));
-        let collider = ColliderBuilder::ball(radius).mass(mass).build();
+        let collider = ColliderBuilder::ball(radius)
+            .mass(mass)
+            .active_events(ActiveEvents::COLLISION_EVENTS)
+            .build();
         let handle = self.world.insert_collider(collider, Some(body));
         self.refresh_queries();
         self.push_entry(Entry {
@@ -211,6 +254,7 @@ impl RapierWorld {
         // The rapier capsule runs along its Y axis, which is the engine Z axis.
         let collider = ColliderBuilder::capsule_y(half_height, radius)
             .mass(mass)
+            .active_events(ActiveEvents::COLLISION_EVENTS)
             .build();
         let handle = self.world.insert_collider(collider, Some(body));
         self.refresh_queries();
@@ -219,6 +263,44 @@ impl RapierWorld {
             collider: Some(handle),
             capsule: Some((half_height, radius)),
             grounded: false,
+        })
+    }
+
+    /// Add a sensor collider (no body): `sensor(true)` plus collision events,
+    /// so bodies passing through report started/stopped events without being
+    /// blocked. The handle has the same index semantics as [`RapierWorld::add_box`].
+    pub fn add_sensor(&mut self, shape: Shape, center: Vec3, rotation: [f32; 4]) -> usize {
+        let builder = match shape {
+            Shape::Box { half } => ColliderBuilder::cuboid(half.x, half.z, half.y),
+            Shape::Sphere { radius } => ColliderBuilder::ball(radius),
+            Shape::Capsule {
+                half_height,
+                radius,
+            } => ColliderBuilder::capsule_y(half_height, radius),
+            Shape::Trimesh { vertices, indices } => {
+                let verts: Vec<Vector> = vertices
+                    .iter()
+                    .map(|v| to_rapier(Vec3::new(v[0], v[1], v[2])))
+                    .collect();
+                let tris: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
+                // A degenerate mesh still gets a collider so the handle stays
+                // valid; an empty ball never senses or blocks anything.
+                ColliderBuilder::trimesh(verts, tris).unwrap_or_else(|_| ColliderBuilder::ball(0.0))
+            }
+        };
+        // `ColliderBuilder::rotation` takes an axis-angle, not a quaternion.
+        let (axis, angle) = to_rapier_rot(rotation).to_axis_angle();
+        let collider = builder
+            .sensor(true)
+            .active_events(ActiveEvents::COLLISION_EVENTS)
+            .translation(to_rapier(center))
+            .rotation(axis * angle)
+            .build();
+        let handle = self.world.insert_collider(collider, None);
+        self.refresh_queries();
+        self.push_entry(Entry {
+            collider: Some(handle),
+            ..Entry::default()
         })
     }
 
@@ -319,15 +401,50 @@ impl RapierWorld {
     }
 
     /// Step the world by `dt`, syncing rapier's Y-up Z-forward convention with
-    /// the engine's Z-up right-handed convention.
+    /// the engine's Z-up right-handed convention. Collision events from this
+    /// step replace the pending list; read them with
+    /// [`RapierWorld::drain_collision_events`] before the next step.
     pub fn step(&mut self, dt: f32, world: &mut crate::ecs::World) {
         if dt <= 0.0 {
             return;
         }
+        self.pending_events.clear();
         self.world.integration_parameters.dt = dt;
         self.sync_kinematic_from_ecs(world);
-        self.world.step();
+        self.world.step_with_events(
+            &(),
+            &ChannelEventCollector::new(
+                self.collision_tx.clone(),
+                self.contact_force_tx.clone(),
+                self.soft_body_tear_tx.clone(),
+            ),
+        );
+        while let Ok(event) = self.collision_rx.try_recv() {
+            let (h1, h2, started) = match event {
+                RapierCollisionEvent::Started(a, b, _) => (a, b, true),
+                RapierCollisionEvent::Stopped(a, b, _) => (a, b, false),
+            };
+            let (Some(a), Some(b)) = (
+                self.engine_handle_of_collider(h1),
+                self.engine_handle_of_collider(h2),
+            ) else {
+                continue;
+            };
+            self.pending_events.push(CollisionEvent {
+                a: BodyHandle(a as u32),
+                b: BodyHandle(b as u32),
+                started,
+            });
+        }
         self.sync_transform_to_ecs(world);
+    }
+
+    /// Take the collision events from the most recent [`RapierWorld::step`]:
+    /// started/stopped pairs in engine handles. They describe only that step —
+    /// the next step clears the list, so drain after stepping (an app that
+    /// never drains loses them, and memory stays bounded).
+    pub fn drain_collision_events(&mut self) -> Vec<CollisionEvent> {
+        std::mem::take(&mut self.pending_events)
     }
 
     /// Ray cast against everything; returns the hit distance, point and normal
@@ -527,6 +644,14 @@ impl RapierWorld {
         self.bound.get(&entity).copied()
     }
 
+    /// The engine handle behind a rapier collider, if an entry still holds it
+    /// (a removed entry holds none, so its events are skipped).
+    fn engine_handle_of_collider(&self, collider: ColliderHandle) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| entry.collider == Some(collider))
+    }
+
     /// Push the ECS body state into rapier before stepping: the kinematic flag,
     /// the mass, the damping and the gravity scale, and for a kinematic body the
     /// Transform position and rotation it is about to be driven to.
@@ -685,6 +810,10 @@ impl PhysicsBackend for RapierWorld {
         }
     }
 
+    fn add_sensor(&mut self, shape: Shape, center: Vec3, rotation: [f32; 4]) -> BodyHandle {
+        BodyHandle(self.add_sensor(shape, center, rotation) as u32)
+    }
+
     fn add_body(&mut self, shape: Shape, center: Vec3, mass: f32, kind: BodyKind) -> BodyHandle {
         match (shape, kind) {
             (Shape::Box { half }, BodyKind::Dynamic) => {
@@ -736,6 +865,10 @@ impl PhysicsBackend for RapierWorld {
 
     fn step(&mut self, dt: f32, world: &mut crate::ecs::World) {
         self.step(dt, world);
+    }
+
+    fn drain_collision_events(&mut self) -> Vec<CollisionEvent> {
+        self.drain_collision_events()
     }
 
     fn ray_cast(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Option<RayHit> {

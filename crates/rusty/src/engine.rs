@@ -724,6 +724,31 @@ impl Engine {
             .0 as usize
     }
 
+    /// A sensor box through the seam: the backend receives a
+    /// [`Shape::Box`] sensor with `yaw` baked into the rotation. Bodies pass
+    /// through it and report collision events (see
+    /// [`Engine::drain_collision_events`]); backends without sensors degrade
+    /// to a solid static collider.
+    pub fn add_sensor(&mut self, center: Vec3, half: Vec3, yaw: f32) -> usize {
+        let h = yaw * 0.5;
+        self.physics
+            .add_sensor(
+                crate::physics::backend::Shape::Box { half },
+                center,
+                [h.cos(), 0.0, 0.0, h.sin()],
+            )
+            .0 as usize
+    }
+
+    /// Take the collision events from the most recent simulation step through
+    /// the seam (the backend's pending list; see
+    /// `PhysicsBackend::drain_collision_events`). No degrade logging: an
+    /// empty vec is a valid answer (no contact this step, or a backend with
+    /// no event reporting).
+    pub fn drain_collision_events(&mut self) -> Vec<crate::physics::backend::CollisionEvent> {
+        self.physics.drain_collision_events()
+    }
+
     /// Make a body kinematic (or back to dynamic) through the seam.
     pub fn set_kinematic(&mut self, handle: usize, kinematic: bool) {
         let kind = if kinematic {
