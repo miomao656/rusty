@@ -7,6 +7,23 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **The demo landscape's trees stand up, and five CC-BY species join them**
+  (the poly-trees card). `assets/models/polytrees.glb` vendors five
+  higher-poly Google-Poly trees (2.9k–11.7k verts each against the CC0
+  packs' few hundred) under CC BY 3.0 — per-file attribution appended to
+  `assets/models/CREDITS.md`, license string fetched from each Icosa Gallery
+  source page. They enter the seeded tree scatter through the existing
+  `TREE_NAMES` table (30 names), each species binding its authored albedo
+  through the override seam under its `baseColorFactor`; the placed vertex
+  budget is the evidence line's `tree_verts/` field (1581). The same card
+  fixes the orientation bug the wiring exposed: all three packs author Y-up
+  and the bake read Z, so every tree baked on its side; `prepare` now maps
+  pack +Y onto engine +Z (regression-tested red→green), and the landscape
+  probes were re-measured honestly (the richness pass's hue probe is retired
+  with evidence: its 112° band is unsatisfiable for upright lit canopies and
+  a forest-tint swap moves one pixel in the pose — the forest kind was never
+  in frame there). Tests: demo unit selection/orientation/override specs +
+  the landscape integration probes; other binaries cmp-identical.
 - **The three stored-but-dead seams now dispatch** (the seam-story card).
   `RenderPass`: `Renderer::render` runs registered passes at their declared
   stage boundaries — Shadow before the shadow map, Sky before the sky draw,

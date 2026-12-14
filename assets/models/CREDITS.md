@@ -16,3 +16,25 @@ CC0 requires nothing of you. Crediting Kay and Kenney costs nothing either.
 
 See the repository README under "Where the art comes from" for how these are packed, and
 "Rebuilding them" if you want to regenerate them from the original packs.
+
+## CC-BY pack — attribution required
+
+`polytrees.glb` is built from five higher-poly tree models by **Google**
+(Google Poly archive, hosted by [Icosa Gallery](https://icosa.gallery/)). They
+are **not** CC0 and not covered by the project's MIT licence: each is
+[CC BY 3.0 International](https://creativecommons.org/licenses/by/3.0/).
+Attribution per file — source page fetched 2026-12-14, every page stating
+"CC BY Attribution 3.0 International":
+
+| File (node) | Source page | Licence |
+| --- | --- | --- |
+| `tree_polyPine` | [Pine tree by Google](https://icosa.gallery/view/fCT73jIf5jN) | CC BY 3.0 |
+| `tree_polyBloodwood` | [Bloodwood tree by Google](https://icosa.gallery/view/5MenXQd3qRA) | CC BY 3.0 |
+| `tree_polyElm` | [Elm tree by Google](https://icosa.gallery/view/68OOL4zL6Co) | CC BY 3.0 |
+| `tree_polyQueenPalm` | [Queen Palm Tree by Google](https://icosa.gallery/view/ficLBIjGliK) | CC BY 3.0 |
+| `tree_polyBubinga` | [Tree (BubingaTree) by Google](https://icosa.gallery/view/7qYSFCnZTB6) | CC BY 3.0 |
+
+The five source glTF+bin+PNG sets were repacked into the one `.glb` without
+geometry changes (attributes de-interleaved); the base-color textures were
+downscaled 2048→1024 px for the vendored size budget. Attribution above covers
+all three transforms; CC BY 3.0 requires the credit lines, nothing more.

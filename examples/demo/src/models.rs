@@ -1,8 +1,10 @@
 //! Open-source glb model placement for the landscape preset.
 //!
-//! The landscape preset draws its vegetation from the CC0 packs in
-//! `assets/models/` (credits: `CREDITS.md` beside the packs — Kay Lousberg +
-//! Kenney, kept untouched) instead of the procedural [`rusty::vegetation`]
+//! The landscape preset draws its vegetation from the packs in
+//! `assets/models/` — the two CC0 packs (credits: `CREDITS.md` beside them,
+//! Kay Lousberg + Kenney, kept untouched) plus `polytrees.glb`, five
+//! higher-poly trees under CC BY 3.0 with per-file attribution appended to
+//! the same `CREDITS.md` — instead of the procedural [`rusty::vegetation`]
 //! meshes: the same seeded scatter (same rules — water line, slope thresholds,
 //! plaza/lake exclusions), but every instance is a named node from the packs,
 //! baked into one world-space mesh per (kind × node name) with the instance
@@ -19,10 +21,10 @@
 //! # Selection and placement
 //!
 //! [`TREE_NAMES`], [`ROCK_NAMES`], [`GRASS_NAMES`] and [`BUSH_NAMES`] are the
-//! deterministic name tables (forest pack first, then nature pack); instance
-//! `i` of a kind takes `names[i % names.len()]`. Positions, scale, yaw and
-//! variant come from two [`VegetationPlan::generate`] calls over the same
-//! heightfield and exclusion config:
+//! deterministic name tables (forest pack first, then nature pack, then the
+//! CC-BY poly pack); instance `i` of a kind takes `names[i % names.len()]`.
+//! Positions, scale, yaw and variant come from two [`VegetationPlan::generate`]
+//! calls over the same heightfield and exclusion config:
 //!
 //! - plan A (`seed ^ 0x1A2B_3C4D`, the preset's historical tree/rock seed):
 //!   96 trees, 36 rocks — the tree and rock instances.
@@ -30,6 +32,14 @@
 //!   are bushes, the rest (504) grass tufts.
 //!
 //! Both plans are pure and seeded, so two runs place bit-equal instances.
+//!
+//! # Orientation
+//!
+//! All three packs author Y-up (the glTF convention); the engine is Z-up.
+//! [`prepare`] rotates every mesh +90° about X — pack +Y (up) lands on engine
+//! +Z — so the seating box and the height normalisation below read the tree's
+//! true height. Without the rotation the packs bake lying on their side; the
+//! `prepare_maps_pack_y_up_onto_engine_z_up` regression pins the mapping.
 //!
 //! # Materials — authored content wins where it is art
 //!
@@ -54,6 +64,11 @@
 //!   Colours stay in the demo bake structures rather than a `MeshData` field
 //!   because the demo never goes through the asset loader's mesh path — it
 //!   parses the packs and bakes world-space geometry directly.
+//! - **polytrees.glb** carries one authored base-color PNG per species
+//!   (picture art, unlike forest's ramp): each species binds its image through
+//!   the override seam — [`Material::override_albedo`] registered with
+//!   [`rusty::render::Renderer::add_material_override`] — under the species'
+//!   authored `baseColorFactor` tint.
 //!
 //! Where a pack authors art for a kind, the material tint goes neutral so the
 //! authored colour is the colour; the W1 tint table is the fallback for the
@@ -64,6 +79,7 @@
 //! |-------|--------|--------------------------|----------------|-------|---------|
 //! | tree  | forest | Rock                     | canopy green   | 0.90  | 2.5/1.1 |
 //! | tree  | nature | Rock                     | neutral (COLOR_0) | 0.95  | 2.5/1.1 |
+//! | tree  | poly   | override PNG             | baseColorFactor   | 0.95  | 2.5/1.1 |
 //! | rock  | both   | Rock                     | neutral        | 0.90  | —       |
 //! | grass | forest | Sand                     | green tint     | 0.95  | 5.0/1.7 |
 //! | grass | nature | Sand                     | neutral (COLOR_0) | 0.95  | 5.0/1.7 |
@@ -97,6 +113,12 @@
 //! a constant world grain (nature has no UVs). Tangents are `Vec3::X` — no
 //! normal-mapped material draws these meshes.
 //!
+//! # Vertex budget
+//!
+//! The poly species are 2.9k–11.7k verts each against the CC0 packs' few
+//! hundred; the placed average is the evidence line's `tree_verts/` field
+//! (`Placement::tree_vert_budget`).
+//!
 //! # Failures
 //!
 //! A missing or unparseable pack exits 2 (the demo's argument-error
@@ -129,6 +151,12 @@ pub const NATURE_GLB: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../assets/models/nature.glb"
 );
+/// polytrees.glb — the CC-BY higher-poly pack's asset root, relative to the
+/// demo crate's manifest.
+pub const POLY_GLB: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/models/polytrees.glb"
+);
 
 /// Seed tag of the tree/rock scatter (the preset's historical vegetation seed).
 const PLAN_A_SEED_TAG: u64 = 0x1A2B_3C4D;
@@ -155,8 +183,9 @@ const BUSH_TARGET: usize = 16;
 const FOREST_TREE_TINT: [f32; 4] = [0.22, 0.38, 0.16, 1.0];
 
 /// Tree node names, in placement-cycling order: forest pack first, then
-/// nature's pines (both variants) and palms. 25 names.
-pub const TREE_NAMES: [&str; 25] = [
+/// nature's pines (both variants) and palms, then the CC-BY poly pack's
+/// species. 30 names.
+pub const TREE_NAMES: [&str; 30] = [
     // forest.glb
     "Tree_1_A_Color1",
     "Tree_1_C_Color1",
@@ -185,6 +214,22 @@ pub const TREE_NAMES: [&str; 25] = [
     "tree_palmDetailedTall",
     "tree_palmShort",
     "tree_palmTall",
+    // polytrees.glb — CC BY 3.0 (see CREDITS.md)
+    "tree_polyPine",
+    "tree_polyBloodwood",
+    "tree_polyElm",
+    "tree_polyQueenPalm",
+    "tree_polyBubinga",
+];
+
+/// The poly pack's species names — the tail of [`TREE_NAMES`], in pack order
+/// (the selection test pins the two together).
+pub const POLY_TREE_NAMES: [&str; 5] = [
+    "tree_polyPine",
+    "tree_polyBloodwood",
+    "tree_polyElm",
+    "tree_polyQueenPalm",
+    "tree_polyBubinga",
 ];
 
 /// Rock node names: forest rocks, then nature's `rock_*` and `stone_*`.
@@ -229,9 +274,9 @@ const ROCK_HEIGHT: (f32, f32) = (14.0, 40.0);
 const GRASS_HEIGHT: (f32, f32) = (6.0, 14.0);
 const BUSH_HEIGHT: (f32, f32) = (25.0, 60.0);
 
-/// One kind's placement inputs: name table, scatter instances, the kind's
-/// (forest-pack, nature-pack) material pair and its target-height range.
-type KindSpec<'a> = (&'a [&'a str], &'a [Instance], (u32, u32), (f32, f32));
+/// One kind's placement inputs: name table, scatter instances, the per-name
+/// material (parallel to the name table) and its target-height range.
+type KindSpec<'a> = (&'a [&'a str], &'a [Instance], &'a [u32], (f32, f32));
 
 /// One drawn group: a merged mesh (one node name of one kind, every instance
 /// baked in) and its kind's material.
@@ -255,6 +300,8 @@ pub struct Placement {
     pub grass: usize,
     /// Bush instances placed (evidence).
     pub bushes: usize,
+    /// Mean baked vertices per placed tree (evidence: the vertex budget).
+    pub tree_vert_budget: usize,
 }
 
 /// A node's mesh in pack space — pre-transformed by the node's world matrix —
@@ -342,16 +389,19 @@ fn node_world(nodes: &[GltfNode], i: usize, cache: &mut Vec<Option<Mat4>>) -> Ma
     world
 }
 
-/// Resolve a node name against both packs: the first pack whose nodes carry
-/// it wins (the tables never list a name twice). `None` when no pack has it.
-fn resolve<'a>(
-    forest: &'a GltfImport,
-    nature: &'a GltfImport,
-    name: &str,
-) -> Option<(usize, &'a GltfImport)> {
-    for import in [forest, nature] {
+/// The packs author Y-up (the glTF convention); the engine is Z-up. +90°
+/// about X maps pack +Y (up) onto engine +Z: `(x, y, z) → (x, −z, y)`.
+fn y_up_to_z_up(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, -v.z, v.y)
+}
+
+/// Resolve a node name against the packs in order: the first pack whose nodes
+/// carry it wins (the tables never list a name twice). Returns the pack index
+/// and the node index. `None` when no pack has it.
+fn resolve<'a>(packs: &[&'a GltfImport], name: &str) -> Option<(usize, usize, &'a GltfImport)> {
+    for (pi, import) in packs.iter().enumerate() {
         if let Some(i) = import.nodes.iter().position(|n| n.name == name) {
-            return Some((i, import));
+            return Some((pi, i, import));
         }
     }
     None
@@ -364,15 +414,13 @@ fn prepare(mesh: &GltfMesh, world: Mat4) -> Prepared {
     let pos: Vec<Vec3> = mesh
         .positions
         .iter()
-        .map(|p| world.transform_point(Vec3::new(p[0], p[1], p[2])))
+        .map(|p| y_up_to_z_up(world.transform_point(Vec3::new(p[0], p[1], p[2]))))
         .collect();
     let nrm: Vec<Vec3> = mesh
         .normals
         .iter()
         .map(|n| {
-            let d = world
-                .transform_dir(Vec3::new(n[0], n[1], n[2]))
-                .normalized();
+            let d = y_up_to_z_up(world.transform_dir(Vec3::new(n[0], n[1], n[2]))).normalized();
             if d.is_finite() && d.length_sq() > 1e-8 {
                 d
             } else {
@@ -415,6 +463,17 @@ fn forest_tree_material() -> Material {
     Material::new(TexId::Rock)
         .tinted(FOREST_TREE_TINT)
         .rough(0.9)
+        .wind(2.5, 1.1)
+}
+
+/// One poly pack tree material: the species' authored albedo through the
+/// override seam (the pack's base-color PNGs are picture art, unlike forest's
+/// ramp — module doc), the species' `baseColorFactor` as the tint, rough
+/// canopy, wind like the other tree kinds. The unit test pins the spec.
+fn poly_tree_material() -> Material {
+    Material::new(TexId::Rock)
+        .override_albedo()
+        .rough(0.95)
         .wind(2.5, 1.1)
 }
 
@@ -462,15 +521,18 @@ fn bake(mb: &mut MeshBuilder, prep: &Prepared, inst: &Instance, target: f32) {
     mb.indices.extend(prep.idx.iter().map(|&i| first + i));
 }
 
-/// Build the landscape's model placement: parse both packs, scatter the two
-/// seeded plans over the heightfield, bake every instance into its
-/// (kind × node name) group and upload one mesh + its pack's material per
-/// group. Exits 2 when a pack is missing, unparseable or imageless.
+/// Build the landscape's model placement: parse the three packs, scatter the
+/// two seeded plans over the heightfield, bake every instance into its
+/// (kind × node name) group and upload one mesh + its per-name material per
+/// group. Exits 2 when a pack is missing or unparseable.
 pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
     let forest =
         gltf::parse(FOREST_GLB).unwrap_or_else(|e| crate::fail(&format!("{FOREST_GLB}: {e}")));
     let nature =
         gltf::parse(NATURE_GLB).unwrap_or_else(|e| crate::fail(&format!("{NATURE_GLB}: {e}")));
+    let poly = gltf::parse(POLY_GLB).unwrap_or_else(|e| crate::fail(&format!("{POLY_GLB}: {e}")));
+    // Pack order is the resolution order of every name table.
+    let packs = [&forest, &nature, &poly];
 
     // ---- the two seeded scatters ----------------------------------------
     let plan_a = VegetationPlan::generate(
@@ -489,6 +551,47 @@ pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
     let tree_nature_mat = engine
         .renderer
         .add_material(Material::new(TexId::Rock).rough(0.95).wind(2.5, 1.1));
+    // One material per poly species: the authored albedo through the override
+    // seam under the species' baseColorFactor (the mesh's material name picks
+    // the image and the factor).
+    let poly_tree_mats: Vec<(&str, u32)> = POLY_TREE_NAMES
+        .iter()
+        .map(|name| {
+            let (_, i, import) = resolve(&[&poly], name).expect("a poly name resolves in poly");
+            let mesh = &import.meshes[import.nodes[i].mesh.expect("node carries a mesh")];
+            let mat_def = import
+                .materials
+                .iter()
+                .find(|m| mesh.material.as_deref() == Some(m.name.as_str()))
+                .expect("the poly mesh names a material");
+            let img = import
+                .images
+                .iter()
+                .find(|i| mat_def.texture.as_deref() == Some(i.name.as_str()))
+                .expect("the poly material's texture resolves to an image");
+            let mat = engine.renderer.add_material_override(
+                poly_tree_material().tinted(mat_def.base_color),
+                Some((&img.rgba, img.width, img.height)),
+                None,
+            );
+            (*name, mat)
+        })
+        .collect();
+    let tree_mats: Vec<u32> = TREE_NAMES
+        .iter()
+        .map(|name| {
+            let (pi, _, _) = resolve(&packs, name).expect("a tree name resolves in a pack");
+            match pi {
+                0 => tree_forest_mat,
+                1 => tree_nature_mat,
+                _ => *poly_tree_mats
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, m)| m)
+                    .expect("a poly tree name has its override material"),
+            }
+        })
+        .collect();
     let rock_mat = engine
         .renderer
         .add_material(Material::new(TexId::Rock).rough(0.9));
@@ -514,57 +617,37 @@ pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
     let device = &engine.gpu.device;
     let mut groups = Vec::new();
     // Node-world caches, one per pack, sized once for the whole build.
-    let mut forest_cache = vec![None; forest.nodes.len()];
-    let mut nature_cache = vec![None; nature.nodes.len()];
+    let mut caches: Vec<Vec<Option<Mat4>>> =
+        packs.iter().map(|p| vec![None; p.nodes.len()]).collect();
+    let rock_mats = vec![rock_mat; ROCK_NAMES.len()];
+    let grass_mats = vec![grass_forest_mat, grass_nature_mat, grass_nature_mat];
+    let bush_mats = vec![
+        bush_forest_mat,
+        bush_forest_mat,
+        bush_nature_mat,
+        bush_nature_mat,
+        bush_nature_mat,
+    ];
+    let mut tree_verts = 0usize;
     let kinds: [KindSpec; 4] = [
-        (
-            &TREE_NAMES,
-            &plan_a.trees,
-            (tree_forest_mat, tree_nature_mat),
-            TREE_HEIGHT,
-        ),
-        (
-            &ROCK_NAMES,
-            &plan_a.rocks,
-            (rock_mat, rock_mat),
-            ROCK_HEIGHT,
-        ),
-        (
-            &GRASS_NAMES,
-            tufts,
-            (grass_forest_mat, grass_nature_mat),
-            GRASS_HEIGHT,
-        ),
-        (
-            &BUSH_NAMES,
-            bushes,
-            (bush_forest_mat, bush_nature_mat),
-            BUSH_HEIGHT,
-        ),
+        (&TREE_NAMES, &plan_a.trees, &tree_mats, TREE_HEIGHT),
+        (&ROCK_NAMES, &plan_a.rocks, &rock_mats, ROCK_HEIGHT),
+        (&GRASS_NAMES, tufts, &grass_mats, GRASS_HEIGHT),
+        (&BUSH_NAMES, bushes, &bush_mats, BUSH_HEIGHT),
     ];
     for (names, instances, mats, heights) in kinds {
         // Prepare every name of the kind once (deterministic table order);
-        // each name resolves to its own pack's material of the kind.
+        // each name takes its per-name material of the kind.
         let mut preps: Vec<Option<(Prepared, u32)>> = Vec::with_capacity(names.len());
-        for name in names {
-            let prepared = resolve(&forest, &nature, name).map(|(i, import)| {
-                let cache = if std::ptr::eq(import, &forest) {
-                    &mut forest_cache
-                } else {
-                    &mut nature_cache
-                };
-                let world = node_world(&import.nodes, i, cache);
-                let mat = if std::ptr::eq(import, &forest) {
-                    mats.0
-                } else {
-                    mats.1
-                };
+        for (slot, name) in names.iter().enumerate() {
+            let prepared = resolve(&packs, name).map(|(pi, i, import)| {
+                let world = node_world(&import.nodes, i, &mut caches[pi]);
                 (
                     prepare(
                         &import.meshes[import.nodes[i].mesh.expect("node carries a mesh")],
                         world,
                     ),
-                    mat,
+                    mats[slot],
                 )
             });
             preps.push(prepared);
@@ -580,6 +663,9 @@ pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
                     target_height(heights, inst),
                 );
             }
+        }
+        if std::ptr::eq(names, TREE_NAMES.as_slice()) {
+            tree_verts = builders.iter().map(|b| b.vertices.len()).sum();
         }
         for (builder, prep) in builders.into_iter().zip(preps) {
             if let Some((_, mat)) = prep
@@ -597,6 +683,7 @@ pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
         rocks: plan_a.rocks.len(),
         grass: tufts.len(),
         bushes: bushes.len(),
+        tree_vert_budget: tree_verts / plan_a.trees.len().max(1),
     }
 }
 
@@ -611,6 +698,13 @@ mod tests {
     fn model_node_selection_matches_the_packs() {
         let forest = gltf::parse(FOREST_GLB).expect("forest.glb parses");
         let nature = gltf::parse(NATURE_GLB).expect("nature.glb parses");
+        let poly = gltf::parse(POLY_GLB).expect("polytrees.glb parses");
+        let packs = [&forest, &nature, &poly];
+        assert_eq!(
+            TREE_NAMES[TREE_NAMES.len() - POLY_TREE_NAMES.len()..],
+            POLY_TREE_NAMES,
+            "the poly names are not the tail of the tree table"
+        );
         let mut seen: Vec<&str> = Vec::new();
         for names in [
             TREE_NAMES.as_slice(),
@@ -622,8 +716,8 @@ mod tests {
             for name in names {
                 assert!(!seen.contains(name), "{name} listed twice");
                 seen.push(name);
-                let (i, import) = resolve(&forest, &nature, name)
-                    .unwrap_or_else(|| panic!("{name} is in no pack"));
+                let (_, i, import) =
+                    resolve(&packs, name).unwrap_or_else(|| panic!("{name} is in no pack"));
                 let node = &import.nodes[i];
                 let mesh = &import.meshes[node.mesh.expect("node carries a mesh")];
                 assert!(!mesh.positions.is_empty(), "{name} has no positions");
@@ -641,6 +735,8 @@ mod tests {
     fn bake_carries_authored_vertex_colors() {
         let forest = gltf::parse(FOREST_GLB).expect("forest.glb parses");
         let nature = gltf::parse(NATURE_GLB).expect("nature.glb parses");
+        let poly = gltf::parse(POLY_GLB).expect("polytrees.glb parses");
+        let packs = [&forest, &nature, &poly];
         let inst = Instance {
             pos: Vec3::ZERO,
             scale: 1.0,
@@ -648,7 +744,7 @@ mod tests {
             variant: 0,
         };
 
-        let (i, import) = resolve(&forest, &nature, "tree_pineDefaultA").expect("pine resolves");
+        let (_, i, import) = resolve(&packs, "tree_pineDefaultA").expect("pine resolves");
         let mesh = &import.meshes[import.nodes[i].mesh.expect("node carries a mesh")];
         assert!(!mesh.colors.is_empty(), "nature pine carries no COLOR_0");
         let mut mb = MeshBuilder::new();
@@ -658,7 +754,7 @@ mod tests {
             "the pine's first vertex lost its authored colour"
         );
 
-        let (j, fin) = resolve(&forest, &nature, "Tree_1_A_Color1").expect("tree resolves");
+        let (_, j, fin) = resolve(&packs, "Tree_1_A_Color1").expect("tree resolves");
         let fmesh = &fin.meshes[fin.nodes[j].mesh.expect("node carries a mesh")];
         assert!(
             fmesh.colors.is_empty(),
@@ -693,5 +789,67 @@ mod tests {
             mat.overrides, None,
             "the ramp-texture override is still bound"
         );
+    }
+
+    /// Regression for the orientation bug the poly lane found: all three
+    /// packs author Y-up and the engine is Z-up, so [`prepare`] must map pack
+    /// +Y onto engine +Z. Before the rotation the seating height read the
+    /// mesh's Z extent (0.39 for a nature pine) and every tree baked on its
+    /// side; the prepared height must now be the Y extent (1.48).
+    #[test]
+    fn prepare_maps_pack_y_up_onto_engine_z_up() {
+        let forest = gltf::parse(FOREST_GLB).expect("forest.glb parses");
+        let nature = gltf::parse(NATURE_GLB).expect("nature.glb parses");
+        let poly = gltf::parse(POLY_GLB).expect("polytrees.glb parses");
+        let packs = [&forest, &nature, &poly];
+        let (_, i, import) = resolve(&packs, "tree_pineTallA").expect("pine resolves");
+        let mesh = &import.meshes[import.nodes[i].mesh.expect("node carries a mesh")];
+        let z_extent = mesh.positions.iter().map(|p| p[2]).fold(f32::MIN, f32::max)
+            - mesh.positions.iter().map(|p| p[2]).fold(f32::MAX, f32::min);
+        let prep = prepare(mesh, Mat4::IDENTITY);
+        assert!(
+            prep.height > z_extent * 2.0,
+            "the pine still bakes on its side: prepared height {:.2} vs raw Z extent {:.2}",
+            prep.height,
+            z_extent
+        );
+        // The seat is the trunk base: the prepared mesh's min Z is its floor.
+        let min_z = prep.pos.iter().map(|p| p.z).fold(f32::MAX, f32::min);
+        assert!(
+            (min_z - prep.seat.z).abs() < 1e-6,
+            "the seat is not the prepared mesh's floor"
+        );
+    }
+
+    /// The poly kind binds the authored albedo through the override seam:
+    /// the hookup is on (albedo only, no normal) with canopy wind, and every
+    /// species image decodes to a full RGBA8 buffer.
+    #[test]
+    fn poly_tree_materials_bind_the_authored_albedo() {
+        let mat = poly_tree_material();
+        assert_eq!(
+            mat.overrides,
+            Some(rusty::render::renderer::OverrideSpec {
+                albedo: true,
+                normal: false,
+            }),
+            "the poly material is not an albedo-only override"
+        );
+        assert_eq!(mat.wind, [1.0, 2.5, 1.1, 0.0], "poly trees do not sway");
+        let poly = gltf::parse(POLY_GLB).expect("polytrees.glb parses");
+        assert_eq!(poly.images.len(), POLY_TREE_NAMES.len());
+        for img in &poly.images {
+            assert_eq!(
+                img.rgba.len(),
+                (img.width * img.height * 4) as usize,
+                "{} decodes to the wrong size",
+                img.name
+            );
+            assert!(
+                img.rgba.chunks(4).any(|px| px[3] != 0),
+                "{} decodes empty",
+                img.name
+            );
+        }
     }
 }

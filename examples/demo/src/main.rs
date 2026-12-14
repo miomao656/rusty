@@ -2959,11 +2959,12 @@ fn print_evidence(
     let shadow_size = renderer.shadow_size();
     if let Some(land) = &demo.landscape {
         println!(
-            "demo: {tag}=landscape models=trees/{} rocks/{} grass/{} bushes/{} water=on mountains=no post={} lights={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms",
+            "demo: {tag}=landscape models=trees/{} rocks/{} grass/{} bushes/{} tree_verts/{} water=on mountains=no post={} lights={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms",
             land.models.trees,
             land.models.rocks,
             land.models.grass,
             land.models.bushes,
+            land.models.tree_vert_budget,
             landscape_post_chain(renderer),
             demo.lights.len(),
             frames,
@@ -3026,11 +3027,12 @@ fn print_profiler(profiler: &Profiler) {
 fn print_final(demo: &Demo) {
     if let Some(land) = &demo.landscape {
         println!(
-            "demo: final landscape models=trees/{} rocks/{} grass/{} bushes/{} water=on peak_scope={:.3}ms",
+            "demo: final landscape models=trees/{} rocks/{} grass/{} bushes/{} tree_verts/{} water=on peak_scope={:.3}ms",
             land.models.trees,
             land.models.rocks,
             land.models.grass,
             land.models.bushes,
+            land.models.tree_vert_budget,
             demo.profiler.peak(),
         );
         return;
