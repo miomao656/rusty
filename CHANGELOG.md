@@ -5,6 +5,33 @@ Keep a Changelog; the versioning follows SemVer.
 
 ## [Unreleased]
 
+### Fixed
+
+- **B1: `Draw::model` is now applied to raster geometry** — the scene vertex
+  stage previously ignored `Draw::model` unless instancing was on, so every
+  editor node rendered at the origin regardless of its world transform. The fix
+  extends the per-draw uniform block (`DrawVelocity` → `DrawParams`, 256 bytes
+  with padding) to carry the model matrix and a `model_on` flag; all four vertex
+  shaders (scene, scene_wind, mesh, shadow) now apply the transform when
+  `model_on.x > 0.5`. Identity models keep today's byte-identical pixels by
+  construction (verified: demo-wide baseline cmp-identical). Per-draw velocity
+  offsets are correct in the depth pre-pass and shadow pass (was offset 0 for
+  all draws). Shadow draws get their own params slots (buffer widened to
+  VELOCITY_MAX_DRAWS + SHADOW_MAX_DRAWS); excess past the cap are skipped.
+  Examples that baked world-space vertices (cube, plugin_demo, raytracing) now
+  pass `Mat4::IDENTITY` for draws/shadow_draws to avoid double-transforming;
+  their stale doc comments updated. TAA test rewritten to detect silhouette
+  bbox dynamically and assert centroid motion (proves model-driven motion).
+  New tests: `crates/rusty/tests/coverage_draw_model.rs` (translation/rotation
+  vs baked geometry tolerance 0, shadow caster model moves its shadow, depth
+  pre-pass honors model) and `crates/editor/tests/draw_model.rs` (two RON
+  scenes at (0,0,0) vs (5,0,0) render different non-black editor BMPs at
+  1280x720; below ~1000 px the dock grid hides the viewport, so 640x480 cannot
+  observe it). Baselines: demo-wide and walk stay byte-identical; cube
+  (327 px), plugin_demo (29 px) and raytracing (866 px) differ only in the
+  ground-shadow region — `fit_shadow_matrix` now uses the caster's world bounds
+  instead of bounds × model. Workspace: 1096 tests.
+
 ### Changed
 
 - **Trait-object refactor for physics/audio seams** — the engine's `physics`

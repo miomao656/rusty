@@ -118,11 +118,13 @@ struct IrradianceParams {
 @group(1) @binding(14) var override_albedo_tex : texture_2d<f32>;
 @group(1) @binding(15) var override_normal_tex : texture_2d<f32>;
 
-struct DrawVelocity {
+struct DrawParams {
   velocity : vec4<f32>,
+  model : mat4x4<f32>,
+  model_on : vec4<f32>,
 };
 
-@group(2) @binding(0) var<uniform> draw_velocity : DrawVelocity;
+@group(2) @binding(0) var<uniform> draw_params : DrawParams;
 
 struct InstanceParams {
   enabled : f32,
@@ -278,6 +280,11 @@ fn emit_vertex(src : u32, slot : u32, inst : u32) {
     world = (x * vec4<f32>(v.pos, 1.0)).xyz;
     normal = (x * vec4<f32>(v.normal, 0.0)).xyz;
     tangent = (x * vec4<f32>(v.tangent, 0.0)).xyz;
+  } else if (draw_params.model_on.x > 0.5) {
+    let m = draw_params.model;
+    world = (m * vec4<f32>(v.pos, 1.0)).xyz;
+    normal = (m * vec4<f32>(v.normal, 0.0)).xyz;
+    tangent = (m * vec4<f32>(v.tangent, 0.0)).xyz;
   }
   mesh_out.vertices[slot].world = world;
   mesh_out.vertices[slot].normal = normal;
@@ -467,7 +474,7 @@ fn fs_main(input : VertexOutput) -> FragmentOutput {
   let color = mix(radiance, camera.fog_color, fog);
 
   var velocity = vec2<f32>(0.0);
-  let prev_world = input.world - draw_velocity.velocity.xyz * draw_velocity.velocity.w;
+  let prev_world = input.world - draw_params.velocity.xyz * draw_params.velocity.w;
   let cur_clip = camera.view_proj * vec4<f32>(input.world, 1.0);
   let prev_clip = camera.prev_view_proj * vec4<f32>(prev_world, 1.0);
   if (cur_clip.w > 0.0 && prev_clip.w > 0.0) {

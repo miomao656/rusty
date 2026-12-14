@@ -260,7 +260,10 @@ pub struct MaterialGpu {
     pub override_normal_view: Option<wgpu::TextureView>,
 }
 
-/// A draw the game asks for: one mesh, one material, one transform.
+/// A draw the game asks for: one mesh, one material, one world transform.
+/// `model` is applied by the raster vertex stage (scene, wind, mesh, shadow);
+/// identity means vertices are already in world space. Instanced draws ignore
+/// `model` (the instance matrix wins).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Draw {
     pub mesh: u32,
@@ -489,21 +492,29 @@ pub struct TaaParams {
     pub _pad0: f32,
 }
 
-/// Per-draw velocity block, mirrored in WGSL (`DrawVelocity` in
+/// Per-draw params block, mirrored in WGSL (`DrawParams` in
 /// `scene.wgsl`), bound through a dynamic offset in the scene pass.
 /// `velocity.xyz` is the draw's world-space translation velocity in units
-/// per second (zero for static draws), `velocity.w` the frame's dt. The
-/// 256-byte stride keeps every dynamic offset aligned on every backend.
+/// per second (zero for static draws), `velocity.w` the frame's dt.
+/// `model` is the world transform (column-major), `model_on.x` is 1.0 when
+/// non-identity else 0.0. The struct is padded to 256 bytes to match the
+/// dynamic-offset stride (VELOCITY_STRIDE).
 #[derive(Clone, Copy, Pod, Zeroable)]
-#[repr(C)]
-pub struct DrawVelocity {
+#[repr(C, align(256))]
+pub struct DrawParams {
     pub velocity: [f32; 4],
+    pub model: [f32; 16],
+    pub model_on: [f32; 4],
+    pub _pad: [f32; 40], // Padding to reach 256 bytes total.
 }
 
 /// The velocity buffer's per-draw stride in bytes (256 keeps the dynamic
 /// offsets aligned wherever the adapter asks) and the draw capacity.
 const VELOCITY_STRIDE: u64 = 256;
 const VELOCITY_MAX_DRAWS: usize = 2048;
+/// Shadow draws share the params buffer after view draws. Capacity matches
+/// VELOCITY_MAX_DRAWS (1 MB total buffer); excess shadow draws are skipped.
+const SHADOW_MAX_DRAWS: usize = VELOCITY_MAX_DRAWS;
 
 /// Per-draw instance params block, mirrored in WGSL (`InstanceParams` in
 /// `scene.wgsl`), bound at group 3. `enabled` is 1.0 while the draw fetches
@@ -921,7 +932,7 @@ pub struct Renderer {
     velocity_buffer: wgpu::Buffer,
     velocity_bind_group: wgpu::BindGroup,
     /// CPU scratch for the per-frame velocity upload.
-    velocity_scratch: Vec<DrawVelocity>,
+    velocity_scratch: Vec<DrawParams>,
     /// The group-3 instance layout: the per-draw params block plus the
     /// transform array, referenced by the scene and depth-resolve pipelines.
     instance_layout: wgpu::BindGroupLayout,
@@ -1624,11 +1635,13 @@ impl Renderer {
             label: Some("velocity layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX
+                    | wgpu::ShaderStages::FRAGMENT
+                    | wgpu::ShaderStages::MESH,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: true,
-                    min_binding_size: Some(std::num::NonZeroU64::new(16).unwrap()),
+                    min_binding_size: Some(std::num::NonZeroU64::new(256).unwrap()),
                 },
                 count: None,
             }],
@@ -2144,7 +2157,12 @@ impl Renderer {
                     // queue's) exactly as the scene pass does. The layout
                     // entry sits at index 3 — wgpu maps entries to group
                     // indices positionally.
-                    bind_group_layouts: &[Some(&global_layout), None, None, Some(&instance_layout)],
+                    bind_group_layouts: &[
+                        Some(&global_layout),
+                        None,
+                        Some(&velocity_layout),
+                        Some(&instance_layout),
+                    ],
                     immediate_size: 0,
                 }),
             ),
@@ -2183,7 +2201,11 @@ impl Renderer {
             layout: Some(
                 &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("shadow layout"),
-                    bind_group_layouts: &[Some(&shadow_layout), Some(&material_layout)],
+                    bind_group_layouts: &[
+                        Some(&shadow_layout),
+                        Some(&material_layout),
+                        Some(&velocity_layout),
+                    ],
                     immediate_size: 0,
                 }),
             ),
@@ -2778,7 +2800,7 @@ impl Renderer {
         // scene pipeline that references it).
         let velocity_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("velocity"),
-            size: VELOCITY_STRIDE * VELOCITY_MAX_DRAWS as u64,
+            size: VELOCITY_STRIDE * (VELOCITY_MAX_DRAWS + SHADOW_MAX_DRAWS) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2794,11 +2816,19 @@ impl Renderer {
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &velocity_buffer,
                     offset: 0,
-                    size: Some(std::num::NonZeroU64::new(16).unwrap()),
+                    size: Some(std::num::NonZeroU64::new(256).unwrap()),
                 }),
             }],
         });
-        let velocity_scratch = vec![DrawVelocity { velocity: [0.0; 4] }; VELOCITY_MAX_DRAWS];
+        let velocity_scratch = vec![
+            DrawParams {
+                velocity: [0.0; 4],
+                model: [0.0; 16],
+                model_on: [0.0; 4],
+                _pad: [0.0; 40]
+            };
+            VELOCITY_MAX_DRAWS + SHADOW_MAX_DRAWS
+        ];
         // The flag-off instance group: `enabled = 0` and one identity row.
         // Every non-instanced scene/depth draw binds it; the shader's gated
         // branch never reads the matrices while the flag is off, so those
@@ -4864,13 +4894,25 @@ impl Renderer {
                 });
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.shadow_bind_group, &[]);
-                for draw in view.shadow_draws.iter() {
+                // Each shadow draw binds its own params slot at offset
+                // (VELOCITY_MAX_DRAWS + j) * VELOCITY_STRIDE. Excess shadow
+                // draws past SHADOW_MAX_DRAWS are skipped (the params buffer
+                // has no slot for them). fit_shadow_matrix already transforms
+                // caster bounds by model, so bounds and rendered caster agree.
+                for (j, draw) in view.shadow_draws.iter().enumerate().take(SHADOW_MAX_DRAWS) {
                     let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
                         continue;
                     };
                     let Some(material) = self.materials.get(draw.material as usize) else {
                         continue;
                     };
+                    // Bind per-shadow-draw velocity/model params at the correct offset.
+                    let slot = VELOCITY_MAX_DRAWS + j;
+                    pass.set_bind_group(
+                        2,
+                        &self.velocity_bind_group,
+                        &[slot as u32 * VELOCITY_STRIDE as u32],
+                    );
                     pass.set_bind_group(
                         1,
                         material.bind_group.as_ref().expect("material bind group"),
@@ -4886,8 +4928,9 @@ impl Renderer {
         // ---- pass 1b: depth resolve pre-pass ------------------------------
         // A fragment-less run of the same geometry into single-sample depth:
         // MSAA depth can be neither resolved nor sampled, and DoF (and later
-        // SSAO/SSR) need one sample per pixel. The scene's vertices are
-        // already world-space, so only the camera/light globals are bound.
+        // SSAO/SSR) need one sample per pixel. The vertex stage applies the
+        // per-draw model transform, so the depth resolve agrees with the colour
+        // pass. Only the camera/light globals and velocity group are bound.
         // Draws the main pass would skip are skipped here too, so depth and
         // colour agree.
         // The condition covers every depth consumer — DoF, SSAO, SSR and the
@@ -4920,6 +4963,12 @@ impl Renderer {
                 if self.materials.get(draw.material as usize).is_none() {
                     continue;
                 }
+                // Bind per-draw velocity/model params at the correct offset.
+                pass.set_bind_group(
+                    2,
+                    &self.velocity_bind_group,
+                    &[i as u32 * VELOCITY_STRIDE as u32],
+                );
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 // With occlusion on, the cull records do not exist yet (the
@@ -4951,7 +5000,9 @@ impl Renderer {
             }
             // The instanced queue, appended exactly as the scene pass draws
             // it: same mesh, material and instance count, same skip rules.
-            for &(mesh_id, material_id, instance_id) in self.instanced_queue.iter() {
+            let base = view.draws.len();
+            for (k, &(mesh_id, material_id, instance_id)) in self.instanced_queue.iter().enumerate()
+            {
                 let Some(inst) = self.instances.get(instance_id as usize) else {
                     continue;
                 };
@@ -4964,6 +5015,13 @@ impl Renderer {
                 if self.materials.get(material_id as usize).is_none() {
                     continue;
                 }
+                // Bind velocity at the same slot the scene pass uses for this instanced entry.
+                let slot = (base + k).min(VELOCITY_MAX_DRAWS.saturating_sub(1));
+                pass.set_bind_group(
+                    2,
+                    &self.velocity_bind_group,
+                    &[slot as u32 * VELOCITY_STRIDE as u32],
+                );
                 pass.set_bind_group(3, &inst.bind_group, &[]);
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -5013,16 +5071,49 @@ impl Renderer {
             cull_pos = Self::cull_slot_map(compacted_list.as_ref(), view.draws.len());
         }
 
-        // ---- velocity upload ---------------------------------------------
+        // ---- velocity + per-draw model upload --------------------------------
         // Per-draw translation velocity: the delta between this frame's and
         // the previous frame's model transforms, divided by the frame dt,
         // clamped to [`MAX_DRAW_VELOCITY`]. Draws match by index and
         // (mesh, material); a draw whose slot moved contributes zero.
         // Vertex-level animation is out of scope — water, animals and
         // skinning contribute their draw-delta velocity only.
+        //
+        // Per-draw model: identity model + model_on=0 for all slots by
+        // default; then set model and model_on=1 for every view draw
+        // (regardless of dt), so the vertex shader applies the transform.
         let dt = view.time - self.last_time;
+        // Initialize every slot to zero-velocity, identity model, model_on=0.
         for slot in self.velocity_scratch.iter_mut() {
-            *slot = DrawVelocity { velocity: [0.0; 4] };
+            *slot = DrawParams {
+                velocity: [0.0; 4],
+                model: [
+                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+                ],
+                model_on: [0.0; 4],
+                _pad: [0.0; 40],
+            };
+        }
+        // Set model + model_on for every draw (independent of velocity).
+        // Only set model_on=1 when the model is non-identity; identity draws
+        // keep model_on=0 so the shader takes the untouched `world = input.pos`
+        // path byte-identically.
+        for (i, draw) in view.draws.iter().enumerate().take(VELOCITY_MAX_DRAWS) {
+            self.velocity_scratch[i].model = draw.model.m;
+            // Compare against identity: if all 16 elements match, it's identity.
+            let is_identity = draw.model.m == Mat4::IDENTITY.m;
+            self.velocity_scratch[i].model_on[0] = if is_identity { 0.0 } else { 1.0 };
+        }
+        // Shadow draws: write each shadow draw's model into slot
+        // VELOCITY_MAX_DRAWS + j. Excess shadow draws past SHADOW_MAX_DRAWS
+        // are skipped (the shadow pass will skip them too). fit_shadow_matrix
+        // already transforms caster bounds by model, so bounds and rendered
+        // caster agree.
+        for (j, shadow_draw) in view.shadow_draws.iter().enumerate().take(SHADOW_MAX_DRAWS) {
+            let slot = VELOCITY_MAX_DRAWS + j;
+            self.velocity_scratch[slot].model = shadow_draw.model.m;
+            let is_identity = shadow_draw.model.m == Mat4::IDENTITY.m;
+            self.velocity_scratch[slot].model_on[0] = if is_identity { 0.0 } else { 1.0 };
         }
         if dt > 0.0 && dt.is_finite() {
             for (i, draw) in view.draws.iter().enumerate().take(VELOCITY_MAX_DRAWS) {
@@ -5984,9 +6075,9 @@ mod tests {
         assert_eq!(std::mem::size_of::<SsrParams>(), 16);
         // resolution vec2 + accumulation + pad.
         assert_eq!(std::mem::size_of::<TaaParams>(), 16);
-        // The per-draw velocity block is one vec4 (the 256-byte stride is
-        // the dynamic-offset alignment, not the block size).
-        assert_eq!(std::mem::size_of::<DrawVelocity>(), 16);
+        // The per-draw params block is vec4 + mat4x4<f32> + vec4 + padding = 256 bytes
+        // (padded to match the dynamic-offset stride).
+        assert_eq!(std::mem::size_of::<DrawParams>(), 256);
         assert_eq!(std::mem::size_of::<ShadowUniform>(), 64);
         for size in [
             std::mem::size_of::<CameraUniform>(),
@@ -5999,7 +6090,7 @@ mod tests {
             std::mem::size_of::<SsaoParams>(),
             std::mem::size_of::<SsrParams>(),
             std::mem::size_of::<TaaParams>(),
-            std::mem::size_of::<DrawVelocity>(),
+            std::mem::size_of::<DrawParams>(),
             std::mem::size_of::<ShadowUniform>(),
         ] {
             assert_eq!(size % 16, 0, "size {size} is not 16-byte aligned");

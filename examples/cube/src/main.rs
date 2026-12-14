@@ -6,9 +6,8 @@
 //! offscreen mode a fixed camera frames the cube. The cube's world matrix is
 //! printed each simulated second so the rotation is visible in the log.
 //!
-//! The scene shader bakes transforms into vertices (there is no per-draw model
-//! uniform), so the cube's 24 vertices are re-transformed by its world matrix
-//! every frame and written into a dynamic vertex buffer.
+//! The cube's vertices are baked into world space every frame (the model
+//! matrix is identity; the shader applies no per-draw transform).
 
 use rusty::asset::texture::TexId;
 use rusty::ecs::World;
@@ -208,7 +207,6 @@ impl State {
 
     /// Build the frame's scene view: the cube, the ground, the sun and sky.
     fn scene_view(&self, engine: &Engine) -> SceneView {
-        let model = self.world_matrix();
         SceneView {
             camera: engine.camera,
             // The sun travels along this direction; the shader lights from -sun_dir.
@@ -219,7 +217,7 @@ impl State {
                 Draw {
                     mesh: self.cube_mesh,
                     material: self.cube_mat,
-                    model,
+                    model: Mat4::IDENTITY,
                 },
                 Draw {
                     mesh: self.ground_mesh,
@@ -231,7 +229,7 @@ impl State {
                 Draw {
                     mesh: self.cube_mesh,
                     material: self.cube_mat,
-                    model,
+                    model: Mat4::IDENTITY,
                 },
                 Draw {
                     mesh: self.ground_mesh,

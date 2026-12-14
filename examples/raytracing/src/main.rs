@@ -346,15 +346,12 @@ impl State {
         let mut draws = Vec::new();
         let mut shadow_draws = Vec::new();
         for obj in &self.objects {
-            let model = if obj.is_box {
-                Mat4::translation(obj.pos) * Mat4::rotation_z(obj.angle)
-            } else {
-                Mat4::translation(obj.pos)
-            };
+            // The mesh is baked in world space; the raster path uses identity.
+            // The TLAS instances (above) carry the world transform for ray tracing.
             let d = Draw {
                 mesh: obj.mesh,
                 material: obj.material,
-                model,
+                model: Mat4::IDENTITY,
             };
             draws.push(d);
             shadow_draws.push(d);

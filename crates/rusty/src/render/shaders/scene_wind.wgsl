@@ -111,17 +111,19 @@ struct IrradianceParams {
 @group(1) @binding(14) var override_albedo_tex : texture_2d<f32>;
 @group(1) @binding(15) var override_normal_tex : texture_2d<f32>;
 
-// Per-draw velocity, bound through a dynamic-offset uniform in group 2:
-// `velocity.xyz` is the draw's world-space translation velocity in units
-// per second (zero for static draws), `velocity.w` is the frame's dt. The
-// fragment folds both into the screen-space motion vector below; vertex-
-// level animation (skin transforms, water) contributes draw-delta velocity
-// only — the renderer has no per-vertex previous positions.
-struct DrawVelocity {
+// Per-draw params (group 2): velocity, model transform, and the model_on
+// flag. `velocity.xyz` is the draw's world-space translation velocity in
+// units per second (zero for static draws), `velocity.w` is the frame's dt.
+// `model` is the column-major world transform; `model_on.x` is 1.0 when the
+// model is non-identity, 0.0 when identity (the identity path keeps
+// `world = input.pos` byte-identical).
+struct DrawParams {
   velocity : vec4<f32>,
+  model : mat4x4<f32>,
+  model_on : vec4<f32>,
 };
 
-@group(2) @binding(0) var<uniform> draw_velocity : DrawVelocity;
+@group(2) @binding(0) var<uniform> draw_params : DrawParams;
 
 // Clustered forward lighting: the per-cluster light lists the compute pass
 // builds (`render::lightgrid` + `shaders/lightgrid.wgsl`). `cluster.enabled`
@@ -209,6 +211,14 @@ struct FragmentOutput {
 fn vs_main(input : VertexInput) -> VertexOutput {
   var out : VertexOutput;
   var world = input.pos;
+  var normal = input.normal;
+  var tangent = input.tangent;
+  if (draw_params.model_on.x > 0.5) {
+    let m = draw_params.model;
+    world = (m * vec4<f32>(input.pos, 1.0)).xyz;
+    normal = (m * vec4<f32>(input.normal, 0.0)).xyz;
+    tangent = (m * vec4<f32>(input.tangent, 0.0)).xyz;
+  }
   if (material.wind.x > 0.5) {
     // A per-vertex phase hash of the rest position decorrelates
     // neighbouring instances; the amplitude carries the height factor
@@ -218,9 +228,9 @@ fn vs_main(input : VertexInput) -> VertexOutput {
     world = vec3<f32>(world.x + sway, world.y + sway * 0.6, world.z);
   }
   out.world = world;
-  out.normal = input.normal;
+  out.normal = normal;
   out.uv = input.uv;
-  out.tangent = input.tangent;
+  out.tangent = tangent;
   out.color = input.color;
   out.clip = camera.view_proj * vec4<f32>(world, 1.0);
   let lp = light_block.shadow_view_proj * vec4<f32>(world, 1.0);
@@ -403,7 +413,7 @@ fn fs_main(input : VertexOutput) -> FragmentOutput {
   let color = mix(radiance, camera.fog_color, fog);
 
   var velocity = vec2<f32>(0.0);
-  let prev_world = input.world - draw_velocity.velocity.xyz * draw_velocity.velocity.w;
+  let prev_world = input.world - draw_params.velocity.xyz * draw_params.velocity.w;
   let cur_clip = camera.view_proj * vec4<f32>(input.world, 1.0);
   let prev_clip = camera.prev_view_proj * vec4<f32>(prev_world, 1.0);
   if (cur_clip.w > 0.0 && prev_clip.w > 0.0) {

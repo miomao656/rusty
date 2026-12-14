@@ -22,6 +22,14 @@ struct MaterialParams {
 @group(1) @binding(2) var linear_sampler : sampler;
 @group(1) @binding(3) var<uniform> material : MaterialParams;
 
+struct DrawParams {
+  velocity : vec4<f32>,
+  model : mat4x4<f32>,
+  model_on : vec4<f32>,
+};
+
+@group(2) @binding(0) var<uniform> draw_params : DrawParams;
+
 struct VertexInput {
   @location(0) pos : vec3<f32>,
   @location(1) normal : vec3<f32>,
@@ -38,7 +46,12 @@ struct VertexOutput {
 @vertex
 fn vs_main(input : VertexInput) -> VertexOutput {
   var out : VertexOutput;
-  out.clip = shadow.view_proj * vec4<f32>(input.pos, 1.0);
+  var world = input.pos;
+  if (draw_params.model_on.x > 0.5) {
+    let m = draw_params.model;
+    world = (m * vec4<f32>(input.pos, 1.0)).xyz;
+  }
+  out.clip = shadow.view_proj * vec4<f32>(world, 1.0);
   out.uv = input.uv;
   // The shadow map stores NDC depth in [0, 1], which is what scene.wgsl's
   // shadow_attenuation compares against. Carrying it as a varying rather than

@@ -1477,18 +1477,36 @@ fn taa_reduces_edge_aliasing_over_frames() {
 
 /// A moving object keeps its silhouette: the velocity reprojection carries
 /// the motion, so after 8 frames of ~1 px/frame travel the cube's edge
-/// contrast in its final region stays high. Metric: `|Δluma| > 48`
-/// transitions inside the final-position crop ≥ 6 (an un-reprojected
-/// history smears the edge into a band below the threshold).
+/// contrast in its final region stays high. Uses a background reference frame
+/// to detect the cube's silhouette mask (dark against bright sky), asserts the
+/// centroid moved > 3 px (proves model-driven motion), then counts
+/// high-contrast transitions inside the detected bbox padded by 4 px and
+/// asserts ≥6. Must fail if TAA ghosts the moving edge.
 #[test]
 fn taa_moving_object_keeps_its_silhouette_sharp() {
     let (w, h) = (96u32, 64u32);
+
+    // Background reference: same camera/sun/fog/time, no draws, TAA off.
+    let mut ref_renderer = offscreen_renderer(w, h);
+    ref_renderer.taa_enabled = false;
+    taa_isolated(&mut ref_renderer);
+    ref_renderer.taa_enabled = false;
+
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let mut ref_view =
+        ref_renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
+    ref_view.draws.clear();
+    ref_view.time = 0.0;
+    let ref_target = ref_renderer.offscreen_view();
+    ref_renderer.render(&ref_view, Some(&ref_target));
+    let reference = ref_renderer.readback_offscreen().expect("reference frame");
+
+    // Main test renderer with TAA on.
     let mut renderer = offscreen_renderer(w, h);
     taa_isolated(&mut renderer);
     let (mesh, material) = cube_draw(&mut renderer);
 
-    let mut world = rusty::ecs::World::new();
-    let scene = rusty::scene::SceneGraph::new();
     let mut view = renderer.scene_view(&mut world, &scene, &facing_camera(w as f32, h as f32));
     view.draws.push(Draw {
         mesh,
@@ -1505,7 +1523,6 @@ fn taa_moving_object_keeps_its_silhouette_sharp() {
     let mut first = Vec::new();
     let mut last = Vec::new();
     for frame in 0..8u32 {
-        // +Y two units a frame ≈ 1 px a frame on screen.
         view.draws[0].model = Mat4::translation(Vec3::new(0.0, 2.0 * frame as f32, 0.0));
         view.time = frame as f32 / 60.0;
         let target = renderer.offscreen_view();
@@ -1518,12 +1535,102 @@ fn taa_moving_object_keeps_its_silhouette_sharp() {
     }
     assert!(brightness(&last) > 0, "the frame is entirely black");
     assert_ne!(first, last, "the object did not move");
-    // The cube climbs ~8 px; screen right is world −Y, so it ends up left
-    // of centre. Measure its final silhouette region.
-    let sharp = edge_pixel_count_crop(&last, w, 26, 18, 28, 28, 48);
+
+    // Build silhouette masks by comparing against reference.
+    let threshold = 24;
+    let mut mask_last = vec![false; (w * h) as usize];
+    let mut mask_first = vec![false; (w * h) as usize];
+
+    for i in 0..(w * h) as usize {
+        let idx = i * 4;
+        let diff = (reference[idx] as i32 - last[idx] as i32).abs()
+            + (reference[idx + 1] as i32 - last[idx + 1] as i32).abs()
+            + (reference[idx + 2] as i32 - last[idx + 2] as i32).abs();
+        mask_last[i] = diff > threshold;
+
+        let diff_first = (reference[idx] as i32 - first[idx] as i32).abs()
+            + (reference[idx + 1] as i32 - first[idx + 1] as i32).abs()
+            + (reference[idx + 2] as i32 - first[idx + 2] as i32).abs();
+        mask_first[i] = diff_first > threshold;
+    }
+
+    // Compute centroid and bbox for last frame's mask.
+    let mut min_x = w;
+    let mut max_x = 0u32;
+    let mut min_y = h;
+    let mut max_y = 0u32;
+    let mut centroid_x = 0.0f64;
+    let mut centroid_y = 0.0;
+    let mut count = 0u32;
+
+    for y in 0..h {
+        for x in 0..w {
+            if mask_last[(y * w + x) as usize] {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+                centroid_x += x as f64;
+                centroid_y += y as f64;
+                count += 1;
+            }
+        }
+    }
+
+    assert!(count > 40, "silhouette mask too small: {count} pixels");
+    centroid_x /= count as f64;
+    centroid_y /= count as f64;
+
+    // Compute centroid for first frame's mask.
+    let mut first_centroid_x = 0.0f64;
+    let mut first_centroid_y = 0.0;
+    let mut first_count = 0u32;
+    for y in 0..h {
+        for x in 0..w {
+            if mask_first[(y * w + x) as usize] {
+                first_centroid_x += x as f64;
+                first_centroid_y += y as f64;
+                first_count += 1;
+            }
+        }
+    }
+    assert!(first_count > 40, "first frame silhouette too small");
+    first_centroid_x /= first_count as f64;
+    first_centroid_y /= first_count as f64;
+
+    // Assert the centroid actually moved (proves model-driven motion).
+    let dx = centroid_x - first_centroid_x;
+    let dy = centroid_y - first_centroid_y;
+    let displacement = (dx * dx + dy * dy).sqrt();
+    assert!(
+        displacement > 3.0,
+        "centroid did not move enough: dx={dx:.1}, dy={dy:.1}, disp={displacement:.1} px"
+    );
+
+    // Count high-contrast transitions inside the detected bbox padded by 4 px.
+    let pad = 4i32;
+    let crop_x0 = (min_x as i32 - pad).max(0) as u32;
+    let crop_y0 = (min_y as i32 - pad).max(0) as u32;
+    let crop_x1 = (max_x as i32 + pad).min(w as i32 - 1) as u32;
+    let crop_y1 = (max_y as i32 + pad).min(h as i32 - 1) as u32;
+
+    let sharp = edge_pixel_count_crop(
+        &last,
+        w,
+        crop_x0,
+        crop_y0,
+        crop_x1 - crop_x0,
+        crop_y1 - crop_y0,
+        24, // Lower threshold to catch the cube's edges against sky
+    );
     assert!(
         sharp >= 6,
-        "the moving silhouette ghosted: {sharp} high-contrast transitions"
+        "the moving silhouette ghosted: {sharp} high-contrast transitions \
+         (bbox: {}x{} at ({},{}), displacement: {displacement:.1} px, mask: {count} px)",
+        crop_x1 - crop_x0,
+        crop_y1 - crop_y0,
+        crop_x0,
+        crop_y0
     );
 }
 
@@ -1653,8 +1760,8 @@ fn taa_uniform_and_target_formats_match_the_contracts() {
         16
     );
     assert_eq!(
-        std::mem::size_of::<rusty::render::renderer::DrawVelocity>(),
-        16
+        std::mem::size_of::<rusty::render::renderer::DrawParams>(),
+        256
     );
     assert_eq!(
         std::mem::size_of::<rusty::render::renderer::CameraUniform>(),

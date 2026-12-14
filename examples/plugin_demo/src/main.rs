@@ -160,7 +160,6 @@ impl Scene {
 
     /// The frame's scene view: the cube, the ground, the sun and sky.
     fn view(&self, engine: &Engine, time: f32) -> SceneView {
-        let model = Mat4::translation(CUBE_CENTER);
         SceneView {
             camera: engine.camera,
             // The sun travels along this direction; the shader lights from -sun_dir.
@@ -171,7 +170,7 @@ impl Scene {
                 Draw {
                     mesh: self.cube_mesh,
                     material: self.cube_mat,
-                    model,
+                    model: Mat4::IDENTITY,
                 },
                 Draw {
                     mesh: self.ground_mesh,
@@ -183,7 +182,7 @@ impl Scene {
                 Draw {
                     mesh: self.cube_mesh,
                     material: self.cube_mat,
-                    model,
+                    model: Mat4::IDENTITY,
                 },
                 Draw {
                     mesh: self.ground_mesh,

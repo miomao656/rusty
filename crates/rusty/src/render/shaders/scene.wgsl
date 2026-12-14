@@ -104,26 +104,29 @@ struct IrradianceParams {
 @group(1) @binding(14) var override_albedo_tex : texture_2d<f32>;
 @group(1) @binding(15) var override_normal_tex : texture_2d<f32>;
 
-// Per-draw velocity, bound through a dynamic-offset uniform in group 2:
-// `velocity.xyz` is the draw's world-space translation velocity in units
-// per second (zero for static draws), `velocity.w` is the frame's dt. The
-// fragment folds both into the screen-space motion vector below; vertex-
-// level animation (skin transforms, water) contributes draw-delta velocity
-// only — the renderer has no per-vertex previous positions.
-struct DrawVelocity {
+// Per-draw params (group 2): velocity, model transform, and the model_on
+// flag. `velocity.xyz` is the draw's world-space translation velocity in
+// units per second (zero for static draws), `velocity.w` is the frame's dt.
+// `model` is the column-major world transform; `model_on.x` is 1.0 when the
+// model is non-identity, 0.0 when identity (the identity path keeps
+// `world = input.pos` byte-identical).
+struct DrawParams {
   velocity : vec4<f32>,
+  model : mat4x4<f32>,
+  model_on : vec4<f32>,
 };
 
-@group(2) @binding(0) var<uniform> draw_velocity : DrawVelocity;
+@group(2) @binding(0) var<uniform> draw_params : DrawParams;
 
 // Per-draw instancing (group 3): while `enabled` is on, the vertex stage
 // fetches the draw's world transform from
 // `instance_matrices[@builtin(instance_index)]` — the instance matrix IS
-// the world transform (this vertex stage has no separate model matrix;
-// `Draw::model` feeds bounds and velocity only). Off, every draw keeps the
-// untouched `world = input.pos` path, so non-instanced frames stay
-// byte-identical by construction. The matrices are column-major
-// `mat4x4<f32>`, mirroring the engine's `Mat4` memory layout byte for byte
+// the world transform. When instancing is off, `draw_params.model` provides
+// the world transform (if `model_on.x > 0.5`); identity model keeps
+// `world = input.pos` byte-identical. Off, every draw keeps the
+// untouched path, so non-instanced frames stay byte-identical by construction.
+// The matrices are column-major `mat4x4<f32>`, mirroring the engine's `Mat4`
+// memory layout byte for byte
 // (translation in column 3); directions (normal, tangent) take the
 // upper-3x3, exact for rotation and uniform scale.
 struct InstanceParams {
@@ -224,6 +227,11 @@ fn vs_main(@builtin(instance_index) inst : u32, input : VertexInput) -> VertexOu
     world = (x * vec4<f32>(input.pos, 1.0)).xyz;
     normal = (x * vec4<f32>(input.normal, 0.0)).xyz;
     tangent = (x * vec4<f32>(input.tangent, 0.0)).xyz;
+  } else if (draw_params.model_on.x > 0.5) {
+    let m = draw_params.model;
+    world = (m * vec4<f32>(input.pos, 1.0)).xyz;
+    normal = (m * vec4<f32>(input.normal, 0.0)).xyz;
+    tangent = (m * vec4<f32>(input.tangent, 0.0)).xyz;
   }
   out.world = world;
   out.normal = normal;
@@ -411,7 +419,7 @@ fn fs_main(input : VertexOutput) -> FragmentOutput {
   let color = mix(radiance, camera.fog_color, fog);
 
   var velocity = vec2<f32>(0.0);
-  let prev_world = input.world - draw_velocity.velocity.xyz * draw_velocity.velocity.w;
+  let prev_world = input.world - draw_params.velocity.xyz * draw_params.velocity.w;
   let cur_clip = camera.view_proj * vec4<f32>(input.world, 1.0);
   let prev_clip = camera.prev_view_proj * vec4<f32>(prev_world, 1.0);
   if (cur_clip.w > 0.0 && prev_clip.w > 0.0) {
