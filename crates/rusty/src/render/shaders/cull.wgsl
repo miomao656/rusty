@@ -1,8 +1,24 @@
-// GPU frustum culling — the compute sibling of `camera.rs`'s
-// `Frustum::intersects_aabb`. One invocation per draw: the draw's world AABB
-// (mesh bounds × model matrix) against the six frustum planes, positive-vertex
-// test exactly as the CPU does it (the plane furthest along its normal decides;
-// inside means `signed_distance >= 0`, the CPU's inclusive edge).
+// GPU culling — the compute sibling of `camera.rs`'s `Frustum::intersects_aabb`
+// (frustum half) plus a depth-based occlusion test (occlusion half). One
+// invocation per draw: the draw's world AABB (mesh bounds × model matrix)
+// against the six frustum planes, positive-vertex test exactly as the CPU does
+// it (the plane furthest along its normal decides; inside means
+// `signed_distance >= 0`, the CPU's inclusive edge). The occlusion half runs
+// first (the `occlude` entry, one workgroup per draw) and writes a per-draw
+// flag; the `cull` entry ANDs the flags into the frustum test when the
+// uniform's `occlude` switch is on.
+//
+// Occlusion (the `occlude` entry) tests the draw against THIS frame's depth
+// resolve — the depth pre-pass wrote it earlier in the same encoder, so there
+// is no latency and no camera staleness. Conservative by construction: the
+// draw is flagged occluded only when EVERY pixel of its screen-space footprint
+// carries a depth strictly in front of the draw's nearest depth (minus a
+// safety margin). An empty AABB, a corner behind the camera, an off-target or
+// over-budget footprint, or any pixel where the draw could be in front all
+// keep the draw — a false-keep is free, a false-occlusion is a visual bug.
+// The workgroup reduction is an OR over per-thread keep bits folded serially
+// by thread 0 — occluded iff no thread found a visible pixel; deterministic,
+// no atomics (the module's no-atomics rule).
 //
 // Two output modes, selected by `CullUniform::compact`:
 //
@@ -45,15 +61,26 @@
 const WG: u32 = @WORKGROUP_SIZE@;
 
 struct CullUniform {
+    // The frame's view-projection (column-major, mirrors the Rust `Mat4::m`
+    // and WGSL's mat4x4) — the occlusion entry projects the AABB corners.
+    vp: mat4x4<f32>,
     planes: array<vec4<f32>, 6>,
     draw_count: u32,
     compact: u32,
+    occlude: u32,
+    depth_w: u32,
+    depth_h: u32,
+    z_scale: f32,
+    z_bias: f32,
+    z_margin: f32,
+    max_footprint: u32,
     _pad1: u32,
     _pad2: u32,
     _pad3: u32,
     _pad4: u32,
     _pad5: u32,
     _pad6: u32,
+    _pad7: u32,
 };
 
 struct DrawBounds {
@@ -84,10 +111,19 @@ struct CullArgs {
 @group(0) @binding(4) var<storage, read_write> cargs: array<CullArgs>;
 @group(0) @binding(5) var<storage, read_write> slots: array<u32>;
 @group(0) @binding(6) var<storage, read_write> count: array<u32, 1>;
+// Occlusion: the per-draw occlusion flag (1 = the occlusion test proved the
+// draw fully hidden, 0 = keep) and the depth resolve the `occlude` entry
+// samples. The cull entry reads the flags only when `u.occlude` is on; the
+// texture binding exists for every entry of the layout (the cull/compact
+// entries simply never declare it).
+@group(0) @binding(7) var<storage, read_write> occ_flags: array<u32>;
+@group(0) @binding(8) var depth_tex: texture_depth_2d;
 
 // The compaction entry's workgroup scratch (module scope — `var<workgroup>`
 // is global-only): one u32 per thread of the single compacting workgroup.
 var<workgroup> partial: array<u32, 64>;
+// The occlusion entry's keep bits: one u32 per thread of a draw's workgroup.
+var<workgroup> occ_red: array<u32, 64>;
 
 // `Aabb::is_empty`: the box's largest max below its smallest min. An empty
 // box means "no bounds known" (a dynamic mesh before its first upload): the
@@ -123,6 +159,11 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
+    // The occlusion half: a flagged draw (fully hidden behind this frame's
+    // depth) never reaches the indirect list, even though the frustum keeps it.
+    if u.occlude != 0u && occ_flags[i] != 0u {
+        visible = false;
+    }
     if u.compact != 0u {
         if visible {
             flags[i] = 1u;
@@ -133,6 +174,117 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         args[i] = CullArgs(d.index_count, 1u, 0u, 0u, 0u);
     } else {
         args[i] = CullArgs(0u, 0u, 0u, 0u, 0u);
+    }
+}
+
+// The occlusion test: one workgroup per draw (`gid.x / WG` is the draw index;
+// every thread of a workgroup shares it). The draw's world AABB is projected
+// through the frame's view-projection; when all eight corners are in front of
+// the camera (w > 0) the screen-space footprint is a conservative pixel box
+// (each edge grown by half a pixel, then floored/ceiled to whole pixels).
+// The draw is occluded only when every pixel of that box carries a depth
+// strictly in front of the draw's nearest depth (`zmin` mapped to buffer
+// units minus the margin): any pixel where the draw could be in front — or
+// any doubt at all — keeps it. The footprint is thread-strided across the
+// workgroup; the OR-reduction is thread 0 folding the per-thread keep bits in
+// a fixed order — occluded iff no thread found a visible pixel (deterministic,
+// no atomics).
+@compute @workgroup_size(@WORKGROUP_SIZE@)
+fn occlude(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+    let i = gid.x / WG;
+    let t = lid.x;
+    if i >= u.draw_count {
+        return;
+    }
+    let d = draws[i];
+    var keep = false;
+    if is_empty(d.aabb_min.xyz, d.aabb_max.xyz) {
+        // No bounds known (a dynamic mesh before its first upload): keep —
+        // the frustum half's rule, culling never hides geometry.
+        keep = true;
+    } else {
+        var minx = 1e30;
+        var maxx = -1e30;
+        var miny = 1e30;
+        var maxy = -1e30;
+        var zmin = 1e30;
+        var behind = false;
+        for (var c = 0u; c < 8u; c++) {
+            let wx = select(d.aabb_min.x, d.aabb_max.x, (c & 1u) != 0u);
+            let wy = select(d.aabb_min.y, d.aabb_max.y, (c & 2u) != 0u);
+            let wz = select(d.aabb_min.z, d.aabb_max.z, (c & 4u) != 0u);
+            let clip = u.vp * vec4<f32>(wx, wy, wz, 1.0);
+            if clip.w <= 1e-6 {
+                behind = true;
+            }
+            let ndc = clip.xyz / clip.w;
+            // The corners' min NDC z is the volume's nearest depth (a
+            // projective map's extremum over a box is at a vertex, and every
+            // corner passed the w > 0 test).
+            zmin = min(zmin, ndc.z);
+            // NDC [-1, 1] -> texture [0, 1], y flipped (NDC up = row 0).
+            let sx = (ndc.x + 1.0) * 0.5;
+            let sy = (1.0 - ndc.y) * 0.5;
+            minx = min(minx, sx);
+            maxx = max(maxx, sx);
+            miny = min(miny, sy);
+            maxy = max(maxy, sy);
+        }
+        if behind {
+            // A corner behind the camera: the footprint is not a well-defined
+            // box — keep (the frustum half owns the near-plane cases).
+            keep = true;
+        } else {
+            let fw = f32(u.depth_w);
+            let fh = f32(u.depth_h);
+            // Conservative pixel box: grow each edge by half a pixel, then
+            // floor/ceil. `px0 <= px1` and `py0 <= py1` hold by construction
+            // (the clamps bound both into [0, W]/[0, H]).
+            let px0 = u32(max(0.0, floor(clamp(minx, 0.0, 1.0) * fw - 0.5)));
+            let py0 = u32(max(0.0, floor(clamp(miny, 0.0, 1.0) * fh - 0.5)));
+            let px1 = min(u32(ceil(clamp(maxx, 0.0, 1.0) * fw + 0.5)), u.depth_w);
+            let py1 = min(u32(ceil(clamp(maxy, 0.0, 1.0) * fh + 0.5)), u.depth_h);
+            let area = (px1 - px0) * (py1 - py0);
+            if area == 0u || area > u.max_footprint {
+                // Empty footprint (entirely off-target: the frustum cull owns
+                // that case) or too big to test within the budget: keep.
+                keep = true;
+            } else {
+                // The draw's nearest depth in buffer units; a pixel occludes
+                // it when the stored depth is strictly in front (smaller) by
+                // more than the margin. Any pixel at or behind the margin
+                // keeps the draw.
+                let thresh = zmin * u.z_scale + u.z_bias - u.z_margin;
+                let width = px1 - px0;
+                // Every pixel is scanned by exactly one thread (`p` ranges
+                // over `[0, area)`); threads past the pixel count have no
+                // pixels and vote 0 — no evidence of visibility either way.
+                for (var p = t; p < area; p += WG) {
+                    let depth = textureLoad(depth_tex, vec2<u32>(px0 + p % width, py0 + p / width), 0u);
+                    if depth >= thresh {
+                        keep = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    occ_red[t] = select(0u, 1u, keep);
+    workgroupBarrier();
+    if t == 0u {
+        // OR of the keep votes: occluded iff NO thread found a pixel the draw
+        // could show (every pixel proven in front). An AND would demand every
+        // thread hold a keep pixel — wrong for footprints that mix own pixels
+        // with an occluder's, and never conservative.
+        var any_keep = 0u;
+        for (var e = 0u; e < WG; e++) {
+            any_keep = any_keep | occ_red[e];
+        }
+        // 1 = occluded, 0 = keep.
+        occ_flags[i] = 1u - any_keep;
     }
 }
 

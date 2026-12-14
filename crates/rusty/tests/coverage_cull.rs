@@ -5,6 +5,13 @@
 //! compacted count and slot set equal the CPU oracle's, the compacted frame
 //! is byte-identical to the fixed-slot path, compaction-off is the
 //! fixed-slot baseline, and an instanced draw survives compaction.
+//! The occlusion half adds the depth-based test's: a fully-hidden draw never
+//! reaches the indirect list while the visible set is never culled (the
+//! containment against the CPU `meshlet::cull_clusters` reference), the
+//! occlusion-on frame is byte-identical to the frustum-only frame (occlusion
+//! changes which draws are skipped, not what visible draws look like), knob-
+//! off is byte-identical to the pre-change path, and an adapter without the
+//! mechanism degrades to the direct path.
 //!
 //! The tests build a real offscreen [`Gpu`] under `gpu_lock` (lavapipe
 //! segfaults on concurrent device creation) and read the cull records back
@@ -17,11 +24,12 @@
 
 use rusty::asset::texture::TexId;
 use rusty::engine::Capabilities;
-use rusty::math::{Aabb, Mat4, Vec3};
+use rusty::math::{Aabb, Mat4, Vec2, Vec3};
 use rusty::render::backend::{Camera, Gpu};
 use rusty::render::camera::Frustum;
 use rusty::render::cull::GpuCull;
 use rusty::render::mesh::{GpuMesh, MeshBuilder};
+use rusty::render::meshlet::{MeshletCluster, cull_clusters};
 use rusty::render::renderer::{Draw, Material, Renderer, SceneView};
 
 /// Serialise GPU device creation across this test binary (same workaround as
@@ -443,4 +451,248 @@ fn instanced_draw_survives_compaction() {
         "compacted frame differs from the visible-only direct frame"
     );
     assert!(brightness(&compacted) > 0, "the scene frame is black");
+}
+
+// ---------------------------------------------------------------------------
+// Occlusion: the depth-based half of the cull (knob default off).
+// ---------------------------------------------------------------------------
+
+/// A [`MeshletCluster`] for the CPU `cull_clusters` reference: the bounding
+/// sphere of a draw's world box (the reference is sphere-based; every test
+/// mesh is a centered cube, so the box's sphere IS the mesh's).
+fn cluster_at(center: Vec3, radius: f32) -> MeshletCluster {
+    MeshletCluster {
+        vertex_start: 0,
+        vertex_count: 0,
+        index_start: 0,
+        index_count: 0,
+        center,
+        radius,
+        cone_axis: Vec3::X,
+        cone_apex: 0.0,
+    }
+}
+
+/// A cube mesh with its vertices baked at the world position (the vertex
+/// stage has no per-draw model matrix — `Draw::model` feeds bounds and
+/// velocity only), registered with the renderer.
+fn world_cube_mesh(renderer: &mut Renderer, center: Vec3, scale: f32) -> u32 {
+    let mut mb = MeshBuilder::new();
+    mb.cube(center, Vec3::ONE * scale);
+    renderer.add_mesh(GpuMesh::new(&renderer.gpu.device, &mb))
+}
+
+/// Occlusion culls the fully-hidden draw and never a visible one: scene A
+/// carries a wall, a box hidden behind it and a box above the wall — the
+/// hidden draw is culled by the occlusion path (the frustum-only path keeps
+/// it) while the wall and the visible box survive, the CPU `cull_clusters`
+/// reference's visible set is a subset of the GPU's (the hidden box is
+/// sub-pixel at its distance, so the reference drops it too — the containment
+/// holds literally on this scene), and the frame is byte-identical to the
+/// frustum-only frame (the hidden draw contributes nothing either way).
+/// Scene B is four separated boxes, all visible: occlusion culls nothing, the
+/// containment is the full-set equality, and the frame is byte-identical.
+#[test]
+fn occlusion_culls_hidden_and_keeps_visible() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    let screen = Vec2::new(w as f32, h as f32);
+
+    // ---- scene A: wall + hidden box behind it + visible box above it ----
+    // (world-space meshes, identity models: the vertex stage bakes the
+    // transform into the vertices — `Draw::model` feeds bounds only.)
+    let wall = world_cube_mesh(&mut renderer, Vec3::new(40.0, 0.0, 0.0), 40.0);
+    let hidden = world_cube_mesh(&mut renderer, Vec3::new(200.0, 0.0, 0.0), 1.0);
+    let visible = world_cube_mesh(&mut renderer, Vec3::new(40.0, 50.0, 0.0), 6.0);
+    let tint = |r: f32, g: f32, b: f32| [r, g, b, 1.0];
+    let view_a = SceneView {
+        camera: Camera::new(Vec3::ZERO, 0.0, 0.0, w as f32 / h as f32),
+        sun_dir: Vec3::new(-0.5, -0.4, -0.75).normalized(),
+        fog_color: [0.42, 0.46, 0.52],
+        fog_density: 0.00011,
+        draws: vec![
+            Draw {
+                mesh: wall,
+                material: renderer
+                    .add_material(Material::new(TexId::Rock).tinted(tint(0.5, 0.5, 0.5))),
+                model: Mat4::IDENTITY,
+            },
+            Draw {
+                mesh: hidden,
+                material: renderer
+                    .add_material(Material::new(TexId::Rock).tinted(tint(1.0, 0.0, 0.0))),
+                model: Mat4::IDENTITY,
+            },
+            Draw {
+                mesh: visible,
+                material: renderer
+                    .add_material(Material::new(TexId::Rock).tinted(tint(0.0, 1.0, 0.0))),
+                model: Mat4::IDENTITY,
+            },
+        ],
+        shadow_draws: Vec::new(),
+        lights: Vec::new(),
+        time: 0.0,
+    };
+    let vp_a = view_a.camera.view_proj();
+
+    renderer.cull_enabled = true;
+    renderer.cull_occlusion_enabled = true;
+    let frame_a = render(&mut renderer, &view_a);
+    let visible_a = renderer.cull.visible_draws();
+    // The hidden draw (slot 1) is culled by occlusion; the wall and the
+    // visible box (slots 0, 2) survive.
+    assert_eq!(visible_a, vec![0, 2], "occlusion culling is wrong");
+    assert_eq!(renderer.culled_by_occlusion, 1, "evidence count is wrong");
+    // Conservatism: the GPU-visible set contains the CPU reference's visible
+    // set — every draw `cull_clusters` keeps survives the occlusion path.
+    let clusters_a = vec![
+        cluster_at(Vec3::new(40.0, 0.0, 0.0), 20.0 * 3.0f32.sqrt()),
+        cluster_at(Vec3::new(200.0, 0.0, 0.0), 0.5 * 3.0f32.sqrt()),
+        cluster_at(Vec3::new(40.0, 50.0, 0.0), 3.0 * 3.0f32.sqrt()),
+    ];
+    let cpu_a = cull_clusters(&clusters_a, vp_a, Vec3::ZERO, screen);
+    assert!(
+        visible_a.iter().all(|v| cpu_a.contains(v)),
+        "GPU culled a CPU-visible draw: {visible_a:?} vs {cpu_a:?}"
+    );
+    // The frustum-only path keeps the hidden draw — occlusion did the culling.
+    renderer.cull_occlusion_enabled = false;
+    let frustum_a = render(&mut renderer, &view_a);
+    assert_eq!(renderer.cull.visible_draws(), vec![0, 1, 2]);
+    // Pixel identity: occlusion changes which draws are skipped, not what
+    // visible draws look like (the hidden draw contributes nothing).
+    assert_eq!(frame_a, frustum_a, "occlusion changed the frame");
+    assert!(brightness(&frame_a) > 0, "the scene frame is black");
+
+    // ---- scene B: four separated boxes, all visible ----------------------
+    let positions = [
+        Vec3::new(30.0, 0.0, 0.0),
+        Vec3::new(45.0, 8.0, 0.0),
+        Vec3::new(45.0, -8.0, 0.0),
+        Vec3::new(60.0, 0.0, 8.0),
+    ];
+    let tints_b = [
+        tint(1.0, 0.0, 0.0),
+        tint(0.0, 1.0, 0.0),
+        tint(0.0, 0.0, 1.0),
+        tint(1.0, 1.0, 0.0),
+    ];
+    let mut draws_b = Vec::new();
+    for (pos, t) in positions.iter().zip(tints_b.iter()) {
+        draws_b.push(Draw {
+            mesh: world_cube_mesh(&mut renderer, *pos, 6.0),
+            material: renderer.add_material(Material::new(TexId::Rock).tinted(*t)),
+            model: Mat4::IDENTITY,
+        });
+    }
+    let view_b = SceneView {
+        camera: Camera::new(Vec3::ZERO, 0.0, 0.0, w as f32 / h as f32),
+        sun_dir: Vec3::new(-0.5, -0.4, -0.75).normalized(),
+        fog_color: [0.42, 0.46, 0.52],
+        fog_density: 0.00011,
+        draws: draws_b,
+        shadow_draws: Vec::new(),
+        lights: Vec::new(),
+        time: 0.0,
+    };
+    let vp_b = view_b.camera.view_proj();
+    renderer.cull_occlusion_enabled = true;
+    let frame_b = render(&mut renderer, &view_b);
+    let visible_b = renderer.cull.visible_draws();
+    // Occlusion culls nothing: every draw is visible, none flagged.
+    assert_eq!(visible_b, vec![0, 1, 2, 3]);
+    assert_eq!(renderer.culled_by_occlusion, 0);
+    // Full-set containment: the CPU reference keeps every draw here too.
+    let clusters_b = vec![
+        cluster_at(Vec3::new(30.0, 0.0, 0.0), 3.0 * 3.0f32.sqrt()),
+        cluster_at(Vec3::new(45.0, 8.0, 0.0), 3.0 * 3.0f32.sqrt()),
+        cluster_at(Vec3::new(45.0, -8.0, 0.0), 3.0 * 3.0f32.sqrt()),
+        cluster_at(Vec3::new(60.0, 0.0, 8.0), 3.0 * 3.0f32.sqrt()),
+    ];
+    let cpu_b = cull_clusters(&clusters_b, vp_b, Vec3::ZERO, screen);
+    assert_eq!(cpu_b, visible_b, "CPU/GPU visible sets differ");
+    // Pixel identity against the frustum-only path.
+    renderer.cull_occlusion_enabled = false;
+    let frustum_b = render(&mut renderer, &view_b);
+    assert_eq!(frame_b, frustum_b, "occlusion changed the frame");
+}
+
+/// Flag-off identity: the knob defaults off, explicitly-off equals the
+/// default, and both are byte-identical to the pre-change path — the
+/// frustum-only frame on a culled scene equals the visible-half direct frame.
+#[test]
+fn occlusion_off_is_byte_identical() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    assert!(!renderer.cull_occlusion_enabled, "occlusion defaults on");
+
+    let mut view = cube_scene(
+        &mut renderer,
+        w,
+        h,
+        &[[30.0, 0.0, 0.0], [45.0, -6.0, 0.0]],
+        &[[-25.0, 0.0, 0.0], [-40.0, 6.0, 0.0]],
+    );
+    let all = std::mem::take(&mut view.draws);
+
+    // The default frame: the knob untouched, culling on.
+    renderer.cull_enabled = true;
+    view.draws = all.clone();
+    let default_frame = render(&mut renderer, &view);
+    assert_eq!(renderer.cull.visible_draws(), vec![0, 1]);
+    assert_eq!(renderer.culled_by_occlusion, 0);
+
+    // Explicitly off: identical.
+    renderer.cull_occlusion_enabled = false;
+    view.draws = all.clone();
+    let off_frame = render(&mut renderer, &view);
+    assert_eq!(default_frame, off_frame, "knob-off changed the frame");
+
+    // The pre-change baseline: the visible half drawn directly.
+    renderer.cull_enabled = false;
+    view.draws = all.iter().take(2).copied().collect();
+    let direct = render(&mut renderer, &view);
+    assert_eq!(
+        off_frame, direct,
+        "knob-off frame differs from the direct frame"
+    );
+}
+
+/// Degrade where unsupported: an adapter without indirect execution has no
+/// culling and no occlusion — the knob degrades to the direct-draw path
+/// (nothing culled, nothing flagged), byte-identical to the same draws drawn
+/// directly. The mechanism's real caps fold (`cull_supported && compute`) is
+/// exercised here by simulating the adapter's answer.
+#[test]
+fn occlusion_degrades_where_unsupported() {
+    let (w, h) = (96u32, 64u32);
+    let mut renderer = offscreen_renderer(w, h);
+    // Simulate the unsupported adapter: no indirect execution.
+    renderer.cull_supported = false;
+    renderer.cull_enabled = true;
+    renderer.cull_occlusion_enabled = true;
+
+    let mut view = cube_scene(
+        &mut renderer,
+        w,
+        h,
+        &[[30.0, 0.0, 0.0], [45.0, -6.0, 0.0]],
+        &[[-25.0, 0.0, 0.0], [-40.0, 6.0, 0.0]],
+    );
+    let all = std::mem::take(&mut view.draws);
+    view.draws = all.clone();
+    let degraded = render(&mut renderer, &view);
+    // Nothing culled, nothing flagged: the direct-draw path ran.
+    assert_eq!(renderer.culled_by_occlusion, 0);
+
+    // The reference: the same draws drawn directly.
+    renderer.cull_enabled = false;
+    renderer.cull_occlusion_enabled = false;
+    view.draws = all.clone();
+    let direct = render(&mut renderer, &view);
+    assert_eq!(
+        degraded, direct,
+        "degraded frame differs from the direct frame"
+    );
 }

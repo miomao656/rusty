@@ -78,8 +78,11 @@ component (same weight normalisation, k-ascending blend order, homogeneous
 divide guard and inverse-transpose normal handling; 1e-4 in the same tests),
 and `cull::GpuCull` culls the frame's draws against the camera frustum into
 an indirect draw buffer — index-set-equal to `camera::Frustum::intersects_aabb`
-and pixel-identical to direct draws (`tests/coverage_cull.rs`; the frame
-knob is off by default, so frames stay byte-identical), and
+and pixel-identical to direct draws — with a depth-based occlusion half that
+flags fully-hidden draws against the same-frame depth resolve (conservative
+by construction; `tests/coverage_cull.rs` holds the containment against the
+CPU `meshlet::cull_clusters` reference; the frame knobs are off by default,
+so frames stay byte-identical), and
 `lightgrid::GpuLightGrid` builds per-cluster light lists in a compute pass —
 index-set-equal to the CPU `cluster::ClusterGrid::cull_lights` reference and
 bit-identical to the forward loop within 16 lights, un-clamped beyond them

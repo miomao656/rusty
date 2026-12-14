@@ -113,7 +113,7 @@ toggle, scale slider — on the ESC menu's Quality page.
 | mesh/task-shader draws | **not implemented** — the wgpu 31 API is verified present (`create_mesh_pipeline`); renderer integration is the follow-up card |
 | GPU particles (compute simulation proven slot-for-slot against the CPU reference) | **implemented** — sim + readback ship; the draw pass lands with the particle rendering card |
 | GPU skinning (compute pass proven against the CPU `skin()` oracle) | **implemented** — pass + readback ship; the draw path wires it in a later card |
-| GPU culling (compute frustum cull into an indirect draw buffer, proven index-set-equal to the CPU frustum test and pixel-identical to direct draws) | **implemented** — the frame knob is off by default; per-draw granularity, shadow draws not culled |
+| GPU culling (compute frustum cull into an indirect draw buffer, proven index-set-equal to the CPU frustum test and pixel-identical to direct draws; depth-based occlusion half — fully-hidden draws never reach the list, conservative by construction) | **implemented** — the frame knobs are off by default; per-draw granularity, shadow draws not culled |
 | clustered lighting (compute per-cluster light lists, proven index-set-equal to the CPU cluster-grid reference, un-clamped past the 16-light forward loop) | **implemented** — the frame knob is off by default; the scene shader's flag-gated path replaces the point-light loop |
 
 The capability gate (`render::features`) reports what the hardware supports and

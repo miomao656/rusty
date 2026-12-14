@@ -7,6 +7,30 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **GPU culling's occlusion half ships** (the cull-occlusion card). The cull
+  pass grows a depth-based occlusion test
+  (`render::cull::GpuCull::record_with_occlusion` + the `occlude` entry in
+  `shaders/cull.wgsl`): one workgroup per draw projects the draw's world AABB
+  through the frame's view-projection and tests its screen-space footprint
+  against THIS frame's depth resolve — the depth pre-pass the knob forces runs
+  earlier in the same encoder, so there is no latency and no camera staleness.
+  Conservative by construction: a draw is flagged occluded only when every
+  footprint pixel carries a depth strictly in front of the draw's nearest
+  depth minus a margin; an empty AABB, a behind-camera corner, an off-target
+  or over-budget footprint, or any pixel the draw could show keeps it, and the
+  `cull` entry ANDs the flags into the frustum test — fully-hidden draws never
+  reach the indirect list in either output mode, and the visible set is never
+  culled. Hardware occlusion queries were rejected after reading the vendored
+  wgpu 31 source (pass-scoped "any fragment" semantics + resolve latency; the
+  API is cited in `cull.rs`'s module doc). The depth mapping is the identity —
+  the engine's depth resolve stores raw NDC z (measured; the convention
+  `ssao.wgsl`/`dof.wgsl` decode). Behind `Feature::GpuCulling` (no new
+  variant) and `Renderer::cull_occlusion_enabled` (off by default): flag-off
+  frames are byte-identical to the frustum-only baselines, an adapter without
+  the mechanism degrades to frustum-only, and `Renderer::culled_by_occlusion`
+  counts the flagged draws while on. `tests/coverage_cull.rs` holds the
+  conservatism (GPU-visible ⊇ the CPU `meshlet::cull_clusters` set on two
+  scenes; the occlusion-on frame byte-identical to the frustum-only frame).
 - **Mesh-shader draws ship** (the mesh-shader card). The scene pass grows a
   task+mesh draw path (`render::meshpass` + `shaders/mesh.wgsl`): one task
   per draw dispatches the draw's mesh workgroups, the mesh stage reads the

@@ -961,7 +961,9 @@ pub struct Renderer {
     pub cull_enabled: bool,
     /// Whether the adapter supports indirect execution; without it the knob
     /// degrades to direct draws (the engine never fails a frame over it).
-    cull_supported: bool,
+    /// Caps-derived (`INDIRECT_EXECUTION`); public so a test can simulate an
+    /// adapter's answer and exercise the degrade paths.
+    pub cull_supported: bool,
     /// Whether the cull compacts its records into a visible-only list (a
     /// count, the compacted args and a parallel source-slot buffer) instead
     /// of one fixed-slot record per draw. Off by default: the fixed-slot
@@ -975,6 +977,25 @@ pub struct Renderer {
     /// card's degrade rule — the Metal adapter never has it, the Vulkan one
     /// gates on `VK_EXT_draw_indirect_count`).
     compaction_supported: bool,
+    /// Whether the occlusion half of the cull runs: the depth-based test
+    /// (`render::cull::GpuCull::record_with_occlusion`) flags draws fully
+    /// hidden behind this frame's depth resolve, and the cull's frustum test
+    /// ANDs the flags — so fully-hidden draws never reach the indirect list.
+    /// Conservative by construction (every doubt keeps the draw); the depth
+    /// pre-pass runs whenever it is on. Off by default, so frames stay
+    /// byte-identical to the frustum-only path. `Feature::GpuCulling` reports
+    /// the feature as shipped; this knob is what turns the half on.
+    pub cull_occlusion_enabled: bool,
+    /// Whether the occlusion mechanism is supported (the gate's `supported`
+    /// fold: indirect execution for the cull dispatch + compute for the test;
+    /// depth sampling in compute is backend-universal in wgpu 31). Without it
+    /// the knob degrades to the frustum-only path — the engine never fails a
+    /// frame over it.
+    occlusion_supported: bool,
+    /// Evidence: how many draws the last frame's occlusion test flagged as
+    /// fully hidden (`culled_by_occlusion` on the evidence line). Zero while
+    /// the knob is off or degraded.
+    pub culled_by_occlusion: u32,
     /// CPU scratch for the per-frame cull input.
     cull_scratch: Vec<(Aabb, u32)>,
     /// The clustered-lighting light-list pass: a compute pass that builds
@@ -1239,6 +1260,10 @@ impl Renderer {
             .adapter
             .features()
             .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
+        // The occlusion half degrades on adapters without indirect execution
+        // (its flags feed the cull dispatch) or compute; the depth sampling
+        // itself is backend-universal in wgpu 31.
+        let occlusion_supported = cull_supported && caps.compute;
         let cull = cull::GpuCull::new(&device, &_queue, &caps);
         // The clustered-lighting pass: same capability clamp as the cull.
         let light_grid = lightgrid::GpuLightGrid::new(&device, &_queue, &caps);
@@ -3033,6 +3058,9 @@ impl Renderer {
             cull,
             cull_enabled: false,
             cull_supported,
+            cull_occlusion_enabled: false,
+            occlusion_supported,
+            culled_by_occlusion: 0,
             cull_compaction_enabled: false,
             compaction_supported,
             cull_scratch: Vec::new(),
@@ -3116,7 +3144,28 @@ impl Renderer {
         // rebuilt once here, so they all exist before the first frame.
         renderer.rebuild_post_bind_group();
 
+        // The occlusion entry samples the depth resolve: install the real
+        // view (the pass was built against a 1×1 dummy at construction).
         renderer
+            .cull
+            .set_occlusion_source(&renderer.depth_resolve_view);
+
+        renderer
+    }
+
+    /// Source slot -> compacted position (`u32::MAX` = culled or past the
+    /// cap): the per-draw state lookup stays keyed by the source slot, while
+    /// the indirect draw addresses the compacted record by position.
+    fn cull_slot_map(compacted_list: Option<&(u32, Vec<u32>)>, draw_len: usize) -> Vec<u32> {
+        let mut map = vec![u32::MAX; draw_len.min(MAX_CULL_DRAWS)];
+        if let Some((_, slots)) = compacted_list {
+            for (k, &slot) in slots.iter().enumerate() {
+                if (slot as usize) < map.len() {
+                    map[slot as usize] = k as u32;
+                }
+            }
+        }
+        map
     }
 
     /// Register a mesh and return its index.
@@ -3661,6 +3710,9 @@ impl Renderer {
         self.depth_resolve_view = self
             .depth_resolve_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        // The occlusion entry samples the new resolve: reinstall the view
+        // (the bind group freezes it at creation).
+        self.cull.set_occlusion_source(&self.depth_resolve_view);
         self.dof_texture = self
             .gpu
             .color_texture(iw, ih, wgpu::TextureFormat::Rgba16Float, 1);
@@ -4623,10 +4675,19 @@ impl Renderer {
         // culls what it did not test.
         let culling = self.cull_enabled && self.cull_supported;
         let compacted = culling && self.cull_compaction_enabled && self.compaction_supported;
+        // The occlusion half: the depth pre-pass below runs for it, the
+        // occlusion+frustum compute runs after that pass (the flags test
+        // against the resolve this frame's draws wrote into), and the
+        // scene/depth passes consume the records it produces. Degrades to
+        // the frustum-only path where the mechanism is unsupported.
+        let occlusion = culling && self.cull_occlusion_enabled && self.occlusion_supported;
         // The compacted list — (visible count, source slots in compacted
         // order) — read back before the passes; None outside compacted mode.
         let mut compacted_list: Option<(u32, Vec<u32>)> = None;
-        if culling && !view.draws.is_empty() {
+        // With occlusion on, the cull runs after the depth pre-pass (the
+        // occlusion test needs the resolve this frame's draws wrote into),
+        // so this block defers to the occlusion block below.
+        if culling && !occlusion && !view.draws.is_empty() {
             self.cull_scratch.clear();
             for draw in view.draws.iter().take(MAX_CULL_DRAWS) {
                 let (bounds, index_count) = match self.meshes.get(draw.mesh as usize) {
@@ -4651,18 +4712,10 @@ impl Renderer {
         // Source slot -> compacted position (`u32::MAX` = culled or past the
         // cap): the per-draw state lookup stays keyed by the source slot,
         // while the indirect draw addresses the compacted record by position.
-        let cull_pos: Vec<u32> = match compacted_list.as_ref() {
-            Some((_, slots)) => {
-                let mut map = vec![u32::MAX; view.draws.len().min(MAX_CULL_DRAWS)];
-                for (k, &slot) in slots.iter().enumerate() {
-                    if (slot as usize) < map.len() {
-                        map[slot as usize] = k as u32;
-                    }
-                }
-                map
-            }
-            None => Vec::new(),
-        };
+        // With occlusion on, the list arrives after the depth pre-pass and
+        // the map is rebuilt there; the pre-pass draws directly meanwhile
+        // (no records exist yet).
+        let mut cull_pos = Self::cull_slot_map(compacted_list.as_ref(), view.draws.len());
 
         // ---- clustered lighting (knob, default off) -----------------------
         // The light-list compute runs in the frame encoder before the scene
@@ -4837,8 +4890,9 @@ impl Renderer {
         // already world-space, so only the camera/light globals are bound.
         // Draws the main pass would skip are skipped here too, so depth and
         // colour agree.
-        // The condition covers every depth consumer — DoF, SSAO and SSR.
-        if self.dof_enabled || self.ssao_enabled || self.ssr_enabled {
+        // The condition covers every depth consumer — DoF, SSAO, SSR and the
+        // occlusion test (which samples this resolve in the same encoder).
+        if self.dof_enabled || self.ssao_enabled || self.ssr_enabled || occlusion {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth resolve"),
                 color_attachments: &[],
@@ -4868,7 +4922,12 @@ impl Renderer {
                 }
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                if culling && i < MAX_CULL_DRAWS {
+                // With occlusion on, the cull records do not exist yet (the
+                // occlusion+frustum compute runs after this pass): draw
+                // directly. Frustum-culled draws write no depth anyway, so
+                // the resolve is pixel-identical to the cull-consuming
+                // variant.
+                if culling && !occlusion && i < MAX_CULL_DRAWS {
                     if compacted {
                         // Compacted: the visible draws only, each at its
                         // compacted position; culled draws issue nothing.
@@ -4910,6 +4969,48 @@ impl Renderer {
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..inst.count);
             }
+        }
+
+        // ---- GPU occlusion (occlusion half of the cull, knob default off) ---
+        // The depth resolve the pre-pass above wrote is the occlusion source:
+        // the `occlude` entry tests each draw's AABB footprint against it
+        // (conservative — a draw is flagged only when every footprint pixel
+        // is proven in front of it), the `cull` entry ANDs the flags into the
+        // frustum test, all in one compute pass before the scene pass.
+        // Same-frame depth: no latency, no camera staleness. The pre-pass drew
+        // every draw directly (no records exist yet); frustum-culled draws
+        // write no depth, so the resolve is pixel-identical to the
+        // cull-consuming variant.
+        if occlusion && !view.draws.is_empty() {
+            self.cull_scratch.clear();
+            for draw in view.draws.iter().take(MAX_CULL_DRAWS) {
+                let (bounds, index_count) = match self.meshes.get(draw.mesh as usize) {
+                    Some(mesh) => (world_bounds(&mesh.bounds, draw.model), mesh.index_count),
+                    None => (Aabb::empty(), 0),
+                };
+                self.cull_scratch.push((bounds, index_count));
+            }
+            self.cull.set_compaction(compacted);
+            let depth_size = (self.internal_size.width, self.internal_size.height);
+            if compacted {
+                let mut cull_encoder =
+                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("cull compute"),
+                    });
+                self.cull.record_with_occlusion(
+                    &mut cull_encoder,
+                    vp,
+                    &self.cull_scratch,
+                    depth_size,
+                );
+                queue.submit([cull_encoder.finish()]);
+                compacted_list = Some(self.cull.read_compacted());
+            } else {
+                self.cull
+                    .record_with_occlusion(&mut encoder, vp, &self.cull_scratch, depth_size);
+            }
+            // The scene pass consumes the compacted list: rebuild the slot map.
+            cull_pos = Self::cull_slot_map(compacted_list.as_ref(), view.draws.len());
         }
 
         // ---- velocity upload ---------------------------------------------
@@ -5592,6 +5693,16 @@ impl Renderer {
             }
             queue.submit([encoder.finish()]);
         }
+
+        // Occlusion evidence: the per-draw occlusion flags read back and
+        // summed after the frame submit (the copy must see the dispatches) —
+        // a blocking read of at most `MAX_CULL_DRAWS` × 4 bytes, only while
+        // the knob runs.
+        self.culled_by_occlusion = if occlusion && !view.draws.is_empty() {
+            self.cull.read_occlusion_count()
+        } else {
+            0
+        };
 
         // The post-submit stages (Present, Overlay) run on their own encoder:
         // the frame encoder is finished and submitted above, and these passes

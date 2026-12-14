@@ -17,6 +17,19 @@
 //! device-side count, scattered in source-slot order by a single-workgroup
 //! prefix sum). See the design decisions below.
 //!
+//! The **occlusion half** ([`GpuCull::record_with_occlusion`]) runs a second
+//! compute entry (`occlude` in `shaders/cull.wgsl`) before the frustum test:
+//! one workgroup per draw projects the draw's world AABB through the frame's
+//! view-projection and tests its screen-space footprint against THIS frame's
+//! depth resolve (the renderer's depth pre-pass wrote it earlier in the same
+//! encoder — same-frame depth, no latency, no camera staleness). A draw is
+//! flagged occluded only when every footprint pixel carries a depth strictly
+//! in front of the draw's nearest depth minus a margin; every doubt (empty
+//! AABB, corner behind the camera, off-target or over-budget footprint, any
+//! pixel the draw could show) keeps it. The `cull` entry ANDs the flags into
+//! the frustum test, so occluded draws never reach the indirect list in
+//! either output mode.
+//!
 //! # Design decisions (recorded, per the task card)
 //!
 //! - **Granularity: per draw** (`SceneView::draws` entries), not per cluster.
@@ -77,6 +90,35 @@
 //! - **Shadow draws are not culled** (the shadow fit box already bounds
 //!   them), and draws past [`MAX_CULL_DRAWS`] fall back to direct draws —
 //!   the pass never culls what it did not test.
+//! - **Occlusion mechanism: depth-based, not hardware queries.** wgpu 31
+//!   does expose occlusion queries — `Device::create_query_set`
+//!   (`wgpu-31.0.1/src/api/device.rs:682`), `QueryType::Occlusion`
+//!   (`wgpu-types-31.0.1/src/lib.rs`, no feature gate),
+//!   `RenderPass::begin_occlusion_query`/`end_occlusion_query`
+//!   (`wgpu-31.0.1/src/api/render_pass.rs:557`/`:564`) with
+//!   `RenderPassDescriptor::occlusion_query_set` (`:671`), and
+//!   `CommandEncoder::resolve_query_set` (`src/api/command_encoder.rs:259`);
+//!   the Metal HAL implements them over Metal visibility-result buffers
+//!   (`wgpu-hal-31.0.1/src/metal/device.rs:2143`, `metal/command.rs:800`).
+//!   They are rejected for this pass because (a) the result resolves to a
+//!   buffer only at pass end, so consuming it in a compute pass costs a
+//!   cross-frame latency plus a camera-staleness gate — the depth path below
+//!   is same-frame and exact; (b) a query is a pass-scoped "any fragment
+//!   passed" bit, not a per-AABB region test, so per-draw conservatism would
+//!   need one query set (and resolve) per draw with backend-dependent region
+//!   semantics; (c) the depth resolve the renderer already maintains is a
+//!   conservative-by-construction source (every doubt keeps the draw) with no
+//!   backend surface to degrade on. The frame wiring lives in
+//!   [`Renderer`](crate::render::renderer::Renderer): the
+//!   `cull_occlusion_enabled` knob (default off) forces the depth pre-pass,
+//!   and the occlusion+frustum compute run after it, before the scene pass.
+//! - **Conservative bias (the card's rule).** `occlude` flags a draw only on
+//!   proof: an empty AABB, a corner behind the camera, a footprint entirely
+//!   off-target, a footprint past [`OCCLUSION_MAX_FOOTPRINT`] (a per-draw scan
+//!   budget — skipping the test only loses a culling opportunity) and any
+//!   single pixel at or behind the draw's nearest depth (minus
+//!   [`OCCLUSION_Z_MARGIN`]) all keep it. A false-keep is free; a
+//!   false-occlusion is a visual bug.
 //!
 //! The frame wiring lives in [`Renderer`](crate::render::renderer::Renderer):
 //! the `cull_enabled` knob (default off, so frames stay byte-identical) runs
@@ -93,21 +135,62 @@ use std::mem::size_of;
 /// cap. Draws past the cap are drawn directly (never culled untested).
 pub const MAX_CULL_DRAWS: usize = 2048;
 
+/// The occlusion depth mapping: the engine's depth resolve stores the raw
+/// NDC z (`[-1, 1]` — no `[0, 1]` remap; measured on the stored depth and
+/// decoded the same way in `ssao.wgsl`/`dof.wgsl`), and the engine's
+/// projections map NDC z to `[-1, 1]` (`Mat4::perspective`/`ortho`) — so the
+/// mapping is the identity: `buffer_depth = z_scale * ndc + z_bias` with
+/// scale 1 and bias 0.
+pub const OCCLUSION_Z_SCALE: f32 = 1.0;
+pub const OCCLUSION_Z_BIAS: f32 = 0.0;
+
+/// The conservative margin in buffer-depth units: a pixel occludes the draw
+/// only when its depth is strictly in front by more than this. Guards the
+/// float rounding between the corner-projected nearest depth and the
+/// rasterized one (the draw's own front face sits exactly on the threshold).
+pub const OCCLUSION_Z_MARGIN: f32 = 1e-4;
+
+/// The per-draw scan budget in pixels (256²). A footprint past it skips the
+/// occlusion test (the draw is kept — the frustum cull is the fallback); the
+/// budget bounds the worst-case frame cost of the one-workgroup-per-draw scan.
+pub const OCCLUSION_MAX_FOOTPRINT: u32 = 256 * 256;
+
 /// The cull pass's uniform block: the six frustum planes as
 /// `(normal.xyz, distance.w)` — the exact shape [`Plane::signed_distance`]
 /// evaluates (`normal . p + distance`, normal unit length) — the draw count
-/// the shader bounds-checks against, and the compaction flag (0: fixed-slot
-/// records, nonzero: visible-only list). Mirrored in `shaders/cull.wgsl`;
-/// the pads mirror the WGSL side's 16-byte vector alignment (a `vec3` field
-/// would re-align to 16 and grow the block — the trap the crate's uniform
-/// tests exist for). 128 bytes.
+/// the shader bounds-checks against, the compaction flag (0: fixed-slot
+/// records, nonzero: visible-only list) and the occlusion half's inputs: the
+/// frame's view-projection (column-major, mirrors [`Mat4::m`] and WGSL's
+/// `mat4x4`), the `occlude` switch the `cull` entry honors, the depth-resolve
+/// size and the z mapping (`z_scale * ndc + z_bias`, the engine's `[-1, 1]`
+/// NDC to `[0, 1]` buffer range), the conservative z margin and the per-draw
+/// footprint budget. Mirrored in `shaders/cull.wgsl`; the pads mirror the
+/// WGSL side's 16-byte vector alignment (a `vec3` field would re-align to 16
+/// and grow the block — the trap the crate's uniform tests exist for).
+/// 224 bytes.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct CullUniform {
+    /// Column-major, mirroring [`Mat4::m`] (`m[col * 4 + row]`) and WGSL's
+    /// `mat4x4<f32>` — the occlusion entry projects the AABB corners through it.
+    pub vp: [[f32; 4]; 4],
     pub planes: [[f32; 4]; 6],
     pub draw_count: u32,
     pub compact: u32,
-    pub _pad: [u32; 6],
+    /// Nonzero: the `cull` entry ANDs the occlusion flags into the frustum test.
+    pub occlude: u32,
+    /// The depth-resolve size the `occlude` entry samples (0 when unused).
+    pub depth_w: u32,
+    pub depth_h: u32,
+    /// `buffer_depth = z_scale * ndc_z + z_bias` — the identity: the resolve
+    /// stores the raw NDC z (see [`OCCLUSION_Z_SCALE`]).
+    pub z_scale: f32,
+    pub z_bias: f32,
+    /// The conservative margin (see [`OCCLUSION_Z_MARGIN`]).
+    pub z_margin: f32,
+    /// The per-draw scan budget (see [`OCCLUSION_MAX_FOOTPRINT`]).
+    pub max_footprint: u32,
+    pub _pad: [u32; 7],
 }
 
 /// One draw's cull input: its world AABB and the index count its indirect
@@ -170,6 +253,10 @@ pub struct GpuCull {
     draws: wgpu::Buffer,
     args: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// The bind group layout, kept as a field so
+    /// [`GpuCull::set_occlusion_source`] can rebuild the group around a new
+    /// depth view (wgpu 31's `BindGroup` exposes no layout getter).
+    layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
     /// Compacted mode: the compacted record list, the parallel source-slot
     /// list and the device-side visible count. Allocated always (a few KB),
@@ -178,7 +265,21 @@ pub struct GpuCull {
     cargs: wgpu::Buffer,
     slots: wgpu::Buffer,
     count: wgpu::Buffer,
+    /// The compacted-mode per-draw visibility flag (the prefix sum's input).
+    /// Kept as a field so [`GpuCull::set_occlusion_source`] can rebuild the
+    /// bind group around it.
+    flags: wgpu::Buffer,
     compact_pipeline: wgpu::ComputePipeline,
+    /// The per-draw occlusion flag the `occlude` entry writes and the `cull`
+    /// entry reads (1 = flagged hidden). Allocated always (a few KB); only
+    /// [`GpuCull::record_with_occlusion`] writes it.
+    occ_flags: wgpu::Buffer,
+    /// The occlusion entry's pipeline (same module and layout as the cull).
+    occlusion_pipeline: wgpu::ComputePipeline,
+    /// The depth view the occlusion bind group samples. A 1×1 dummy until the
+    /// renderer installs the real resolve via [`GpuCull::set_occlusion_source`]
+    /// (construction order: the pass exists before the depth resolve does).
+    occ_view: wgpu::TextureView,
     /// Whether the next [`GpuCull::record`] compacts (see
     /// [`GpuCull::set_compaction`]).
     compact: bool,
@@ -235,6 +336,28 @@ impl GpuCull {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        // The occlusion half: the per-draw flag and the depth view the
+        // bind group samples. The dummy 1×1 depth stands in until the
+        // renderer installs the real resolve (`set_occlusion_source`); the
+        // `occlude` entry never runs on it (the knob gates the dispatch).
+        let occ_flags =
+            compute::storage_buffer(device, MAX_CULL_DRAWS as u64 * 4, "cull occlusion flags");
+        let occ_depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cull occlusion dummy depth"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let occ_view = occ_depth.create_view(&wgpu::TextureViewDescriptor::default());
 
         let storage_entry = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
             binding,
@@ -265,6 +388,17 @@ impl GpuCull {
                 storage_entry(4, false),
                 storage_entry(5, false),
                 storage_entry(6, false),
+                storage_entry(7, false),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -304,6 +438,14 @@ impl GpuCull {
                     binding: 6,
                     resource: count.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: occ_flags.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(&occ_view),
+                },
             ],
         });
         // The workgroup edge is baked into the source: `@workgroup_size` is
@@ -331,6 +473,15 @@ impl GpuCull {
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache: None,
         });
+        // The occlusion entry: same module and layout, different entry.
+        let occlusion_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("cull occlusion pipeline"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("occlude"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
         GpuCull {
             device: device.clone(),
             queue: queue.clone(),
@@ -339,35 +490,110 @@ impl GpuCull {
             draws,
             args,
             bind_group,
+            layout,
             pipeline,
             cargs,
             slots,
             count,
+            flags,
             compact_pipeline,
+            occ_flags,
+            occlusion_pipeline,
+            occ_view,
             compact: false,
             last_count: 0,
         }
     }
 
-    /// Record the cull for `vp` and the frame's draws into `encoder`: the
-    /// frustum planes from [`Frustum::from_view_proj`], the per-draw world
-    /// AABBs and index counts, then one dispatch over
-    /// `draws.len().min(MAX_CULL_DRAWS)` invocations. The uniform and input
-    /// uploads are queue-ordered ahead of the encoder's submit, like the
-    /// renderer's other per-frame writes. Draws past the cap are not tested
-    /// — the caller draws them directly.
-    ///
-    /// In compacted mode ([`GpuCull::set_compaction`]) a second dispatch —
-    /// the single-workgroup prefix sum — follows in the same pass, so the
-    /// compacted list is complete when the dispatch returns.
-    pub fn record(&mut self, encoder: &mut wgpu::CommandEncoder, vp: Mat4, draws: &[(Aabb, u32)]) {
+    /// Install the depth view the occlusion entry samples (the renderer's
+    /// depth resolve; the bind group is rebuilt around it). Called once after
+    /// the renderer's first resolve exists and again after every resize
+    /// recreates it — the bind group freezes the view at creation.
+    pub fn set_occlusion_source(&mut self, view: &wgpu::TextureView) {
+        self.occ_view = view.clone();
+        let entries = [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: self.uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: self.draws.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: self.args.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: self.flags.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: self.cargs.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: self.slots.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: self.count.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: self.occ_flags.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(&self.occ_view),
+            },
+        ];
+        self.bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cull bind group"),
+            layout: &self.layout,
+            entries: &entries,
+        });
+    }
+
+    /// Write the frame's uniform block (frustum planes from
+    /// [`Frustum::from_view_proj`], the view-projection, the occlusion switch
+    /// and depth parameters) and the per-draw world AABBs, returning the draw
+    /// count the dispatches cover. The uploads are queue-ordered ahead of the
+    /// encoder's submit, like the renderer's other per-frame writes.
+    fn write_inputs(
+        &mut self,
+        vp: Mat4,
+        draws: &[(Aabb, u32)],
+        occlude: bool,
+        depth: Option<(u32, u32)>,
+    ) -> usize {
         let count = draws.len().min(MAX_CULL_DRAWS);
         let frustum = Frustum::from_view_proj(vp);
+        // Column-major reshape: `Mat4::m` is `[col * 4 + row]`, the uniform's
+        // `[[f32; 4]; 4]` indexes `[col][row]` — the same bytes WGSL's
+        // `mat4x4` expects.
+        let vp_cols: [[f32; 4]; 4] = core::array::from_fn(|c| {
+            [
+                vp.m[c * 4],
+                vp.m[c * 4 + 1],
+                vp.m[c * 4 + 2],
+                vp.m[c * 4 + 3],
+            ]
+        });
         let mut uniform = CullUniform {
+            vp: vp_cols,
             planes: [[0.0; 4]; 6],
             draw_count: count as u32,
             compact: self.compact as u32,
-            _pad: [0; 6],
+            occlude: occlude as u32,
+            depth_w: depth.map(|(w, _)| w).unwrap_or(0),
+            depth_h: depth.map(|(_, h)| h).unwrap_or(0),
+            z_scale: OCCLUSION_Z_SCALE,
+            z_bias: OCCLUSION_Z_BIAS,
+            z_margin: OCCLUSION_Z_MARGIN,
+            max_footprint: OCCLUSION_MAX_FOOTPRINT,
+            _pad: [0; 7],
         };
         for (slot, plane) in uniform.planes.iter_mut().zip(frustum.planes.iter()) {
             *slot = [
@@ -391,6 +617,21 @@ impl GpuCull {
             .collect();
         self.queue
             .write_buffer(&self.draws, 0, bytemuck::cast_slice(&input));
+        count
+    }
+
+    /// Record the cull for `vp` and the frame's draws into `encoder`: the
+    /// frustum planes, the per-draw world AABBs and index counts, then one
+    /// dispatch over `draws.len().min(MAX_CULL_DRAWS)` invocations. The
+    /// occlusion flags are ignored (the `occlude` switch is off), so the pass
+    /// is exactly the frustum-only path. Draws past the cap are not tested —
+    /// the caller draws them directly.
+    ///
+    /// In compacted mode ([`GpuCull::set_compaction`]) a second dispatch —
+    /// the single-workgroup prefix sum — follows in the same pass, so the
+    /// compacted list is complete when the dispatch returns.
+    pub fn record(&mut self, encoder: &mut wgpu::CommandEncoder, vp: Mat4, draws: &[(Aabb, u32)]) {
+        let count = self.write_inputs(vp, draws, false, None);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("cull"),
             timestamp_writes: None,
@@ -401,6 +642,43 @@ impl GpuCull {
         if self.compact {
             // The prefix-sum compaction: one workgroup over the whole set,
             // ordered after the flag write by the pass's dispatch order.
+            pass.set_pipeline(&self.compact_pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        self.last_count = count;
+    }
+
+    /// Record the occlusion half and the frustum cull for `vp` and the
+    /// frame's draws into `encoder`, in one compute pass: the `occlude` entry
+    /// (one workgroup per draw) tests each draw's AABB footprint against the
+    /// depth resolve the bind group samples — which must already hold this
+    /// frame's depth (the renderer's pre-pass wrote it earlier in the same
+    /// encoder) — then the `cull` entry ANDs the flags into the frustum test.
+    /// Compaction, when selected, follows in the same pass.
+    pub fn record_with_occlusion(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        vp: Mat4,
+        draws: &[(Aabb, u32)],
+        depth_size: (u32, u32),
+    ) {
+        let count = self.write_inputs(vp, draws, true, Some(depth_size));
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("cull occlusion"),
+            timestamp_writes: None,
+        });
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        // Occlusion first: one workgroup per draw — the invocation count is
+        // the draw count times the workgroup edge, so `gid.x / WG` recovers
+        // the draw index.
+        pass.set_pipeline(&self.occlusion_pipeline);
+        compute::dispatch_workgroups(&mut pass, (count as u32) * self.workgroup, self.workgroup);
+        // Then the frustum cull, reading the flags the entry above wrote
+        // (dispatch order within a pass is the execution order).
+        pass.set_pipeline(&self.pipeline);
+        compute::dispatch_workgroups(&mut pass, count as u32, self.workgroup);
+        if self.compact {
             pass.set_pipeline(&self.compact_pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.dispatch_workgroups(1, 1, 1);
@@ -461,6 +739,27 @@ impl GpuCull {
         (count, bytemuck::cast_slice::<u8, u32>(&bytes).to_vec())
     }
 
+    /// The number of draws the last [`GpuCull::record_with_occlusion`] flagged
+    /// occluded — the evidence count (`culled_by_occlusion`). A blocking
+    /// readback of the flag buffer (at most [`MAX_CULL_DRAWS`] × 4 bytes);
+    /// call it after the frame's submit so the copy sees the dispatches.
+    #[must_use]
+    pub fn read_occlusion_count(&self) -> u32 {
+        if self.last_count == 0 {
+            return 0;
+        }
+        let bytes = compute::readback(
+            &self.device,
+            &self.queue,
+            &self.occ_flags,
+            self.last_count as u64 * 4,
+        );
+        bytemuck::cast_slice::<u8, u32>(&bytes)
+            .iter()
+            .filter(|flag| **flag != 0)
+            .count() as u32
+    }
+
     /// The visible draw indices from the last run, in draw order — the
     /// readback seam the equivalence test reads through. Fixed-slot mode: a
     /// draw is visible exactly when its record's `index_count` is non-zero.
@@ -499,14 +798,15 @@ mod tests {
     use wgpu::util::DrawIndexedIndirectArgs;
 
     /// The Rust-side record layouts match the sizes the WGSL mirrors assume:
-    /// 112-byte uniform, 32-byte draw input, and 20-byte indirect records —
+    /// 224-byte uniform, 48-byte draw input, and 20-byte indirect records —
     /// byte-identical to wgpu 31's `DrawIndexedIndirectArgs` (the card's
     /// `u32 × 4` assumption corrected against the vendored source).
     #[test]
     fn cull_records_match_the_wgsl_and_wgpu_layouts() {
-        // The WGSL side's vec4 fields and explicit pads put the uniform at
-        // 128 bytes and the draw input at 48 (a `vec3` would re-align to 16).
-        assert_eq!(size_of::<CullUniform>(), 128);
+        // The WGSL side's mat4x4/vec4 fields and explicit pads put the uniform
+        // at 224 bytes (64 vp + 96 planes + 44 scalars + 20 pad) and the draw
+        // input at 48 (a `vec3` would re-align to 16).
+        assert_eq!(size_of::<CullUniform>(), 224);
         assert_eq!(size_of::<DrawBounds>(), 48);
         assert_eq!(size_of::<CullArgs>(), 20);
         assert_eq!(

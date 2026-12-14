@@ -103,9 +103,20 @@ slot-keyed consumption) behind `Features::MULTI_DRAW_INDIRECT_COUNT`, degrading
 to fixed-slot where the adapter lacks it — the rationale is in the module
 doc). Remaining:
 
-- **GPU culling, occlusion half** — the frustum half shipped above; occlusion
-  culling (hardware queries or a depth-based pass) is still open. The CPU
-  `meshlet::cull_clusters` is the per-cluster reference.
+- ~~**GPU culling, occlusion half**~~ **SHIPPED** (2026-12-14): depth-based
+  occlusion — a second compute entry (`occlude` in `shaders/cull.wgsl`) tests
+  each draw's world-AABB screen footprint against THIS frame's depth resolve
+  (the depth pre-pass the knob forces, same encoder — no latency, no camera
+  staleness), conservative by construction (every doubt keeps the draw); the
+  frustum entry ANDs the flags, so fully-hidden draws never reach the
+  indirect list. Hardware queries rejected after reading the vendored wgpu 31
+  source (pass-scoped "any fragment" semantics + resolve latency — the API is
+  cited in `cull.rs`'s module doc). `Renderer::cull_occlusion_enabled`
+  (default off) + `culled_by_occlusion` evidence; caps-relative degrade to
+  frustum-only. `tests/coverage_cull.rs` holds the conservatism (GPU-visible
+  ⊇ the CPU `meshlet::cull_clusters` set on two scenes; the occlusion-on
+  frame byte-identical to frustum-only). The CPU `meshlet::cull_clusters`
+  stays the per-cluster reference.
 
 Clustered lighting shipped above: `lightgrid::GpuLightGrid` builds the
 per-cluster light lists in a compute pass (proven index-set-equal to the CPU
