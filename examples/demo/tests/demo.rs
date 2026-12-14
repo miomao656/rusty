@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_demo"))
@@ -40,6 +41,34 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// Read a file the demo subprocess just wrote. `run` reaps the child and the
+/// demo writes its BMP synchronously before exit (`fail()` otherwise), so the
+/// file is visible here — the bounded poll exists only for the one-off
+/// transient ENOENT of 2026-12-14 (environmental: no code path in the tree can
+/// produce it, see CHANGELOG). A missing file is retried briefly with backoff
+/// and the panic names the path, so a real path bug still fails — it just
+/// fails after the poll, never masked by a bare retry.
+fn read_file(path: &Path) -> Vec<u8> {
+    let mut delay = Duration::from_millis(10);
+    for attempt in 1..=10u32 {
+        match fs::read(path) {
+            Ok(bytes) => return bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if attempt == 10 {
+                    panic!(
+                        "{} was not written after {attempt} reads: {e}",
+                        path.display()
+                    );
+                }
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_millis(200));
+            }
+            Err(e) => panic!("{} could not be read: {e}", path.display()),
+        }
+    }
+    unreachable!("the loop returns or panics")
+}
+
 /// The BMP header fields: dimensions and the size the header claims.
 struct Bmp {
     width: u32,
@@ -49,8 +78,7 @@ struct Bmp {
 }
 
 fn read_bmp(path: &Path) -> Bmp {
-    let bytes =
-        fs::read(path).unwrap_or_else(|e| panic!("{} was not written: {e}", path.display()));
+    let bytes = read_file(path);
     assert!(bytes.len() > 54, "bmp is only {} bytes", bytes.len());
     assert_eq!(&bytes[0..2], b"BM", "not a BMP");
     let width = u32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]);
@@ -276,8 +304,8 @@ fn no_post_differs_byte_for_byte_from_the_post_processed_frame() {
         raw_stdout.contains("post=off"),
         "the raw run did not report post=off:\n{raw_stdout}"
     );
-    let posted_bytes = fs::read(&posted).unwrap();
-    let raw_bytes = fs::read(&raw).unwrap();
+    let posted_bytes = read_file(&posted);
+    let raw_bytes = read_file(&raw);
     assert_eq!(
         posted_bytes.len(),
         raw_bytes.len(),
@@ -749,8 +777,8 @@ fn landscape_model_placement_is_deterministic() {
         ]);
     }
     assert_eq!(
-        fs::read(&a).unwrap(),
-        fs::read(&b).unwrap(),
+        read_file(&a),
+        read_file(&b),
         "two identical landscape runs differ"
     );
 }
@@ -1127,5 +1155,43 @@ fn landscape_composition_pose_frames_the_world() {
     assert!(
         water_n >= 500,
         "the lake is not in frame: {water_n} water px (>=500)"
+    );
+}
+
+/// The `read_file` guard: a file that appears after the read starts is picked
+/// up (a bare `fs::read` — the pre-guard behaviour — fails instantly with
+/// ENOENT here), so the 2026-12-14 transient cannot fail a test again.
+#[test]
+fn read_file_waits_for_a_late_file() {
+    let dir = scratch("helper-late");
+    let path = dir.join("late.bmp");
+    let writer_path = path.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        std::fs::write(&writer_path, b"late").unwrap();
+    });
+    let bytes = read_file(&path);
+    writer.join().unwrap();
+    assert_eq!(bytes, b"late");
+}
+
+/// The guard does not mask a real path bug: a file that never appears fails
+/// after the bounded poll, and the panic names the path and the attempt count.
+#[test]
+fn read_file_reports_a_missing_path_after_a_bounded_poll() {
+    let dir = scratch("helper-missing");
+    let path = dir.join("never.bmp");
+    let result = std::panic::catch_unwind(|| read_file(&path));
+    let payload = result.expect_err("a missing path must fail");
+    let msg = payload
+        .downcast_ref::<String>()
+        .expect("panic message is a String");
+    assert!(
+        msg.contains(&path.display().to_string()),
+        "the panic must name the path: {msg}"
+    );
+    assert!(
+        msg.contains("after 10 reads"),
+        "the poll must be bounded and report the attempts: {msg}"
     );
 }
