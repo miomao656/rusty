@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="docs/architecture.md"><img src="https://img.shields.io/badge/docs-architecture-C1440E" alt="docs"/></a>
-  <img src="https://img.shields.io/badge/tests-979%20passing-C1440E" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-1091%20passing-C1440E" alt="tests"/>
   <img src="https://img.shields.io/badge/coverage-95%25%20gated-C1440E" alt="coverage"/>
   <img src="https://img.shields.io/badge/wgpu-31-C1440E" alt="wgpu"/>
 </p>
@@ -89,9 +89,9 @@ watcher.
 
 | feature | status |
 | --- | --- |
-| orthographic shadow map (one fitted cascade, PCF) | always on |
-| flat forward lighting, up to 16 lights | always on |
-| atmospheric sky (procedural; nothing samples IBL yet) | always on |
+| orthographic shadow map (one fitted map, PCF; no cascades, point lights cast no shadows) | always on |
+| flat forward lighting, up to 16 lights (clustered path selectable below) | always on |
+| atmospheric sky (procedural) + image-based lighting from the sky's irradiance/prefiltered cubemaps | always on |
 | bloom (bright extract → separable blur), exposure, vignette | always on |
 | tonemapping: ACES (default), Reinhard, filmic | selectable |
 | FXAA edge antialiasing (console-quality family) | selectable — on in the demo |
@@ -109,8 +109,8 @@ changes nothing); **Ultra** 1.0 / 2048 / 4 / 32 / on+on. MSAA stays 4x on every
 preset. The demo applies one with `--quality low|medium|high|ultra` (after the
 scene preset) and carries the same three controls — preset, dynamic-resolution
 toggle, scale slider — on the ESC menu's Quality page.
-| ray-traced shadows/reflections, ray queries (`render::rt`: CPU-side BLAS/TLAS from the frame's meshes + trace evaluation) | **implemented** — the frame knob is off by default (frames byte-identical); active where the adapter supports ray tracing, SSR fallback where it does not; the wgpu GPU RT pipeline is a follow-up card |
-| mesh/task-shader draws | **not implemented** — the wgpu 31 API is verified present (`create_mesh_pipeline`); renderer integration is the follow-up card |
+| ray-traced shadows/reflections, ray queries (`render::rt` CPU-side BLAS/TLAS + trace evaluation; `render::gpu_rt` wgpu ray-tracing pipeline where the adapter exposes it) | **implemented** — the frame knob is off by default (frames byte-identical); active where the adapter supports ray tracing (Vulkan adapter's Vulkan verified end-to-end; ray-query-only adapters keep the CPU path), SSR fallback where it does not |
+| mesh/task-shader draws (`render::meshpass`: task+mesh stages pixel-identical to the raster path; degrades to raster where unsupported) | **implemented** — off by default; also degrades to raster on software rasterizers (lavapipe's LLVM aborts on the mesh pipeline) |
 | GPU particles (compute simulation proven slot-for-slot against the CPU reference) | **implemented** — sim + readback ship; the draw pass lands with the particle rendering card |
 | GPU skinning (compute pass proven against the CPU `skin()` oracle) | **implemented** — pass + readback ship; the draw path wires it in a later card |
 | GPU culling (compute frustum cull into an indirect draw buffer, proven index-set-equal to the CPU frustum test and pixel-identical to direct draws; depth-based occlusion half — fully-hidden draws never reach the list, conservative by construction) | **implemented** — the frame knobs are off by default; per-draw granularity, shadow draws not culled |

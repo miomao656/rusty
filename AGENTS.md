@@ -16,13 +16,15 @@ CC0 content with credits — `assets/models/` (glb packs) and `assets/textures/`
 (PBR terrain) — each with its own `CREDITS.md`, and every seam degrades to the
 procedural path without them (`docs/subsystems.md`).
 
-**Current state (verified):** `main` is **pushed** (`origin/main` == main at
-the CI-fix commit; the open-cards campaign landed 2026-12-13/14: rename,
-rapier slope, ssao hoist, instancing, audio mute, editor determinism,
-composition pose, poly trees, draw compaction, seam wiring — each gated on a
-full verify), tree clean, `./verify.sh` → **21/21 PASS** (rusty line coverage
-96.55%, editor 95.08%, 1087 tests, fmt + clippy `-D warnings` clean). Rule 7:
-validation runs before the push, not after.
+**Current state (verified):** `main` is **ahead of `origin/main`** (`aeaf7c6`)
+with the 2026-12-14 follow-ups unpushed — OCC1 occlusion culling, SEAM-OBJ
+trait-object seams, the plan docs (`docs/plan-2026-12-14.md`) — plus the
+earlier open-cards campaign (rename, rapier slope, ssao hoist, instancing,
+audio mute, editor determinism, composition pose, poly trees, draw compaction,
+seam wiring, mesh shaders, GPU RT, CC-BY trees — each gated on a full verify).
+Tree clean, `./verify.sh` → **21/21 PASS** (rusty line coverage 96.13%, editor
+95.08%, 1091 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs
+before the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
 offscreen render + PNG capture, `rusty::vegetation` with wind sway, and the
@@ -196,10 +198,11 @@ submit). `Renderer::render` (`renderer.rs:1664+`), in order:
    (dynamic-res controller optional), quality presets, only the last resolve
    writes full size.
 
-Shaders: 14 files in `render/shaders/` (`scene`, `scene_wind`, `shadow`,
+Shaders: 16 files in `render/shaders/` (`scene`, `scene_wind`, `shadow`,
 `sky`, `post`, `dof`, `overlay`, `ssao`, `ssr`, `taa`, `particles`, `skin`,
-`cull`, `lightgrid`), one `ShaderModule` per file, `include_str!`'d, no WGSL
-imports. `post.wgsl` backs six pipelines through one shared layout;
+`cull`, `lightgrid`, `mesh`, `rt`), one `ShaderModule` per file,
+`include_str!`'d, no WGSL imports. `post.wgsl` backs six pipelines through one
+shared layout;
 `scene_wind.wgsl` is the wind-sway variant routed per-draw by the material's
 `wind` flag (scene.wgsl stays byte-identical when wind is off).
 
@@ -218,12 +221,13 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1055 workspace total; per-crate split in `art/tests.log`):**
-  rusty carries `coverage_seams` + the compute/cull/lighting/scaling/asset/
-  gltf/offscreen/vegetation files; editor 189; examples cover walk 28 + demo
-  + plugin_demo. Gate tests assert the
-  implemented/unimplemented feature lists (`tests/coverage_core.rs:3656+`,
-  `features.rs:299+`) — they move with every feature change.
+- **Test layout (1091 workspace total; per-crate split in `art/tests.log`):**
+  rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
+  `coverage_rt` and the compute/cull/lighting/scaling/asset/gltf/offscreen/
+  vegetation files; editor 189 (+ `offscreen_determinism`); examples cover
+  walk, demo, plugin_demo and the rest. Gate tests assert the
+  implemented/unimplemented feature lists (`tests/coverage_core.rs`,
+  `features.rs`) — they move with every feature change.
 - **Coverage ground truth:** `art/coverage-rusty.log` /
   `art/coverage-editor.log`, not the stdout tail. **Gotcha:** a stale
   `target/llvm-cov-target` produces phantom misses (files measure ~2× their
@@ -277,8 +281,8 @@ GPU particles/skinning/culling/clustered lighting); what remains:
    pipeline (`render::gpu_rt`, proven on Vulkan adapter's RTX 5090/Vulkan with exact
    CPU↔GPU count agreement), mesh-shader draws (`render::meshpass`,
    pixel-identical to raster on Metal). All caps-relative; raster/SSR
-   degrade where unsupported. Residual open item: F5 scratch-dir per-process
-   hardening (ledger).
+   degrade where unsupported. F5/F6 scratch-dir per-process hardening is
+   done (`bfbc8d1`, `2db6e47`).
 3. ~~ssao.wgsl latent derivative pattern~~ **hoisted** (same UB class as the
    SSR fix; derivatives now in uniform control flow; the horizon-band boundary
    pixels change ≤15/255 as the SSR fix's did — interior bit-identical,

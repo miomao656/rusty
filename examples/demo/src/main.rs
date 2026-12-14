@@ -10,7 +10,7 @@
 //! A 4000 x 4000 concrete courtyard at the origin, Z up, in the engine's
 //! Quake-scale units. A wet patch in the middle carries the reflections, a
 //! coping-rimmed pool sits at the centre, eight metal-plate columns stand in two
-//! rows and cast cascaded shadow maps across the floor, braziers at the column
+//! rows and cast an orthographic shadow map across the floor, braziers at the column
 //! bases throw embers and warm point light, two skinned banners cross-fade
 //! between an idle sway and a gust, crates and spheres settle under rapier beside
 //! a kinematic platform, and ten point lights are culled through the clustered

@@ -182,15 +182,17 @@ impl Feature {
             // shadow occlusion and reflection hits are evaluated against
             // them behind a knob that is off by default — the `raytracing`
             // example's path, verified end-to-end on a Vulkan adapter (Vulkan adapter,
-            // RTX 5090, driver 620.73.04, 2026-12-14). The wgpu GPU
-            // ray-tracing pipeline (experimental, Vulkan-only, not requested
-            // by the device) is a follow-up card.
+            // RTX 5090, driver 620.73.04, 2026-12-14). Where the adapter also
+            // exposes the experimental ray-tracing-pipeline feature, the
+            // `render::gpu_rt` probe traces the same rays through a wgpu
+            // ray-tracing pipeline and reports counts that match the CPU path
+            // exactly (verified on Vulkan adapter; `tests/coverage_rt.rs`).
             // Mesh shaders ship on the same knob pattern (`render::
             // meshpass`): the scene pass's draws go through a task+mesh
             // pipeline producing pixel-identical output to the raster
             // vertex+fragment path (pinned by `tests/coverage_mesh.rs`),
-            // behind a knob that is off by default; the wgpu GPU RT pipeline
-            // remains the open follow-up.
+            // behind a knob that is off by default; software rasterizers
+            // degrade to raster (`render::backend::software_rasterizer`).
             Feature::Bloom
             | Feature::Exposure
             | Feature::Fxaa
