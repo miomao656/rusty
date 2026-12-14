@@ -1,21 +1,40 @@
 # Bundled art
 
-The `.glb` files in this directory are built from three CC0 asset packs by
-**[Kay Lousberg](https://kaylousberg.com)** and one by **[Kenney](https://kenney.nl)**. They are **not** covered by the project's MIT
+The `.glb` files in this directory are built from one CC0 asset pack by
+**[Kay Lousberg](https://kaylousberg.com)** (Forest Nature Pack) and one by
+**[Kenney](https://kenney.nl)** (Nature Kit). They are **not** covered by the project's MIT
 licence — they are [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), which places
 them in the public domain.
 
 | File | Built from | Licence |
 | --- | --- | --- |
-| `spacebase.glb` | [KayKit : Space Base Bits](https://kaylousberg.itch.io/space-base-bits) | CC0 1.0 |
-| `crew.glb` | [KayKit : Character Animations](https://kaylousberg.itch.io/kaykit-character-animations) | CC0 1.0 |
 | `forest.glb` | [KayKit : Forest Nature Pack](https://kaylousberg.itch.io/kaykit-forest) | CC0 1.0 |
 | `nature.glb` | [Nature Kit](https://kenney.nl/assets/nature-kit) by **[Kenney](https://kenney.nl)** — palms, cacti, pines, autumn and jungle trees, recoloured and vertex-baked by `tools/build-nature.mjs` | CC0 1.0 |
 
 CC0 requires nothing of you. Crediting Kay and Kenney costs nothing either.
 
-See the repository README under "Where the art comes from" for how these are packed, and
-"Rebuilding them" if you want to regenerate them from the original packs.
+See [`docs/subsystems.md`](../../docs/subsystems.md) for how the demo consumes
+these packs and `examples/demo/src/models.rs` for the per-pack details.
+
+### Audit note — 2026-12-14 (agent-44): two rows removed, never vendored
+
+This file previously listed `spacebase.glb` and `crew.glb` (KayKit Space Base
+Bits / KayKit Character Animations, both CC0 1.0). A directory audit on
+2026-12-14 found both files absent from `assets/models/` and referenced by no
+code (grep over `examples/`, `crates/`, `tools/`, `docs/`: zero hits). Git
+history shows they were **never vendored**: `git log --all --
+assets/models/spacebase.glb assets/models/crew.glb` is empty, and this file
+was born at `dcd2248` already carrying both rows while only `forest.glb` and
+`nature.glb` landed there. The rows were aspirational, not a retirement —
+removed from the live table so it matches the directory, and preserved here
+verbatim so the licensing history stays auditable:
+
+| Row removed (verbatim) | Pack | Licence |
+| --- | --- | --- |
+| `spacebase.glb` | [KayKit : Space Base Bits](https://kaylousberg.itch.io/space-base-bits) | CC0 1.0 |
+| `crew.glb` | [KayKit : Character Animations](https://kaylousberg.itch.io/kaykit-character-animations) | CC0 1.0 |
+
+If either pack is ever vendored, re-add its row to the table above.
 
 ## CC-BY pack — attribution required
 

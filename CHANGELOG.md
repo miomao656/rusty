@@ -688,6 +688,37 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **The demo integration tests no longer read a screenshot the instant a
+  subprocess exits.** During a full verify run on 2026-12-14,
+  `fps_script_walks_and_stays_grounded` and
+  `landscape_model_placement_is_deterministic` each hit a transient ENOENT on
+  the BMP path the demo subprocess had just written with exit 0. Diagnosis
+  (agent-43): no code path in the tree can produce it — the demo writes the
+  BMP synchronously before exit (`write_bmp`; `fail()` otherwise), the test
+  helper reaps the child (`Command::output`) before reading, the screenshot
+  path flows verbatim from the test's absolute argument to `File::create` (no
+  CWD/TMPDIR resolution, no path construction), the suite runs serially, and
+  nothing in the workspace deletes the scratch dirs — so the mechanism is
+  environmental (a one-off in the harness environment; 10/10 targeted repro
+  iterations and the rerun stayed green). Guard: the helper's post-run reads
+  now poll a missing path briefly with backoff (10 attempts, ~1.1 s bound)
+  and the panic names the path, so a real path bug still fails — never masked
+  by a bare retry; two regression tests cover the guard (a late file is
+  picked up; a missing path fails naming it after the bounded poll).
+- **`assets/models/CREDITS.md` no longer lists art that was never vendored.**
+  A directory audit (agent-44, 2026-12-14) found the CC0 table carrying rows
+  for `spacebase.glb` and `crew.glb` (KayKit Space Base Bits / Character
+  Animations) while `assets/models/` holds only `forest.glb`, `nature.glb` and
+  `polytrees.glb`; no code references the two missing files anywhere
+  (`examples/`, `crates/`, `tools/`, `docs/`: zero hits), and git history
+  shows they were **never committed** — the file was born at `dcd2248` with
+  both rows already present, while only forest+nature landed. The rows are
+  removed from the live table (the intro's "three CC0 asset packs" count
+  corrected to the one Kay pack the directory actually carries) and preserved
+  verbatim in a dated audit note so the licensing history stays auditable; the
+  stale "See the repository README" pointer (no such section exists) now
+  points at `docs/subsystems.md` + `examples/demo/src/models.rs`. Every
+  vendored file keeps its attribution; no binaries touched.
 - **The four post-chain pass-through tests no longer fail on the software-Vulkan
   runner.** `ssao_intensity_zero_is_pixel_identical_to_ssao_off`,
   `ssr_intensity_zero_is_pixel_identical_to_ssroff`,
