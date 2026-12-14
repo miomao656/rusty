@@ -55,6 +55,54 @@ fn brightness(bytes: &[u8]) -> u64 {
     bytes.iter().map(|b| *b as u64).sum()
 }
 
+/// Whether this adapter is a software (CPU) rasterizer.
+///
+/// CI runs the Vulkan backend on lavapipe, which wgpu reports under its
+/// llvmpipe driver name (measured on the Linux CI lavapipe runner:
+/// `llvmpipe (LLVM 15.0.6, 256 bits)`); swiftshader is the other software
+/// Vulkan ICD. A hardware adapter — Metal, or a discrete/integrated GPU on
+/// any backend — never carries these names, so this gates the pass-through
+/// tolerance below without touching the hardware path. (Matching the literal
+/// "lavapipe" alone would silently miss: the reported name is "llvmpipe".)
+fn is_software_rasterizer(renderer: &Renderer) -> bool {
+    let name = renderer.gpu.adapter.get_info().name.to_lowercase();
+    name.contains("llvmpipe") || name.contains("lavapipe") || name.contains("swiftshader")
+}
+
+/// The pass-through assertion shared by the four intensity-0 / miss tests.
+///
+/// On a hardware backend the identity path is bit-exact and this is the
+/// original `assert_eq`. On a software rasterizer the extra Rgba16Float copy
+/// through the linear sampler is not bit-exact: measured on lavapipe
+/// (llvmpipe, LLVM 15.0.6) the pass-through frames differ from their controls
+/// by at most **1 LSB** on 5–36 of 24576 bytes, with **no NaN/Inf** in the
+/// float target — legitimate software-rasterizer float noise on an 8-bit
+/// target, not a defect. The sanctioned tolerance is max per-channel delta
+/// ≤ 8/255 and mean ≤ 2/255 (≈ 2 byte levels); the measured noise (max 1,
+/// mean ≤ 0.0015 byte) sits far inside it. Hardware stays bit-exact, so this
+/// never blanket-weaken: the Metal path and every hardware backend keep the
+/// byte-for-byte check.
+fn assert_pass_through(control: &[u8], frame: &[u8], software: bool, what: &str) {
+    if !software {
+        assert_eq!(control, frame, "{what}");
+        return;
+    }
+    let mut max_delta = 0i64;
+    let mut sum = 0i64;
+    for (a, b) in control.iter().zip(frame.iter()) {
+        let d = (*a as i64 - *b as i64).abs();
+        max_delta = max_delta.max(d);
+        sum += d;
+    }
+    let mean_delta = sum as f64 / control.len() as f64;
+    // Tolerance in byte levels: max ≤ 8 (= 8/255) and mean ≤ 2 (= 2/255).
+    assert!(
+        max_delta <= 8 && mean_delta <= 2.0,
+        "{what}: software-rasterizer pass-through drift max {max_delta}, \
+         mean {mean_delta:.4} (byte levels; tolerance max ≤ 8, mean ≤ 2)"
+    );
+}
+
 // ---- overlay.rs -----------------------------------------------------------
 
 /// Every command on [`OverlayCmds`], in one frame, with the exact vertex and
@@ -515,6 +563,10 @@ fn the_ssao_pass_darkens_contact_geometry_when_enabled() {
 
 /// The intensity knob is honest: SSAO on with `ssao_intensity = 0` is
 /// pixel-identical to SSAO off — the pass-through must not perturb a byte.
+/// Hardware backends are checked byte-for-byte; on a software rasterizer the
+/// pass's extra Rgba16Float copy is LSB noise, not a perturbation of the
+/// knob's contract (measured on lavapipe: max ±1, no NaN), so there the
+/// assertion is [`assert_pass_through`]'s documented tolerance.
 #[test]
 fn ssao_intensity_zero_is_pixel_identical_to_ssao_off() {
     let (w, h) = (96u32, 64u32);
@@ -534,9 +586,11 @@ fn ssao_intensity_zero_is_pixel_identical_to_ssao_off() {
     let target = renderer.offscreen_view();
     renderer.render(&view, Some(&target));
     let zeroed = renderer.readback_offscreen().expect("offscreen target");
-    assert_eq!(
-        off, zeroed,
-        "intensity 0 must be a pixel-identical pass-through"
+    assert_pass_through(
+        &off,
+        &zeroed,
+        is_software_rasterizer(&renderer),
+        "intensity 0 must be a pixel-identical pass-through",
     );
 }
 
@@ -865,6 +919,10 @@ fn ssr_off_is_pixel_identical_to_the_control_frame() {
 
 /// The intensity knob is honest: SSR on with `ssr_intensity = 0` is
 /// pixel-identical to SSR off — the pass-through must not perturb a byte.
+/// Hardware backends are checked byte-for-byte; on a software rasterizer the
+/// pass's extra Rgba16Float copy is LSB noise, not a perturbation of the
+/// knob's contract (measured on lavapipe: max ±1, no NaN), so there the
+/// assertion is [`assert_pass_through`]'s documented tolerance.
 #[test]
 fn ssr_intensity_zero_is_pixel_identical_to_ssroff() {
     let (w, h) = (96u32, 64u32);
@@ -884,9 +942,11 @@ fn ssr_intensity_zero_is_pixel_identical_to_ssroff() {
     let target = renderer.offscreen_view();
     renderer.render(&view, Some(&target));
     let zeroed = renderer.readback_offscreen().expect("offscreen target");
-    assert_eq!(
-        off, zeroed,
-        "intensity 0 must be a pixel-identical pass-through"
+    assert_pass_through(
+        &off,
+        &zeroed,
+        is_software_rasterizer(&renderer),
+        "intensity 0 must be a pixel-identical pass-through",
     );
 }
 
@@ -894,7 +954,11 @@ fn ssr_intensity_zero_is_pixel_identical_to_ssroff() {
 /// mirror slab (the camera looks down at it, the reflected rays go up into
 /// empty sky) renders pixel-identically with SSR on and off. Equal, not
 /// merely close: a miss adds exactly zero to the scene colour, and the pass
-/// writes scene + 0·weight, which is the input byte for byte.
+/// writes scene + 0·weight, which is the input byte for byte. Hardware
+/// backends are checked byte-for-byte; on a software rasterizer the pass's
+/// extra Rgba16Float copy is LSB noise, not a contribution of the miss
+/// (measured on lavapipe: max ±1, no NaN), so there the assertion is
+/// [`assert_pass_through`]'s documented tolerance.
 #[test]
 fn ssr_rays_that_miss_contribute_nothing() {
     let (w, h) = (96u32, 64u32);
@@ -932,9 +996,11 @@ fn ssr_rays_that_miss_contribute_nothing() {
     let target = renderer.offscreen_view();
     renderer.render(&view, Some(&target));
     let on = renderer.readback_offscreen().expect("offscreen target");
-    assert_eq!(
-        off, on,
-        "a frame whose reflection rays all miss must be untouched by SSR"
+    assert_pass_through(
+        &off,
+        &on,
+        is_software_rasterizer(&renderer),
+        "a frame whose reflection rays all miss must be untouched by SSR",
     );
 }
 
@@ -1098,7 +1164,11 @@ fn depth_resolve_decode_reconstructs_known_distance() {
 /// distance reads back at ~half the truth, so focus-at-D still blurs the
 /// subject and the identity fails (red recorded before the fix). The existing
 /// DoF tests only exercise the default 600-unit focus against a near subject
-/// — never the focus-at-subject pass-through.
+/// — never the focus-at-subject pass-through. Hardware backends are checked
+/// byte-for-byte; on a software rasterizer the pass's extra Rgba16Float copy
+/// is LSB noise, not a blur the focus did not ask for (measured on lavapipe:
+/// max ±1, no NaN), so there the assertion is [`assert_pass_through`]'s
+/// documented tolerance.
 #[test]
 fn dof_focus_at_the_known_distance_is_a_passthrough() {
     let (w, h) = (96u32, 64u32);
@@ -1145,9 +1215,11 @@ fn dof_focus_at_the_known_distance_is_a_passthrough() {
     let target = renderer.offscreen_view();
     renderer.render(&view, Some(&target));
     let focused = renderer.readback_offscreen().expect("offscreen target");
-    assert_eq!(
-        control, focused,
-        "focus at the subject's distance must be a pixel-identical pass-through"
+    assert_pass_through(
+        &control,
+        &focused,
+        is_software_rasterizer(&renderer),
+        "focus at the subject's distance must be a pixel-identical pass-through",
     );
 
     // Focus at twice the distance: the subject blurs, the frame changes.

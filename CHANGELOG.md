@@ -666,6 +666,22 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **The four post-chain pass-through tests no longer fail on the software-Vulkan
+  runner.** `ssao_intensity_zero_is_pixel_identical_to_ssao_off`,
+  `ssr_intensity_zero_is_pixel_identical_to_ssroff`,
+  `ssr_rays_that_miss_contribute_nothing` and
+  `dof_focus_at_the_known_distance_is_a_passthrough` compare a frame against a
+  control that took one more (identity) Rgba16Float copy through the linear
+  sampler — bit-exact on Metal, not on lavapipe. Measured on the CI-class
+  software rasterizer (llvmpipe, LLVM 15.0.6, via the Linux CI
+  container): every differing byte differs by exactly 1 LSB, 5–36 bytes of
+  24576 per test, **zero NaN/Inf** in the float targets — legitimate
+  software-rasterizer float noise, not a miss-ray or blend defect (the shaders
+  are untouched). The four tests now assert a documented tolerance there
+  (max per-channel delta ≤ 8/255, mean ≤ 2/255 — measured max 1, mean
+  ≤ 0.0015 byte) gated on the adapter name (`llvmpipe`/`lavapipe`/
+  `swiftshader`; lavapipe reports as `llvmpipe`), and keep the byte-for-byte
+  `assert_eq` on every hardware backend. Green on lavapipe and on Metal.
 - **The offscreen editor evidence path is deterministic across processes.**
   Two runs of the same unchanged binary wrote different BMPs (~3.7k pixels at
   1600×900×8 frames): the headless loop advanced the wall clock, and the wall
