@@ -68,15 +68,16 @@ and `plugin_demo.bmp` is the one intentionally changed baseline), A12+B11
 release workflow + platform matrix (`tools/package_release.sh`,
 `.github/workflows/release.yml` — tag `v*`/dispatch → linux + macOS archives
 via `actions/upload-artifact`, no crates.io/Release automation; `docs/platforms.md`
-matrix: Linux/macOS released, Android device-tested, Windows unsupported;
-demo `landscape` preset resolves assets via `CARGO_MANIFEST_DIR` — packaged
-binaries off the build machine need the follow-up asset-root fix) — plus the
-earlier open-cards
+matrix: Linux/macOS released, Android device-tested, Windows unsupported),
+A12b demo asset-root fallback (`models::asset_root`/`pick_asset_root`:
+`RUSTY_ASSET_DIR` → exe-adjacent `assets/` → cwd `assets/` → compile-time
+source root; packaged `landscape` smoke-tested from an extracted archive,
+from another cwd, and via the env override) — plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
 `./verify.sh` → **21/21 PASS** (rusty line coverage 96.30%, editor 95.14%,
-1248 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+1254 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -289,7 +290,7 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1248 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1254 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,

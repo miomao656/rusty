@@ -14,9 +14,17 @@
 //!
 //! # Asset root
 //!
-//! The packs resolve through `CARGO_MANIFEST_DIR` (the `demo` crate's
-//! manifest, `examples/demo`) at `../../assets/models/` — the repo's asset
-//! root — so the binary finds them whatever the working directory is.
+//! The packs (and the landscape terrain textures in `main`) resolve their
+//! `assets/` root at runtime through [`asset_root`], checked in order:
+//! the `RUSTY_ASSET_DIR` environment variable (when set and an existing
+//! directory), an `assets/` directory beside the executable, an `assets/`
+//! directory in the current working directory, and finally the compile-time
+//! source-tree root (`CARGO_MANIFEST_DIR/../../assets`, the repo layout).
+//! A packaged binary therefore finds the `assets/` tree shipped beside it
+//! in the release archive whatever the working directory is; an env var
+//! pointing at a missing directory falls through, and when nothing exists
+//! the resolver degrades to the compile-time path, whose missing files the
+//! loaders then name in their usual exit-2 errors.
 //!
 //! # Selection and placement
 //!
@@ -141,22 +149,85 @@ use crate::{
     LAND_WATER_Z,
 };
 
-/// forest.glb — the packs' asset root, relative to the demo crate's manifest.
-pub const FOREST_GLB: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/models/forest.glb"
-);
-/// nature.glb — the packs' asset root, relative to the demo crate's manifest.
-pub const NATURE_GLB: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/models/nature.glb"
-);
-/// polytrees.glb — the CC-BY higher-poly pack's asset root, relative to the
-/// demo crate's manifest.
-pub const POLY_GLB: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/models/polytrees.glb"
-);
+use std::path::{Path, PathBuf};
+
+/// The demo's runtime `assets/` root — see the module doc's resolution
+/// order. `RUSTY_ASSET_DIR` wins when it names an existing directory, then
+/// an `assets/` beside the executable (the packaged layout), then one in
+/// the working directory, then the compile-time source-tree root. The
+/// decision itself is `pick_asset_root`; this wrapper only gathers the
+/// live inputs.
+pub fn asset_root() -> PathBuf {
+    let env = std::env::var_os("RUSTY_ASSET_DIR").map(PathBuf::from);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let cwd = std::env::current_dir().ok();
+    pick_asset_root(
+        env.as_deref(),
+        exe_dir.as_deref(),
+        cwd.as_deref(),
+        &compile_time_asset_root(),
+    )
+}
+
+/// The compile-time fallback root: `<CARGO_MANIFEST_DIR>/../../assets`
+/// (the `demo` crate at `examples/demo`, two levels below the repo root).
+/// Kept un-normalised, like the old string concatenation — the `..`
+/// components resolve in the OS path lookup.
+fn compile_time_asset_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+}
+
+/// The pure asset-root decision: the first candidate that is an existing
+/// directory wins — `env` (the `RUSTY_ASSET_DIR` value verbatim), then
+/// `<exe_dir>/assets`, then `<cwd>/assets`. A candidate that is unset or
+/// missing falls through (never fatal); when nothing exists the result
+/// degrades to `compile_time` untested, so a missing asset still fails
+/// later with the loaders' clear path-naming errors.
+fn pick_asset_root(
+    env: Option<&Path>,
+    exe_dir: Option<&Path>,
+    cwd: Option<&Path>,
+    compile_time: &Path,
+) -> PathBuf {
+    if let Some(env) = env.filter(|p| p.is_dir()) {
+        return env.to_path_buf();
+    }
+    if let Some(exe_assets) = exe_dir.map(|d| d.join("assets")).filter(|p| p.is_dir()) {
+        return exe_assets;
+    }
+    if let Some(cwd_assets) = cwd.map(|d| d.join("assets")).filter(|p| p.is_dir()) {
+        return cwd_assets;
+    }
+    compile_time.to_path_buf()
+}
+
+/// `forest.glb` under the runtime asset root ([`asset_root`]).
+pub fn forest_glb() -> PathBuf {
+    asset_root().join("models").join("forest.glb")
+}
+
+/// `nature.glb` under the runtime asset root ([`asset_root`]).
+pub fn nature_glb() -> PathBuf {
+    asset_root().join("models").join("nature.glb")
+}
+
+/// `polytrees.glb` under the runtime asset root ([`asset_root`]).
+pub fn poly_glb() -> PathBuf {
+    asset_root().join("models").join("polytrees.glb")
+}
+
+/// Parse one pack at `path`, exiting 2 (the demo's argument-error
+/// convention) naming the path when it is non-UTF-8, missing or
+/// unparseable — there is nothing to degrade to: the preset *is* the
+/// models.
+fn parse_pack(path: &Path) -> GltfImport {
+    let path_str = path
+        .to_str()
+        .unwrap_or_else(|| crate::fail(&format!("{}: non-UTF-8 path", path.display())));
+    gltf::parse(path_str).unwrap_or_else(|e| crate::fail(&format!("{}: {e}", path.display())))
+}
 
 /// Seed tag of the tree/rock scatter (the preset's historical vegetation seed).
 const PLAN_A_SEED_TAG: u64 = 0x1A2B_3C4D;
@@ -526,11 +597,9 @@ fn bake(mb: &mut MeshBuilder, prep: &Prepared, inst: &Instance, target: f32) {
 /// (kind × node name) group and upload one mesh + its per-name material per
 /// group. Exits 2 when a pack is missing or unparseable.
 pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
-    let forest =
-        gltf::parse(FOREST_GLB).unwrap_or_else(|e| crate::fail(&format!("{FOREST_GLB}: {e}")));
-    let nature =
-        gltf::parse(NATURE_GLB).unwrap_or_else(|e| crate::fail(&format!("{NATURE_GLB}: {e}")));
-    let poly = gltf::parse(POLY_GLB).unwrap_or_else(|e| crate::fail(&format!("{POLY_GLB}: {e}")));
+    let forest = parse_pack(&forest_glb());
+    let nature = parse_pack(&nature_glb());
+    let poly = parse_pack(&poly_glb());
     // Pack order is the resolution order of every name table.
     let packs = [&forest, &nature, &poly];
 
@@ -691,14 +760,30 @@ pub fn build(engine: &mut Engine, hf: &Heightfield, seed: u64) -> Placement {
 mod tests {
     use super::*;
 
+    /// Parse the pack at a runtime-resolved asset `path` (test twin of
+    /// `parse_pack`, which exits the process instead of panicking).
+    fn parse_at(path: &Path) -> GltfImport {
+        gltf::parse(path.to_str().expect("asset path is UTF-8")).expect("pack parses")
+    }
+
+    /// A unique temp directory for the asset-root tests, cleared of any
+    /// previous run's leftovers. Callers remove it right after taking the
+    /// picked path, so cleanup happens even when an assertion then fails.
+    fn asset_root_temp(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rusty-a12b-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp asset-root fixture");
+        dir
+    }
+
     /// The selection tables must resolve against the real packs: every name
     /// is a node with a non-empty, normalled mesh in exactly one pack, and
     /// no name repeats across kinds.
     #[test]
     fn model_node_selection_matches_the_packs() {
-        let forest = gltf::parse(FOREST_GLB).expect("forest.glb parses");
-        let nature = gltf::parse(NATURE_GLB).expect("nature.glb parses");
-        let poly = gltf::parse(POLY_GLB).expect("polytrees.glb parses");
+        let forest = parse_at(&forest_glb());
+        let nature = parse_at(&nature_glb());
+        let poly = parse_at(&poly_glb());
         let packs = [&forest, &nature, &poly];
         assert_eq!(
             TREE_NAMES[TREE_NAMES.len() - POLY_TREE_NAMES.len()..],
@@ -733,9 +818,9 @@ mod tests {
     /// untouched.
     #[test]
     fn bake_carries_authored_vertex_colors() {
-        let forest = gltf::parse(FOREST_GLB).expect("forest.glb parses");
-        let nature = gltf::parse(NATURE_GLB).expect("nature.glb parses");
-        let poly = gltf::parse(POLY_GLB).expect("polytrees.glb parses");
+        let forest = parse_at(&forest_glb());
+        let nature = parse_at(&nature_glb());
+        let poly = parse_at(&poly_glb());
         let packs = [&forest, &nature, &poly];
         let inst = Instance {
             pos: Vec3::ZERO,
@@ -798,9 +883,9 @@ mod tests {
     /// side; the prepared height must now be the Y extent (1.48).
     #[test]
     fn prepare_maps_pack_y_up_onto_engine_z_up() {
-        let forest = gltf::parse(FOREST_GLB).expect("forest.glb parses");
-        let nature = gltf::parse(NATURE_GLB).expect("nature.glb parses");
-        let poly = gltf::parse(POLY_GLB).expect("polytrees.glb parses");
+        let forest = parse_at(&forest_glb());
+        let nature = parse_at(&nature_glb());
+        let poly = parse_at(&poly_glb());
         let packs = [&forest, &nature, &poly];
         let (_, i, import) = resolve(&packs, "tree_pineTallA").expect("pine resolves");
         let mesh = &import.meshes[import.nodes[i].mesh.expect("node carries a mesh")];
@@ -836,7 +921,7 @@ mod tests {
             "the poly material is not an albedo-only override"
         );
         assert_eq!(mat.wind, [1.0, 2.5, 1.1, 0.0], "poly trees do not sway");
-        let poly = gltf::parse(POLY_GLB).expect("polytrees.glb parses");
+        let poly = parse_at(&poly_glb());
         assert_eq!(poly.images.len(), POLY_TREE_NAMES.len());
         for img in &poly.images {
             assert_eq!(
@@ -851,5 +936,129 @@ mod tests {
                 img.name
             );
         }
+    }
+
+    /// `RUSTY_ASSET_DIR` naming an existing directory wins over every
+    /// other candidate (the override is the operator's explicit answer).
+    #[test]
+    fn asset_root_env_dir_wins_over_all() {
+        let base = asset_root_temp("env-wins");
+        let env = base.join("env-assets");
+        let exe_dir = base.join("exe");
+        let cwd = base.join("cwd");
+        std::fs::create_dir_all(&env).expect("env fixture");
+        std::fs::create_dir_all(exe_dir.join("assets")).expect("exe fixture");
+        std::fs::create_dir_all(cwd.join("assets")).expect("cwd fixture");
+        let picked = pick_asset_root(
+            Some(&env),
+            Some(&exe_dir),
+            Some(&cwd),
+            &base.join("compile-assets"),
+        );
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(picked, env, "an existing RUSTY_ASSET_DIR must win");
+    }
+
+    /// `RUSTY_ASSET_DIR` naming a missing directory is not fatal: the
+    /// resolver falls through to the exe-adjacent `assets/`.
+    #[test]
+    fn asset_root_missing_env_falls_through_to_exe_dir() {
+        let base = asset_root_temp("env-missing");
+        let missing = base.join("no-such-env-dir");
+        let exe_dir = base.join("exe");
+        let cwd = base.join("cwd");
+        std::fs::create_dir_all(exe_dir.join("assets")).expect("exe fixture");
+        std::fs::create_dir_all(cwd.join("assets")).expect("cwd fixture");
+        let picked = pick_asset_root(
+            Some(&missing),
+            Some(&exe_dir),
+            Some(&cwd),
+            &base.join("compile-assets"),
+        );
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(
+            picked,
+            exe_dir.join("assets"),
+            "a missing RUSTY_ASSET_DIR must fall through, not fail"
+        );
+    }
+
+    /// With no env override, the exe-adjacent `assets/` (the packaged
+    /// layout) wins over a working-directory `assets/`.
+    #[test]
+    fn asset_root_exe_assets_wins_over_cwd_assets() {
+        let base = asset_root_temp("exe-wins");
+        let exe_dir = base.join("exe");
+        let cwd = base.join("cwd");
+        std::fs::create_dir_all(exe_dir.join("assets")).expect("exe fixture");
+        std::fs::create_dir_all(cwd.join("assets")).expect("cwd fixture");
+        let picked = pick_asset_root(
+            None,
+            Some(&exe_dir),
+            Some(&cwd),
+            &base.join("compile-assets"),
+        );
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(
+            picked,
+            exe_dir.join("assets"),
+            "exe-adjacent assets must beat cwd assets"
+        );
+    }
+
+    /// An exe directory with no `assets/` beside it defers to the
+    /// working directory's `assets/`.
+    #[test]
+    fn asset_root_cwd_assets_when_no_exe_assets() {
+        let base = asset_root_temp("cwd-assets");
+        let exe_dir = base.join("exe");
+        let cwd = base.join("cwd");
+        std::fs::create_dir_all(&exe_dir).expect("exe fixture");
+        std::fs::create_dir_all(cwd.join("assets")).expect("cwd fixture");
+        let picked = pick_asset_root(
+            None,
+            Some(&exe_dir),
+            Some(&cwd),
+            &base.join("compile-assets"),
+        );
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(
+            picked,
+            cwd.join("assets"),
+            "cwd assets must win when the exe has none beside it"
+        );
+    }
+
+    /// Nothing existing anywhere degrades to the compile-time source-tree
+    /// root (returned untested — the loaders name the missing files).
+    #[test]
+    fn asset_root_falls_back_to_compile_time_when_nothing_exists() {
+        let base = asset_root_temp("fallback");
+        let exe_dir = base.join("exe");
+        std::fs::create_dir_all(&exe_dir).expect("exe fixture");
+        let compile_time = base.join("compile-assets");
+        let picked = pick_asset_root(
+            Some(&base.join("no-such-env-dir")),
+            Some(&exe_dir),
+            None,
+            &compile_time,
+        );
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(
+            picked, compile_time,
+            "with no existing candidate the compile-time root must be returned"
+        );
+    }
+
+    /// The live resolver in the test environment lands on an existing
+    /// `assets/` directory (cwd or the compile-time source tree).
+    #[test]
+    fn asset_root_resolves_to_an_existing_assets_dir() {
+        let root = asset_root();
+        assert!(
+            root.is_dir(),
+            "asset_root() = {} is not an existing directory",
+            root.display()
+        );
     }
 }

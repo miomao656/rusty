@@ -417,17 +417,19 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   `.github/workflows/release.yml` (tag `v*`/dispatch → linux smoke+package and
   macOS build-only archives, upload-artifact, `contents: read`, no
   crates.io/GitHub Release automation), `docs/platforms.md` matrix (Linux +
-  macOS released, Android device-tested, Windows unsupported). Known gap:
-  demo `landscape` resolves vendored assets through `CARGO_MANIFEST_DIR`, so
-  packaged binaries off the build machine exit 2 on `landscape` until the
-  asset-root fallback lands (packaged `wide` works).
+  macOS released, Android device-tested, Windows unsupported).
+- A12b demo asset-root fallback (round 6) — `models::asset_root`/
+  `pick_asset_root`: `RUSTY_ASSET_DIR` (existing dir) → exe-adjacent
+  `assets/` → cwd `assets/` → compile-time source root; all four demo
+  loaders use it; packaged `landscape` smoke-tested from an extracted
+  archive, from another cwd, and via the env override.
 
 No plan lanes remain open — all 18 lanes of `docs/plan-2026-12-14.md` are
-closed (status table in §F). Optional future lanes: the release-package
-asset-root fix for the demo's `landscape` preset; a GPU particle/skinning
-draw path; shadow cascades and point-light shadows (the current ceiling is
-documented in A6 above); runtime `video.msaa`; A2 follow-ups (blending for
-custom materials, custom lighting in the prelude).
+closed (status table in §F), plus the A12b release-packaging follow-up.
+Optional future lanes: a GPU particle/skinning draw path; shadow cascades
+and point-light shadows (the current ceiling is documented in A6 above);
+runtime `video.msaa`; A2 follow-ups (blending for custom materials, custom
+lighting in the prelude); a first real tag run of `release.yml` on GitHub.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):

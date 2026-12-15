@@ -73,12 +73,23 @@ locally — but watch the first tag run; treat a green manual
 `assets/models/` and `assets/textures/` are vendored CC0/CC-BY packs; each
 ships its own `CREDITS.md`, which travels inside the archive untouched
 (`LICENSE-MIT` / `LICENSE-APACHE` cover the engine itself, dual-licensed at
-your option). One known limitation, recorded honestly: the demo's
-`landscape` preset resolves those packs through a **compile-time**
-`CARGO_MANIFEST_DIR` path (the checkout the binary was built in), so a
-packaged `demo` binary on a machine without that checkout cannot find them
-and exits 2 — the archive still carries `assets/` for completeness and for
-the other binaries/presets. The `wide` preset used for the release smoke
-runs is fully procedural and needs no vendored files. Fixing the
-manifest-dir resolution is engine/example code, out of scope for the
-packaging lane.
+your option).
+
+The demo's `landscape` preset resolves those packs at **runtime**
+(`models::asset_root` in `examples/demo`), checked in this order:
+
+1. the `RUSTY_ASSET_DIR` environment variable, when set and naming an
+   existing directory (an override for unpacked layouts; a missing
+   directory falls through, it is not fatal);
+2. an `assets/` directory beside the executable — the packaged layout,
+   so an extracted release archive runs `landscape` from any working
+   directory;
+3. an `assets/` directory in the current working directory;
+4. the compile-time source-tree root (`CARGO_MANIFEST_DIR/../../assets`),
+   the repo layout the demo was built from.
+
+When nothing exists the resolver degrades to that compile-time path and
+the loaders fail as before, naming the missing file (exit 2). The `wide`
+preset used for the release smoke runs is fully procedural and needs no
+vendored files; `landscape` is now equally smoke-runnable from the
+extracted archive.

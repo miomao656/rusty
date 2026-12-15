@@ -230,6 +230,19 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **A12b: packaged `demo --preset landscape` finds its vendored assets at
+  runtime** — the demo resolved `assets/models/*.glb` and
+  `assets/textures/*` through compile-time `CARGO_MANIFEST_DIR`, so a
+  release binary run off the build machine exited 2. `models::asset_root`
+  now resolves the `assets/` root in order: `RUSTY_ASSET_DIR` (when set
+  and an existing directory; a missing one falls through), an `assets/`
+  beside the executable (the packaged layout), one in the working
+  directory, then the compile-time source-tree fallback. The decision is
+  a pure helper (`pick_asset_root`) pinned by unit tests; packaged
+  `landscape` smoke-runs pass from the extracted archive and from other
+  working directories. Repo runs resolve the same files, so no BMP
+  moves.
+
 - **Non-mesh adapters (Android/Adreno and any device without
   `EXPERIMENTAL_MESH_SHADER`) panicked at renderer creation** — B1 gave the
   per-draw velocity/params bind-group layout `MESH` stage visibility so the

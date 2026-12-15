@@ -40,6 +40,12 @@
 //! the scene shader's vertex stage reads, so the foliage drifts with the sim
 //! clock while the rocks stay put.
 //!
+//! The vendored packs and textures resolve through [`models::asset_root`]:
+//! `RUSTY_ASSET_DIR`, then an `assets/` beside the executable, then one in
+//! the working directory, then the compile-time source tree — so a packaged
+//! `landscape` run finds the `assets/` shipped beside the binaries (see
+//! [`models`]).
+//!
 //! # The composition pose
 //!
 //! The landscape camera is a photographic pose, not a top-down ridge view: a
@@ -607,23 +613,24 @@ fn lake_builder() -> MeshBuilder {
     mb
 }
 
-/// Load one vendored terrain texture (`assets/textures/<file>`) through the
-/// asset server's file-texture seam and hand back its RGBA8 pixels for the
+/// Load one vendored terrain texture (`assets/textures/<file>`, under the
+/// runtime asset root — see [`models::asset_root`]) through the asset
+/// server's file-texture seam and hand back its RGBA8 pixels for the
 /// splat-layer upload. Exits 2 when the file is missing or undecodable — the
 /// vendored set ships with the repo, like the model packs.
 fn terrain_layer_pixels(engine: &mut Engine, file: &str) -> (Vec<u8>, u32, u32) {
-    let path = format!(
-        "{}/../../assets/textures/{file}",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let path = models::asset_root().join("textures").join(file);
+    let path_str = path
+        .to_str()
+        .unwrap_or_else(|| fail(&format!("{}: non-UTF-8 path", path.display())));
     let handle = engine
         .assets
-        .load_file_image(&path)
+        .load_file_image(path_str)
         .unwrap_or_else(|e| fail(&e));
     let data = engine
         .assets
         .texture(handle)
-        .unwrap_or_else(|| fail(&format!("{path} did not resolve")))
+        .unwrap_or_else(|| fail(&format!("{} did not resolve", path.display())))
         .clone();
     (data.rgba, data.width, data.height)
 }
