@@ -292,6 +292,63 @@ engine.render_view(view);
   are built that way, and only the animated pieces (columns, banners,
   particles, props, water, animals) pay for dynamic buffers.
 
+### 4. GPU particle quads: expand on the GPU, draw identity
+
+`GpuSim` can draw its particles with no CPU upload at all: a compute
+pass (`shaders/particles_draw.wgsl`) expands every slot into a
+camera-facing `Vertex` quad in a stable GPU buffer, and
+`Renderer::add_gpu_mesh` registers that buffer exactly once. Per
+frame — after `emit`/`step`, before the draw — re-expand; the next
+frame picks the rewrite up with no renderer call.
+
+```rust
+use rusty::render::particles::{GpuSim, ParticleSettings};
+
+// Once: build the sim and register its quad buffer as a mesh. The
+// bounds must cover the live particles (culling + shadow fit read
+// them; a too-small bounds culls the draw when culling is on).
+let mut sim = GpuSim::new(
+    &engine.gpu.device, &engine.gpu.queue, &engine.caps,
+    ParticleSettings { size_start: 16.0, size_end: 1.0, ..Default::default() });
+sim.emit(origin, direction, 64);
+let bounds = Aabb::new(origin - Vec3::new(120.0, 120.0, 120.0),
+                       origin + Vec3::new(120.0, 120.0, 120.0));
+let mesh_id = engine.renderer.add_gpu_mesh(
+    sim.quad_buffer(), &sim.quad_indices(), bounds);
+let mat = engine.renderer.add_material(
+    Material::new(TexId::Flat).blended()); // blending comes from the material
+
+// Per frame: step, expand against the current camera, draw identity
+// (the quads are already world-space billboards).
+sim.step(dt);
+sim.expand_quads(&engine.camera);
+let mut view = engine.build_scene_view();
+view.time = 0.0;
+view.draws.push(Draw { mesh: mesh_id, material: mat, model: Mat4::IDENTITY });
+engine.render_view(view);
+```
+
+Notes and limits:
+
+- **One quad per slot**, in fixed slot order (`quad_indices()`);
+  dead slots expand to degenerate zero-area quads (finite, no
+  pixels, never stale), so the index buffer never changes as
+  particles live and die. `expand_quads` never modifies particle
+  state and may be called any number of times between steps.
+- **Size/colour over the life**: size and colour (rgb + alpha) ramp
+  smoothly from `size_start`/`color_start` to `size_end`/`color_end`
+  per particle — unlike the demo's CPU path, which buckets ages into
+  three materials. The vertex colour multiplies albedo incl. alpha,
+  so an opaque material only cuts out near alpha 0 while a
+  `blended()`/`faded` material fades — pick the material for the
+  look; there is no additive pipeline (`ParticleSettings::additive`
+  is read only by the CPU demo path).
+- **Fallback**: without compute, stay on the CPU reference —
+  `ParticleSim` + `GpuMesh::dynamic` rewritten per frame (§2 above,
+  the demo's current ember path). The two paths are proven
+  slot-identical (`coverage_compute.rs`) and their expanded quads
+  render bit-identically (`coverage_gpu_particles_draw.rs`).
+
 ## Recipe 3: running on Android
 
 The engine owns the event-loop glue in `rusty::platform`, so an app does

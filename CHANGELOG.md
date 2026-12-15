@@ -7,6 +7,50 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **B2-part-a: GPU particle draw path (engine)** — `GpuSim`'s compute
+  state now expands into camera-facing `Vertex` quads the renderer
+  draws as an ordinary mesh, so GPU particles are no longer
+  compute-only. New `shaders/particles_draw.wgsl` (`expand`, one
+  invocation per slot, `@WORKGROUP_SIZE@`-substituted like
+  `particles.wgsl`) writes 4 vertices per slot in fixed slot order
+  (15 floats/vertex in `Vertex` order, 60 floats/240 B per slot):
+  live slots mirror the demo's quad construction exactly (age from
+  life/max-life clamped, size `mix(size_start, size_end, age)`, demo
+  corner/uv order, normal toward the eye, tangent = right) with a
+  smooth per-particle colour ramp incl. alpha (vs the demo's three
+  age buckets — the vertex colour multiplies albedo incl. alpha in
+  `scene.wgsl`, so opaque materials cut out only near alpha 0 and
+  blended materials fade; there is no additive pipeline, blending
+  comes from the material); dead slots write four finite degenerate
+  vertices at their stored position (zero-area, no stale data).
+  `GpuSim` gains `expand_quads(&Camera)` (own encoder/submit like
+  `GpuSkin::skin`; never modifies particle state, callable any
+  number of times between steps, must run after emit/step before
+  drawing), `quad_buffer()` (`VERTEX|STORAGE|COPY_SRC`,
+  `max_particles × 240 B`, also the readback seam for tests),
+  `quad_indices()` (static `[base, base+1, base+2, base, base+2,
+  base+3]` per slot) and `max_particles()`. `Renderer::add_gpu_mesh`
+  registers any caller `VERTEX`-layout GPU-rewritten buffer as a
+  non-skinned mesh (index buffer from the caller's slice, empty
+  indices ⇒ no-op draw, no CPU mirror, no mesh-data group ⇒ the
+  mesh-shader path falls back to raster and RT skips it like the
+  skinned path); buffer rewrites are picked up next frame with no
+  renderer call, and the caller-supplied `bounds` drives culling +
+  shadow fit (a too-small bounds culls the draw when culling is on).
+  `Feature::compute_only()` is removed entirely — no feature is
+  compute-only any more (guard tests in `features.rs`,
+  `coverage_core`, `coverage_render` updated same turn; the 19-item
+  implemented list is unchanged). Tests:
+  `coverage_gpu_particles_draw` 9 — vertex readback vs a CPU
+  reference expansion (max pos/colour diff 0.0, normal 6e-8),
+  GPU-expanded vs CPU-expanded mesh frames bit-identical
+  (mean_abs_diff 0.0, 0/12288 differing pixels), empty-sim
+  byte-identical control, move-between-frames, depth test against
+  an opaque cube, cull-by-bounds (exercised: `cull_supported=true`
+  here), index/buffer contract, expansion-never-clobbers-readback,
+  empty-indices no-op. Examples untouched (demo wiring is the next
+  card), so all 14 BMPs are unchanged.
+
 - **A2-blend: custom shader materials join the transparent pass** —
   each registered custom shader now builds two pipeline variants from
   the one module under a single wgpu error scope (a validation error in

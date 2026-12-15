@@ -39,9 +39,12 @@
 //!   foundation
 //!   ([`render::compute`]), the GPU particle simulation
 //!   ([`render::particles::GpuSim`], proven slot-for-slot against the CPU
-//!   reference — compute-only per `Feature::compute_only`: sim + readback
-//!   proven, no renderer draw pass; demo/walk particle draws are CPU +
-//!   dynamic mesh), GPU skinning ([`render::anim::GpuSkin`], proven
+//!   reference, whose expanded billboard quads
+//!   (`GpuSim::expand_quads` → `Renderer::add_gpu_mesh`) draw as an
+//!   ordinary mesh — proven GPU≡CPU in
+//!   `tests/coverage_gpu_particles_draw.rs`; demo/walk particle draws
+//!   are still CPU + dynamic mesh, demo wiring is a follow-up card),
+//!   GPU skinning ([`render::anim::GpuSkin`], proven
 //!   component for component against the CPU `skin()` oracle, whose
 //!   64-byte-record compute output the renderer also draws directly
 //!   through `Renderer::add_skinned_mesh` with no readback — the demo's

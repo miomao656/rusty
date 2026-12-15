@@ -395,7 +395,9 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
 - B2 compute-only gate (round 5) — `Feature::compute_only()` true for
   GpuParticles/GpuSkinning; `implemented()` there means compute pass + CPU
   readback proven against the CPU oracle, not a renderer draw path; README /
-  lib docs updated; `active()`/`implemented()` values unchanged.
+  lib docs updated; `active()`/`implemented()` values unchanged. **Superseded
+  by B2-skin-a/b and B2-part-a**: both GPU compute features now have frame
+  paths and the `compute_only()` predicate was removed.
 - A11 platform entry (round 5) — `rusty::platform::{run_native, run_android,
   AndroidApp}`; walk + demo windowed entry migrate; `android_main` stays in
   the app cdylib; target-gated winit `android-native-activity` in `rusty`;
@@ -419,6 +421,25 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   skipped by the depth pre-pass); unknown handles still forward; tests cover
   two-order blending, SSAO annulus, shared sort with ordinary transparent
   draws, opaque control and invalid-shader errors.
+- B2-skin-a GPU skinning draw path (engine) — `GpuSkin` rest/skinned records
+  are a shared 64 B layout, output buffer `VERTEX|STORAGE|COPY_SRC`,
+  `skinned_vertex_layout`/`SKIN_STRIDE`, `Renderer::add_skinned_mesh` +
+  skinned scene/transparent/depth/shadow pipelines, `has_skinned` bypasses
+  cull indirect; GPU-vs-CPU rendered output bit-identical in the coverage
+  test; degradations (wind/custom/instancing/colour alpha/RT) documented.
+- B2-skin-b demo banners — `engine.caps.compute` selects the GPU path (local
+  rest vertices + `Draw.model`, inflated `banner_bounds` for the shadow fit,
+  CPU dynamic-mesh fallback; evidence `skinning=gpu|cpu`). The shadow fit now
+  includes the skinned bounds, shifting five courtyard demo BMPs
+  (deterministic, regenerated); walk/animation stay CPU references.
+- B2-part-a GPU particle draw path (engine) — `particles_draw.wgsl` (17th
+  shader) expands particle state into camera-facing `Vertex` quads (60 B × 4
+  = 240 B/slot, dead slots degenerate); `GpuSim::expand_quads(&Camera)`,
+  `quad_buffer`, `quad_indices`, `max_particles`; `Renderer::add_gpu_mesh`
+  draws a GPU-generated mesh through the ordinary pipelines (empty CPU mirror,
+  bounds feed cull/shadow fit); expansion matches the CPU reference
+  bit-identically in coverage; `Feature::compute_only()` removed. Demo embers
+  switch next card.
 - A12/B11 release workflow (round 6) — `tools/package_release.sh`,
   `.github/workflows/release.yml` (tag `v*`/dispatch → linux smoke+package and
   macOS build-only archives, upload-artifact, `contents: read`, no
@@ -431,18 +452,16 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   archive, from another cwd, and via the env override.
 
 No plan lanes remain open — all 18 lanes of `docs/plan-2026-12-14.md` are
-closed (status table in §F), plus the A12b release-packaging follow-up and
-the beyond-plan B2-skin-a GPU skinning draw path (engine; `GpuSkin` output is
-a vertex buffer drawn by `Renderer::add_skinned_mesh` through skinned
-scene/transparent/depth/shadow pipelines, GPU-vs-CPU pixels bit-identical;
-`compute_only()` is now exactly GPU particles; the demo's banners draw through
-it when `engine.caps.compute`, CPU fallback otherwise; walk/animation keep the
-CPU reference path). Optional future lanes: a GPU particle draw path; switching
-walk/animation to the skinned draw path (deliberately CPU references today);
-shadow cascades and point-light shadows (the current ceiling is documented in
-A6 above); runtime `video.msaa`; A2 follow-ups (custom lighting in the prelude,
-custom-shader wind/instancing); a first real tag run of `release.yml` on
-GitHub.
+closed (status table in §F), plus beyond-plan work: A12b (release packaging),
+B2-skin-a/b (GPU skinning draw path + demo banners), B2-part-a (GPU particle
+draw path engine; expansion bit-identical to the CPU reference) and A2-blend
+(custom shader transparent pass). `compute_only()` was removed — both GPU
+compute features now have frame paths. Optional future lanes: demo embers
+wiring for the GPU particle draw path (next card); switching walk/animation to
+the skinned draw path (deliberately CPU references today); shadow cascades and
+point-light shadows (the current ceiling is documented in A6 above); runtime
+`video.msaa`; A2 follow-ups (custom lighting in the prelude, custom-shader
+wind/instancing); a first real tag run of `release.yml` on GitHub.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):

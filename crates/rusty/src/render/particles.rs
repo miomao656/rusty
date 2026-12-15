@@ -9,12 +9,28 @@
 //! paths to 1e-3 per component — so the CPU reference stays the oracle the
 //! GPU path is measured against.
 //!
-//! `GpuSim` is not wired into rendering yet: it ships the simulation and the
-//! readback seam ([`GpuSim::positions`] / [`GpuSim::velocities`] /
-//! [`GpuSim::alive`]); the draw path is a later card.
+//! `GpuSim` also owns the draw path: [`GpuSim::expand_quads`] runs
+//! `shaders/particles_draw.wgsl`, expanding every slot into a
+//! camera-facing `Vertex` quad in a buffer the renderer draws as an
+//! ordinary mesh ([`crate::render::renderer::Renderer::add_gpu_mesh`]) —
+//! one quad per slot in fixed slot order, dead slots degenerate
+//! (zero-area, no pixels), size and colour (rgb + alpha) ramped over
+//! the life exactly like the CPU reference. The quads are world-space,
+//! so the app draws them with an identity model and a material of its
+//! choice (blending comes from the material — there is no additive
+//! pipeline here; [`ParticleSettings::additive`] is recorded settings
+//! the CPU demo path reads, not a draw switch). The smooth
+//! per-particle colour over life replaces the demo's three age
+//! buckets; under an opaque material the alpha ramp only cuts out
+//! near alpha 0 (`scene.wgsl`), under a blended material it fades.
+//! The readback seam
+//! ([`GpuSim::positions`] / [`GpuSim::velocities`] / [`GpuSim::alive`])
+//! is unchanged: expansion never modifies particle state, and may be
+//! called any number of times between steps.
 
 use crate::engine::Capabilities;
 use crate::math::{Vec3, lerp};
+use crate::render::backend::Camera;
 use crate::render::compute;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -275,6 +291,21 @@ struct EmissionState {
     rng: u64,
 }
 
+/// The per-expansion parameter block, mirrored by `DrawParams` in
+/// `shaders/particles_draw.wgsl`: six `vec4`s, 96 bytes, no implicit
+/// padding (asserted by `particle_draw_uniform_is_six_vec4s`).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ParticleDrawUniform {
+    eye: [f32; 4],
+    right: [f32; 4],
+    up: [f32; 4],
+    color_start: [f32; 4],
+    color_end: [f32; 4],
+    /// size start, size end, max particles (as f32), pad.
+    sizes: [f32; 4],
+}
+
 /// The GPU particle simulation: [`ParticleSim`]'s scheme executed by
 /// `shaders/particles.wgsl` over one storage buffer.
 ///
@@ -282,8 +313,14 @@ struct EmissionState {
 /// life) and `vel_max_life` (xyz velocity, w max life). A slot with life
 /// `<= 0` is dead and reads back as all zeros, exactly like
 /// [`CpuParticle::dead`]; the size ramp is derived from life/max life at
-/// draw time (a later card), so no size field is stored. Emission and kill
-/// happen in-shader; the CPU never compacts.
+/// draw time by the expansion pass (`shaders/particles_draw.wgsl`), so
+/// no size field is stored. Emission and kill happen in-shader; the CPU
+/// never compacts. The draw side is one `Vertex` quad per slot in the
+/// `quads` buffer (60 B × 4 × `max_particles`, fixed slot order):
+/// register it once with
+/// [`crate::render::renderer::Renderer::add_gpu_mesh`] and rewrite it
+/// per frame with [`GpuSim::expand_quads`] — the buffer handle never
+/// changes, so no re-registration is needed.
 ///
 /// One step runs two compute passes in the CPU's order — `integrate` (one
 /// invocation per slot) then `emit` (the burst or the armed continuous
@@ -293,11 +330,19 @@ pub struct GpuSim {
     queue: wgpu::Queue,
     max_particles: u32,
     workgroup: u32,
+    /// The settings the sim was built with; the draw uniforms source
+    /// their size/colour ramps from here.
+    settings: ParticleSettings,
     particles: wgpu::Buffer,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     integrate: wgpu::ComputePipeline,
     emit: wgpu::ComputePipeline,
+    /// Expanded billboard quads in `Vertex` layout (60 B × 4 per slot).
+    quads: wgpu::Buffer,
+    draw_uniform: wgpu::Buffer,
+    expand_bind_group: wgpu::BindGroup,
+    expand: wgpu::ComputePipeline,
     /// The parameter block staged for the next `queue.write_buffer`.
     params: ParticleUniform,
     /// Last readback snapshot; `None` once the sim has advanced.
@@ -414,16 +459,114 @@ impl GpuSim {
         };
         let integrate = pipeline("particle integrate", "integrate");
         let emit = pipeline("particle emit", "emit");
+        // The draw-expansion pass (`shaders/particles_draw.wgsl`): one
+        // invocation per slot writes the slot's camera-facing quad into
+        // `quads` in `Vertex` layout (60 B × 4 per slot). The buffer is
+        // `VERTEX | STORAGE | COPY_SRC`: the renderer binds it as a
+        // vertex buffer, the pass writes it as storage, tests read it
+        // back. The size never changes, so `quad_buffer()`'s handle is
+        // stable for the sim's lifetime.
+        let quads = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("particle quads"),
+            size: u64::from(max_particles) * 4 * 60,
+            usage: wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let draw_uniform = compute::uniform_buffer(device, 96, "particle draw params");
+        // Written once here (camera lanes zeroed; `expand_quads` rewrites
+        // the block per call) so the buffer never holds indeterminate
+        // bytes before its first dispatch.
+        let mut draw_params = ParticleDrawUniform::zeroed();
+        draw_params.color_start = settings.color_start;
+        draw_params.color_end = settings.color_end;
+        draw_params.sizes = [
+            settings.size_start,
+            settings.size_end,
+            max_particles as f32,
+            0.0,
+        ];
+        queue.write_buffer(&draw_uniform, 0, bytemuck::bytes_of(&draw_params));
+        let draw_entry = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("particle draw layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                draw_entry(1, true),
+                draw_entry(2, false),
+            ],
+        });
+        let draw_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("particle draw pipeline layout"),
+            bind_group_layouts: &[Some(&draw_layout)],
+            immediate_size: 0,
+        });
+        let expand_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("particle draw bind group"),
+            layout: &draw_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: draw_uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: particles.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: quads.as_entire_binding(),
+                },
+            ],
+        });
+        let draw_source = include_str!("shaders/particles_draw.wgsl")
+            .replace("@WORKGROUP_SIZE@", &workgroup.to_string());
+        let draw_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("particle quad expansion"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(draw_source)),
+        });
+        let expand = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("particle quad expansion"),
+            layout: Some(&draw_pipeline_layout),
+            module: &draw_module,
+            entry_point: Some("expand"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
         GpuSim {
             device: device.clone(),
             queue: queue.clone(),
             max_particles,
             workgroup,
+            settings,
             particles,
             uniform,
             bind_group,
             integrate,
             emit,
+            quads,
+            draw_uniform,
+            expand_bind_group,
+            expand,
             params,
             cache: None,
         }
@@ -519,6 +662,94 @@ impl GpuSim {
         (0..self.max_particles as usize)
             .filter(|i| floats[i * 8 + 3] > 0.0)
             .count()
+    }
+
+    /// Expand the current particle state into camera-facing quads:
+    /// rewrites the draw uniforms (the camera's eye/right/up plus this
+    /// sim's size/colour ramps from [`ParticleSettings`]) and runs the
+    /// expansion compute pass (`shaders/particles_draw.wgsl`) in its own
+    /// encoder/submit, like `GpuSkin::skin`. One invocation per slot:
+    /// a live slot becomes a billboard quad in `Vertex` order (the
+    /// demo's corner/uv order, normal toward the eye, tangent = right,
+    /// colour mixed over the life incl. alpha); a dead slot becomes
+    /// four degenerate vertices at its stored position — finite,
+    /// zero-area, no pixels, never stale data.
+    ///
+    /// Expansion never modifies particle state (the readback cache
+    /// stays valid), so it may be called any number of times between
+    /// steps — e.g. twice with two cameras. It must be called after
+    /// emitting/stepping and before drawing for the frame to show the
+    /// current state. Register [`GpuSim::quad_buffer`] once with
+    /// `Renderer::add_gpu_mesh` (+ [`GpuSim::quad_indices`]); later
+    /// expansions are picked up by the next frame with no renderer
+    /// call. The quad buffer carries `COPY_SRC`, so a test (or a
+    /// diagnostic) can also read the expanded vertices back with
+    /// `compute::readback` and compare them against a CPU expansion —
+    /// `tests/coverage_gpu_particles_draw.rs` does exactly that.
+    pub fn expand_quads(&mut self, camera: &Camera) {
+        let right = camera.right();
+        let up = camera.up();
+        let draw = ParticleDrawUniform {
+            eye: [camera.eye.x, camera.eye.y, camera.eye.z, 0.0],
+            right: [right.x, right.y, right.z, 0.0],
+            up: [up.x, up.y, up.z, 0.0],
+            color_start: self.settings.color_start,
+            color_end: self.settings.color_end,
+            sizes: [
+                self.settings.size_start,
+                self.settings.size_end,
+                self.max_particles as f32,
+                0.0,
+            ],
+        };
+        self.queue
+            .write_buffer(&self.draw_uniform, 0, bytemuck::bytes_of(&draw));
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("particles expand"),
+            });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("expand quads"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.expand);
+            pass.set_bind_group(0, &self.expand_bind_group, &[]);
+            compute::dispatch_workgroups(&mut pass, self.max_particles, self.workgroup);
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// The expanded-quad vertex buffer, ready to draw: `Vertex`-layout
+    /// billboards (60 B × 4 per slot, fixed slot order) with
+    /// `VERTEX | STORAGE | COPY_SRC` usage. Run
+    /// [`GpuSim::expand_quads`] first so the buffer holds the current
+    /// state; `Renderer::add_gpu_mesh` clones this handle into a mesh.
+    pub fn quad_buffer(&self) -> &wgpu::Buffer {
+        &self.quads
+    }
+
+    /// The slot count the sim (and its quad buffer) was built for: one
+    /// quad per slot, so `quad_indices()` has `6 × max_particles()`
+    /// entries and the quad buffer is `240 × max_particles()` bytes.
+    pub fn max_particles(&self) -> u32 {
+        self.max_particles
+    }
+
+    /// The static index list for the quad buffer: per slot `base =
+    /// slot * 4`, the two triangles `[base, base+1, base+2, base,
+    /// base+2, base+3]` over the expansion's corners c0..c3. Dead
+    /// slots' degenerate quads are indexed too — zero-area triangles
+    /// rasterize to nothing, so the list never changes as particles
+    /// live and die.
+    pub fn quad_indices(&self) -> Vec<u32> {
+        let mut indices = Vec::with_capacity(self.max_particles as usize * 6);
+        for slot in 0..self.max_particles {
+            let base = slot * 4;
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        indices
     }
 
     fn write_params(&self) {
@@ -759,6 +990,14 @@ mod tests {
         assert_eq!(std::mem::size_of::<ParticleUniform>(), 96);
         assert_eq!(std::mem::size_of::<EmissionState>(), 16);
         assert_eq!(std::mem::offset_of!(EmissionState, rng), 8);
+    }
+
+    #[test]
+    fn particle_draw_uniform_is_six_vec4s() {
+        // The WGSL mirror is six vec4s (96 B: eye, right, up,
+        // color_start, color_end, sizes) with no implicit padding —
+        // the same discipline as `ParticleUniform` above.
+        assert_eq!(std::mem::size_of::<ParticleDrawUniform>(), 96);
     }
 
     #[test]

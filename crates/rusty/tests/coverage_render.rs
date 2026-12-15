@@ -3170,17 +3170,12 @@ fn feature_fallbacks_and_capabilities() {
             assert_eq!(f.fallback(), None, "{f:?} has no fallback");
         }
     }
-    // B2: GPU particles are compute-only (pass + readback proven, no
-    // renderer draw path); GPU skinning left the class when its compute
-    // output became drawable through the skinned pipelines; every other
-    // feature is not compute-only.
-    assert!(Feature::GpuParticles.compute_only());
-    assert!(!Feature::GpuSkinning.compute_only());
-    for f in Feature::ALL {
-        if *f != Feature::GpuParticles {
-            assert!(!f.compute_only(), "{f:?} must not be compute-only");
-        }
-    }
+    // B2: no feature is compute-only any more — GPU particles draw
+    // through the quad-expansion pass (`GpuSim::expand_quads` →
+    // `Renderer::add_gpu_mesh`) and GPU skinning through the skinned
+    // pipelines; both stay implemented/active where compute exists
+    // (asserted below via the gate), and the `compute_only()`
+    // predicate is gone.
 
     let caps = Capabilities {
         ray_tracing_pipelines: true,

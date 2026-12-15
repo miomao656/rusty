@@ -108,6 +108,19 @@
 //! renderer. Colour alpha reads 1.0 on skinned vertices (the record
 //! carries rgb only).
 //!
+//! GPU-generated meshes (`add_gpu_mesh`): a mesh whose vertex buffer a
+//! compute pass rewrites in place — the GPU particle sim's expanded
+//! billboard quads (`GpuSim::quad_buffer`, `Vertex` layout) are the
+//! first consumer. Registration mirrors `add_skinned_mesh` (external
+//! `VERTEX` buffer cloned, index buffer built from the caller's
+//! slice, no CPU mirror, no mesh-data group) but stays the ordinary
+//! non-skinned paths: scene/transparent/depth/shadow pipelines exactly
+//! as a CPU-uploaded mesh, mesh-shader path falls back to raster, the
+//! ray-tracing path skips it (empty CPU mirror). Rewriting the buffer
+//! content (re-expanding the quads) needs no renderer call — the next
+//! frame picks it up. The caller-supplied `bounds` feeds culling and
+//! the shadow fit, so it must cover the live geometry.
+//!
 //! The HUD is drawn afterwards by [`crate::render::overlay`].
 
 use crate::asset::server::{AssetServer, TextureHandle};
@@ -3674,6 +3687,84 @@ impl Renderer {
         // (its `None` entry degrades that draw to the raster skinned
         // pipeline, exactly like an unsupported device). The slot keeps
         // `mesh_data_groups` parallel to `meshes`.
+        self.mesh_data_groups.push(None);
+        id
+    }
+
+    /// Register a GPU-generated mesh and return its index (a normal
+    /// `Draw.mesh`): the vertex buffer is the caller's own
+    /// `VERTEX`-usage buffer in [`vertex_layout`] layout (60 B
+    /// `Vertex` records — e.g. a [`GpuSim`](crate::render::particles::GpuSim)
+    /// quad buffer cloned from
+    /// [`GpuSim::quad_buffer`](crate::render::particles::GpuSim::quad_buffer)),
+    /// the index buffer is created from `indices` (u32), and `bounds`
+    /// is the caller-supplied AABB of the live geometry (the shadow
+    /// fit and the cull scratch read it; the CPU mirror stays empty
+    /// because the geometry never leaves the GPU).
+    ///
+    /// The buffer's *content* may be rewritten between frames (the
+    /// particle sim's `expand_quads` does exactly that): the handle
+    /// never changes, so the next frame picks the rewrite up with no
+    /// renderer call and no re-registration. The buffer must carry
+    /// `VERTEX` usage and match `vertex_layout()` — feeding a
+    /// differently-packed record (the 64-byte skin record, say) reads
+    /// garbage through the ordinary pipelines; use
+    /// [`Self::add_skinned_mesh`] for those. Empty `indices` register
+    /// a mesh with `index_count` 0: draws against it issue nothing.
+    ///
+    /// `bounds` must cover the live vertices: with culling on
+    /// (`cull_enabled`), a too-small or far-away bounds culls the
+    /// whole draw even though the vertices are on screen, and the
+    /// shadow fit sizes its frustum from the same box (only for draws
+    /// the app lists in `shadow_draws` — the quads are world-space and
+    /// normally drawn with `Mat4::IDENTITY` identity model, outside
+    /// `shadow_draws` unless the app wants them casting).
+    ///
+    /// Routing is the ordinary non-skinned one: the scene,
+    /// transparent, depth-prepass and shadow pipelines draw it like a
+    /// CPU-uploaded mesh (blending and alpha behaviour come from the
+    /// draw's material — the vertex colour multiplies albedo incl.
+    /// alpha in `scene.wgsl`); no mesh-data group is built, so the
+    /// mesh-shader path falls back to raster for these draws exactly
+    /// like a device without the feature; the ray-tracing path skips
+    /// it (empty CPU mirror ⇒ no BLAS).
+    pub fn add_gpu_mesh(
+        &mut self,
+        vertex_buffer: &wgpu::Buffer,
+        indices: &[u32],
+        bounds: Aabb,
+    ) -> u32 {
+        let device = self.gpu.device.clone();
+        let queue = self.gpu.queue.clone();
+        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gpu mesh indices"),
+            // STORAGE rides along for parity with `GpuMesh::new` (the mesh
+            // path never binds a GPU-generated mesh's buffers — no
+            // mesh-data group is built — but the usage is harmless);
+            // `.max(4)` keeps an empty slice's buffer valid.
+            size: ((indices.len() * 4) as u64).max(4),
+            usage: wgpu::BufferUsages::INDEX
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !indices.is_empty() {
+            queue.write_buffer(&index_buffer, 0, bytemuck::cast_slice(indices));
+        }
+        self.meshes.push(GpuMesh {
+            vertex_buffer: vertex_buffer.clone(),
+            index_buffer,
+            index_count: indices.len() as u32,
+            bounds,
+            cpu_positions: Vec::new(),
+            cpu_indices: Vec::new(),
+            skinned: false,
+        });
+        let id = (self.meshes.len() - 1) as u32;
+        // No mesh-data group: the mesh-shader path skips GPU-generated
+        // meshes (its `None` entry degrades that draw to the raster
+        // scene pipeline, exactly like an unsupported device). The slot
+        // keeps `mesh_data_groups` parallel to `meshes`.
         self.mesh_data_groups.push(None);
         id
     }
