@@ -396,12 +396,19 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   GpuParticles/GpuSkinning; `implemented()` there means compute pass + CPU
   readback proven against the CPU oracle, not a renderer draw path; README /
   lib docs updated; `active()`/`implemented()` values unchanged.
+- A11 platform entry (round 5) — `rusty::platform::{run_native, run_android,
+  AndroidApp}`; walk + demo windowed entry migrate; `android_main` stays in
+  the app cdylib; target-gated winit `android-native-activity` in `rusty`;
+  proven on the Android test device (APK installs/launches, logcat `walk: t=… grounded=true`,
+  screenshot). The device run exposed and fixed a B1 regression: `MESH`
+  stage visibility on the velocity/params layout panicked renderer creation on
+  non-mesh adapters; visibility now gated on the device feature
+  (`velocity_layout_visibility`).
 
 Still open from the plan (not started; each needs its own card + verify):
-A2 custom shader material seam; A11 Android engine entry; A12/B11 CI release
-workflow. Optional future lanes beyond the plan: a GPU particle/skinning
-draw path; shadow cascades and point-light shadows (the current ceiling is
-documented in A6 above).
+A2 custom shader material seam; A12/B11 CI release workflow. Optional future
+lanes beyond the plan: a GPU particle/skinning draw path; shadow cascades and
+point-light shadows (the current ceiling is documented in A6 above).
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):
@@ -417,3 +424,7 @@ lanes, follow-ups if they matter):
 - `video.msaa` stays registry-only (renderer MSAA is fixed at 4x).
 - World snapshots cover ECS components + parent links only; scene graph and
   physics bindings are re-bound by the app after load.
+- wgpu bind-group layouts: a `MESH` stage visibility requires the device to
+  have enabled `EXPERIMENTAL_MESH_SHADER`, even for adapters that never run
+  mesh pipelines; gate visibility on `device.features()` (B1 regression on
+  Android/Adreno, fixed in A11's round).

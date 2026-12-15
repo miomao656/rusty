@@ -95,6 +95,9 @@
 //! - [`audio`] a cpal mixer over a synthesised sound bank, plus WAV file
 //!   clips played by handle through the same seam.
 //! - [`jobs`], [`time`], [`input`] the supporting systems.
+//! - [`platform`] the engine-owned native entry: desktop `run_native` and
+//!   Android `run_android` (from the app cdylib's `android_main` symbol) —
+//!   the event-loop glue any app needs, so examples stop reimplementing it.
 //!
 //! Every subsystem degrades instead of failing: a machine without an audio
 //! device runs silent, a missing asset shows as a placeholder rather than a
@@ -109,6 +112,7 @@ pub mod input;
 pub mod jobs;
 pub mod math;
 pub mod physics;
+pub mod platform;
 pub mod player;
 pub mod plugin;
 pub mod reflect;

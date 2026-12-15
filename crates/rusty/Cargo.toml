@@ -20,6 +20,15 @@ rayon = { workspace = true }
 notify = { workspace = true }
 cpal = { workspace = true }
 
+# The engine owns the Android entry (`platform::run_android`), so the
+# engine's own winit dep enables `android-native-activity` on Android:
+# `cargo check -p rusty --target aarch64-linux-android` then passes on its
+# own instead of relying on an example's feature unification. The feature
+# is target-gated (winit's android-activity dep only exists on Android);
+# desktop builds are unaffected. Walk keeps its explicit dep as is.
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { workspace = true, features = ["android-native-activity"] }
+
 [dev-dependencies]
 pollster = { workspace = true }
 [lints]

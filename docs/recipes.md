@@ -3,7 +3,11 @@
 Two complete, copy-pasteable patterns built only from the engine's public
 seams. Each is exercised end-to-end by an executable test in
 `crates/rusty/tests/coverage_recipes.rs` — the snippets below use the same
-calls as the test, so if a seam breaks, the test breaks with it.
+calls as the test, so if a seam breaks, the test breaks with it. A third,
+shorter recipe covers the platform entry (desktop/Android); real event
+loops cannot run in a unit test, so it is proven by the android-target
+compile checks and exercised on a device run instead (see the recorded
+device note in Recipe 3).
 
 - **A gameplay loop** — input → scheduled system → physics body → sensor
   pickup → sound + HUD → save. Proven by
@@ -11,6 +15,8 @@ calls as the test, so if a seam breaks, the test breaks with it.
 - **Dynamic / streaming meshes** — allocate a GPU mesh once, rewrite its
   vertices every frame, draw it with the identity model. Proven by
   `dynamic_mesh_recipe_updates_vertices_and_renders`.
+- **Running on Android** — the engine builds the event loop
+  (`rusty::platform`); the app cdylib only exports `android_main`.
 
 ## Recipe 1: a gameplay loop
 
@@ -277,6 +283,79 @@ engine.render_view(view);
   are built that way, and only the animated pieces (columns, banners,
   particles, props, water, animals) pay for dynamic buffers.
 
+## Recipe 3: running on Android
+
+The engine owns the event-loop glue in `rusty::platform`, so an app does
+not reimplement the platform entry on either platform:
+
+- Desktop: `rusty::platform::run_native(|| MyApp::new())` —
+  `EventLoop::new()`, then the factory, then `run_app`.
+- Android: `rusty::platform::run_android(app, || MyApp::new())` —
+  `EventLoop::builder()` + `with_android_app(app)` + `build()`, then the
+  factory, then `run_app`.
+
+The factory runs **after** the event loop is built, on the main thread.
+Both return `Result<(), String>` naming the failing step —
+`"event loop: …"` / `"run: …"` — and the caller keeps its own
+exit/report policy (the walk/demo `fail(&e)` shape). `run_native` is
+desktop-only by design (`#[cfg(not(target_os = "android"))]`): on
+Android there is no loop to create until the platform hands over an
+`AndroidApp`, which is `run_android`'s argument.
+
+The one thing the engine cannot do for you is export the entry symbol:
+android-activity resolves the unmangled `android_main` in the library
+the manifest's `android.app.lib_name` meta-data names, so the symbol
+must live in the **app's cdylib crate** (walk's lib is `libmain`). The
+whole Android entry in the app is:
+
+```rust
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub fn android_main(app: rusty::platform::AndroidApp) {
+    rusty::platform::run_android(app, || MyApp::new())
+        .unwrap_or_else(|e| fail(&e)); // your exit/report policy
+}
+```
+
+(`rusty` re-exports `AndroidApp` on Android and enables winit's
+`android-native-activity` feature target-gated for its own dep, so
+`cargo check -p rusty --target aarch64-linux-android` passes without
+relying on an example's feature unification.)
+
+Touch replaces mouse and keyboard through the same `InputState`:
+`rusty::input::touch` turns winit touch events into stick axes / look
+deltas / a tap-jump edge, folded in with `apply_touch` (Recipe 1 §3;
+walk's `touch_step` is the production shape — left-half stick to walk,
+right-half drag to look, right-half tap to jump).
+
+The reference packaging is walk's: `examples/walk/android/AndroidManifest.xml`
+(package `com.example.rusty.walk`, a `NativeActivity` activity, `hasCode="false"`,
+`lib_name` = `main`) plus `tools/make_android_apk.sh`, which builds
+`libmain.so` with `cargo ndk`, stages/signs the APK and writes
+`/tmp/walk.apk` by default:
+
+```sh
+sh tools/make_android_apk.sh            # from the repo root
+adb install -r /tmp/walk.apk
+adb shell am start -n com.example.rusty.walk/android.app.NativeActivity
+adb logcat -d | grep walk:              # stdout goes to logcat
+```
+
+Without a device, the compile-level proof is
+`cargo check -p rusty --target aarch64-linux-android` and the same for
+`-p walk`; with one, the walk process printing `walk: t=…s pos=(…) …`
+evidence lines to logcat while alive is the device proof.
+
+On the Android test device (2026-12-15): the APK installs, launches, stays alive and
+prints `walk: t=1s..8s pos=(0.0,-0.0,28.0) grounded=true`; the world is
+visible on screen (screenshot captured). One trap worth knowing if you
+add a `MESH`-visibility binding layout: declaring a stage the device did
+not enable fails `create_bind_group_layout` even on adapters that never
+run mesh pipelines (Adreno has no `EXPERIMENTAL_MESH_SHADER`). The
+velocity/params layout now adds `MESH` visibility only when the device
+enabled the feature (`velocity_layout_visibility`); on desktop/CI with
+the feature enabled the layout is unchanged.
+
 ## What proves it
 
 - `crates/rusty/tests/coverage_recipes.rs` —
@@ -290,3 +369,8 @@ engine.render_view(view);
   (sensors and event pairs), `coverage_audio_clips` (clip playback),
   `coverage_world_save` (snapshot validation), `coverage_draw_model`
   (per-draw models vs baked vertices), `coverage_transparency`.
+- Recipe 3 (Android): the platform error-wording unit test in
+  `crates/rusty/src/platform.rs`, the android-target `cargo check`s for
+  `rusty` and `walk`, and the walk APK exercised on a Android test device (entry
+  symbol exported from `libmain.so`; `walk: t=… grounded=true` lines in
+  logcat while alive; screenshot captured).

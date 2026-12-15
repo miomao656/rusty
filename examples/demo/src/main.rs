@@ -176,7 +176,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::ActiveEventLoop;
 use winit::window::{WindowAttributes, WindowId};
 
 /// The fixed simulation step.
@@ -3981,8 +3981,10 @@ impl App {
 }
 
 fn run_windowed(args: &Args) {
-    let event_loop = EventLoop::new().unwrap_or_else(|e| fail(&format!("event loop: {e}")));
-    let mut app = App {
+    // The engine's desktop entry builds the loop, then constructs the app
+    // (the factory — `initial_settings` included — runs after the loop,
+    // as it did when the loop was built here first).
+    rusty::platform::run_native(|| App {
         engine: None,
         state: None,
         overlay: None,
@@ -4027,10 +4029,8 @@ fn run_windowed(args: &Args) {
         menu_page: MenuPage::Main,
         mode: fps::Mode::default(),
         fps_state: None,
-    };
-    event_loop
-        .run_app(&mut app)
-        .unwrap_or_else(|e| fail(&format!("run: {e}")));
+    })
+    .unwrap_or_else(|e| fail(&e));
 }
 
 fn main() {

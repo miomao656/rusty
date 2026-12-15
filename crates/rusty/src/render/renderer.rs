@@ -339,6 +339,29 @@ pub fn is_transparent(material: &Material) -> bool {
     material.blend || material.alpha < 1.0 || material.tint[3] < 1.0
 }
 
+/// The bind-group visibility for the per-draw velocity/params group
+/// (`DrawParams`): `VERTEX | FRAGMENT` always, plus `MESH` only when the
+/// device enabled `wgpu::Features::EXPERIMENTAL_MESH_SHADER`.
+///
+/// Declaring a stage's visibility for a feature the device did not enable
+/// fails bind-group-layout creation ("Features(EXPERIMENTAL_MESH_SHADER)
+/// are required but not enabled on the device"), which would make renderer
+/// creation panic on every adapter without mesh shaders (Android/Adreno,
+/// any non-mesh backend). The mesh pass itself is only built when the
+/// feature is enabled (`meshpass::MeshPass::new` returns `None` otherwise),
+/// so the raster scene and depth-resolve pipelines only ever need
+/// `VERTEX | FRAGMENT`; with the feature enabled the layout is exactly what
+/// the mesh pipelines bind in their `MESH` stage.
+#[must_use]
+pub fn velocity_layout_visibility(mesh_shaders: bool) -> wgpu::ShaderStages {
+    let base = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
+    if mesh_shaders {
+        base | wgpu::ShaderStages::MESH
+    } else {
+        base
+    }
+}
+
 /// GPU-side material: uploaded textures plus the parameter buffer.
 pub struct MaterialGpu {
     pub albedo_view: wgpu::TextureView,
@@ -1785,13 +1808,18 @@ impl Renderer {
         // bound in the scene pass at a 256-byte stride (the alignment every
         // backend's `min_uniform_buffer_offset_alignment` allows). Created
         // here because the scene pipeline below references it.
+        // MESH visibility only where the device enabled mesh shaders: the
+        // mesh pass binds this group in its MESH stage, while every other
+        // adapter (Android/Adreno, any non-mesh device) would fail layout
+        // creation if the stage were declared without the feature.
+        let mesh_stage_enabled = device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER);
         let velocity_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("velocity layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX
-                    | wgpu::ShaderStages::FRAGMENT
-                    | wgpu::ShaderStages::MESH,
+                visibility: velocity_layout_visibility(mesh_stage_enabled),
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: true,
@@ -6415,6 +6443,23 @@ pub fn fit_shadow_matrix(view: &SceneView, meshes: &[GpuMesh]) -> Mat4 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The per-draw velocity/params group is bound from the raster
+    /// VERTEX/FRAGMENT stages and from the mesh pipeline's MESH stage; the
+    /// MESH stage visibility is only declarable when the device enabled
+    /// `EXPERIMENTAL_MESH_SHADER` — declaring it on a non-mesh device (e.g.
+    /// Android/Adreno) fails bind-group-layout creation and panics renderer
+    /// creation. Regression guard for the Android device run.
+    #[test]
+    fn velocity_layout_visibility_gates_mesh_stage_on_the_feature() {
+        let base = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
+        assert_eq!(velocity_layout_visibility(false), base);
+        assert!(!velocity_layout_visibility(false).contains(wgpu::ShaderStages::MESH));
+        assert_eq!(
+            velocity_layout_visibility(true),
+            base | wgpu::ShaderStages::MESH
+        );
+    }
 
     #[test]
     fn uniform_blocks_match_their_wgsl_layout() {

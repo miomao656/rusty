@@ -38,6 +38,9 @@
 //! Android: the same application builds as the `libmain` cdylib and enters
 //! through [`android_main`] (winit's NativeActivity path); the [`App`], the
 //! windowed loop and the evidence are unchanged — stdout goes to logcat.
+//! Both entries are the engine's (`rusty::platform::run_native` on desktop,
+//! `rusty::platform::run_android` here): this crate only exports the
+//! unmangled `android_main` symbol the manifest's `lib_name` resolves to.
 //! Touch replaces mouse and keyboard through [`rusty::input::touch`]
 //! (re-exported here as [`touch`]), a pure state machine: left-half
 //! virtual stick to walk, right-half drag to look, right-half tap to
@@ -51,18 +54,14 @@ use rusty::{Engine, Vec3};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
-#[cfg(not(target_os = "android"))]
-use winit::event_loop::EventLoop;
 use winit::window::{WindowAttributes, WindowId};
 
+#[cfg(target_os = "android")]
+use rusty::platform::AndroidApp;
 #[cfg(target_os = "android")]
 use std::time::Instant;
 #[cfg(target_os = "android")]
 use winit::event::TouchPhase;
-#[cfg(target_os = "android")]
-use winit::platform::android::EventLoopBuilderExtAndroid;
-#[cfg(target_os = "android")]
-use winit::platform::android::activity::AndroidApp;
 
 mod animal;
 mod scene;
@@ -526,17 +525,14 @@ impl ApplicationHandler for App {
     }
 }
 
-/// Run the windowed application. Desktop builds the event loop with
-/// `EventLoop::new`; Android's entry is [`android_main`], which builds the
-/// loop around the `AndroidApp` — this path is never taken there.
+/// Run the windowed application through the engine's desktop entry
+/// ([`rusty::platform::run_native`]); Android's entry is [`android_main`],
+/// which runs the same [`App`] through `rusty::platform::run_android` —
+/// this path is never taken there.
 fn run_windowed(args: &Args) {
     #[cfg(not(target_os = "android"))]
     {
-        let event_loop = EventLoop::new().unwrap_or_else(|e| fail(&format!("event loop: {e}")));
-        let mut app = App::new(args);
-        event_loop
-            .run_app(&mut app)
-            .unwrap_or_else(|e| fail(&format!("run: {e}")));
+        rusty::platform::run_native(|| App::new(args)).unwrap_or_else(|e| fail(&e));
     }
     // Android: `main`/`run` is not the entry point — `android_main` is, and
     // it owns the event loop. Degrade to a no-op rather than panic if the
@@ -556,24 +552,18 @@ pub fn run() {
     }
 }
 
-/// The Android entry point (winit's NativeActivity path): build the event
-/// loop around the `AndroidApp` and run the same [`App`] the desktop uses —
-/// window creation, simulation and drawing are unchanged; touch replaces
-/// mouse and keyboard through [`rusty::input::touch`]. android-activity
-/// resolves this by the unmangled `android_main` symbol, hence
-/// `no_mangle`.
+/// The Android entry point (winit's NativeActivity path): the engine's
+/// `run_android` builds the event loop around the `AndroidApp` and runs
+/// the same [`App`] the desktop uses — window creation, simulation and
+/// drawing are unchanged; touch replaces mouse and keyboard through
+/// [`rusty::input::touch`]. android-activity resolves this by the
+/// unmangled `android_main` symbol in the `libmain` cdylib, hence
+/// `no_mangle` here (the symbol must live in the app crate, not in
+/// `rusty`).
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub fn android_main(app: AndroidApp) {
-    let mut builder = winit::event_loop::EventLoop::builder();
-    builder.with_android_app(app);
-    let event_loop = builder
-        .build()
-        .unwrap_or_else(|e| fail(&format!("event loop: {e}")));
-    let mut app = App::new(&android_args());
-    event_loop
-        .run_app(&mut app)
-        .unwrap_or_else(|e| fail(&format!("run: {e}")));
+    rusty::platform::run_android(app, || App::new(&android_args())).unwrap_or_else(|e| fail(&e));
 }
 
 /// The Android run shape: a NativeActivity has no command line worth

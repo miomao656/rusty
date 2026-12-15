@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="docs/architecture.md"><img src="https://img.shields.io/badge/docs-architecture-C1440E" alt="docs"/></a>
-  <img src="https://img.shields.io/badge/tests-1237%20passing-C1440E" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-1239%20passing-C1440E" alt="tests"/>
   <img src="https://img.shields.io/badge/coverage-95%25%20gated-C1440E" alt="coverage"/>
   <img src="https://img.shields.io/badge/wgpu-31-C1440E" alt="wgpu"/>
 </p>
@@ -35,6 +35,7 @@ engine/
     animation/          skeletal animation with cross-fade
     raytracing/         CPU ray-traced shadows and reflections
     demo/               the showcase: every technology at once
+    walk/               the FPS walkthrough (also the Android APK example)
     plugin_demo/        the plugin seam, end to end (pass + loader + system)
   assets/               logo, sample scenes, vendored models + terrain textures (credits per pack)
   scenes/               RON scene files
@@ -68,6 +69,19 @@ The headless path prints frame counts, simulated seconds, average and worst
 tick milliseconds, and whatever the binary is measuring, then exits zero. That
 output is the evidence that the engine runs; the windowed path is the same code
 with a swapchain in front.
+
+## Android
+
+The engine owns the native entry (`rusty::platform`): desktop apps run
+through `run_native(factory)`, Android apps through
+`run_android(AndroidApp, factory)` from the app cdylib's unmangled
+`android_main` symbol — the event-loop glue any app needs, without
+reimplementing it per app. Walk is the working example end to end
+(manifest in `examples/walk/android/`, touch input through
+`rusty::input::touch`): `sh tools/make_android_apk.sh` builds and signs
+`/tmp/walk.apk`. The APK installs and runs on the Android test device (`walk: t=1s..8s
+pos=… grounded=true` in logcat, the world rendered on screen). See
+`docs/recipes.md` §Recipe 3.
 
 ## What the engine is
 
@@ -196,9 +210,11 @@ crates/rusty/src/
   chosen, what the alternative was, and why.
 - [docs/subsystems.md](docs/subsystems.md) — the generated content: textures,
   bitmap font, sound effects and the mixer, with verified signatures.
-- [docs/recipes.md](docs/recipes.md) — two copy-pasteable end-to-end patterns
-  (a gameplay loop, dynamic/streaming meshes), each proven by an executable
-  test in `crates/rusty/tests/coverage_recipes.rs`.
+- [docs/recipes.md](docs/recipes.md) — three copy-pasteable patterns
+  (a gameplay loop, dynamic/streaming meshes — each proven by an executable
+  test in `crates/rusty/tests/coverage_recipes.rs` — and running on
+  Android via `rusty::platform`, proven by android-target compile checks
+  and a device run).
 - [docs/editor-spec.md](docs/editor-spec.md),
   [docs/demo-spec.md](docs/demo-spec.md) and
   [docs/examples-spec.md](docs/examples-spec.md) — the three surfaces.

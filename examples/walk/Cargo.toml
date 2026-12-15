@@ -18,7 +18,9 @@ rusty = { workspace = true }
 # `android-native-activity` is inert on desktop (winit's android-activity
 # dependency is target-gated to Android) and required there: without it
 # android-activity 0.6 refuses to compile ("Either game-activity or
-# native-activity must be enabled"). Only walk's graph enables it.
+# native-activity must be enabled"). The engine (`rusty`) now enables it
+# target-gated for its own Android entry, so `-p rusty` checks on Android
+# pass alone; walk keeps the explicit dep (feature unification holds).
 winit = { workspace = true, features = ["android-native-activity"] }
 [lints]
 workspace = true

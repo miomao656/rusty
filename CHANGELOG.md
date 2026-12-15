@@ -7,13 +7,38 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **A11: engine-owned platform entry — Android/desktop event-loop glue in
+  `rusty::platform`** (plan §A11) — `run_native(make)` (desktop only:
+  `EventLoop::new` → factory → `run_app`) and, on Android,
+  `run_android(app, make)` plus the re-exported `AndroidApp`
+  (`EventLoop::builder` + `with_android_app` + `build` → factory →
+  `run_app`); the factory runs after the loop is built, and errors name
+  the failing step (`event loop: …` / `run: …`), the wording the
+  examples already printed — migrating changes no log line. The
+  `android_main` symbol stays in the app cdylib (walk exports it; the
+  manifest's `lib_name` resolves it there, not in `rusty`). `rusty`
+  enables winit's `android-native-activity` feature target-gated for its
+  own winit dep, so `cargo check -p rusty --target
+  aarch64-linux-android` passes alone instead of via walk's feature
+  unification (walk's explicit dep kept). Walk (desktop + Android) and
+  demo (desktop windowed) now enter through the engine; other examples
+  untouched. New `docs/recipes.md` Recipe 3 (Running on Android). Tests:
+  platform error-wording 1 (real loops are not unit-testable); Android
+  proof = android-target compile checks for `rusty` + `walk`, plus the
+  walk APK on the Android test device: `android_main` exported from `libmain.so`, the app
+  launched, alive (`pidof`) and printing `walk: t=1s..8s
+  pos=(0.0,-0.0,28.0) grounded=true` in logcat, the world rendered on
+  screen (screenshot evidence). Getting there exposed and fixed a
+  renderer regression — see the Fixed bullet below.
+
 - **A6+B2: honest shadow ceiling + compute-only GPU gate** (plan §A6/§B2) —
   the dead cascade code is deleted (`render/shadow.rs` with `ShadowSettings`/
   `ShadowAtlas`/`cascade_view_proj`, `camera::Cascades` +
   `cascade_light_view_proj` and their tests; the demo's cascade-band overlay
-  diagnostic goes with it — `demo-overlay.bmp` changes intentionally, all
-  other BMPs byte-identical, and the overlay text now reads
-  `shadows=ortho {}x{} single_map`). The live shadow pass is documented as
+  diagnostic goes with it; the overlay text now reads `shadows=ortho {}x{}
+  single_map`. All 14 BMPs stayed byte-identical — the removed overlay
+  bands contributed no pixels to the captured preset, verified against
+  the old binary). The live shadow pass is documented as
   the ceiling it is: one fitted 2048² ortho map (1024² on Low), PCF,
   front-face culling, casters exactly the app-provided `shadow_draws`, no
   cascades, no distance fade, no point-light shadows. `Feature::compute_only()`
@@ -160,6 +185,20 @@ Keep a Changelog; the versioning follows SemVer.
   `coverage_window_policy` (7), 1 demo unit test. No offscreen pixel moves.
 
 ### Fixed
+
+- **Non-mesh adapters (Android/Adreno and any device without
+  `EXPERIMENTAL_MESH_SHADER`) panicked at renderer creation** — B1 gave the
+  per-draw velocity/params bind-group layout `MESH` stage visibility so the
+  mesh-shader path could bind it, but declaring a stage for a feature the
+  device did not enable fails `create_bind_group_layout` (irrelevant on
+  Metal/CI where mesh shaders are requested; fatal on the Android test device, where the
+  walk APK died in `Engine` creation). The visibility is now gated on the
+  device's enabled features: `VERTEX | FRAGMENT` always, `MESH` only with
+  `EXPERIMENTAL_MESH_SHADER`
+  (`render::renderer::velocity_layout_visibility`, unit-tested both arms).
+  With the feature enabled the layout is unchanged, so every existing
+  frame/BMP stays byte-identical; on the Android test device the walk app now launches and
+  runs (logcat `walk: t=… grounded=true`, screenshot captured).
 
 - **B1: `Draw::model` is now applied to raster geometry** — the scene vertex
   stage previously ignored `Draw::model` unless instancing was on, so every
