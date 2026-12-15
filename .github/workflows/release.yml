@@ -95,7 +95,9 @@ jobs:
 
   macos:
     name: build release (macOS arm64)
-    runs-on: macos-14
+    # macos-14 was retired by GitHub on 2026-11-02 (jobs on it are cancelled
+    # before a runner starts); macos-15 is the current arm64 image.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
@@ -104,7 +106,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - name: build
         run: cargo build --workspace --release
-      # Build-only: macos-14 runners are headless, so there is no GPU smoke
+      # Build-only: macos-15 runners are headless, so there is no GPU smoke
       # run here. The same binaries are smoke-run in the Linux job above and
       # the full ./verify.sh runs on the macOS machine locally
       # (docs/platforms.md); this job proves the release build compiles and

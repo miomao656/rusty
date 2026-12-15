@@ -550,6 +550,13 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **Release workflow macOS job moves to `macos-15`** (REL-2) — the first
+  real `workflow_dispatch` run showed the `macos` job cancelled before a
+  runner started: `macos-14` was retired by GitHub on 2026-11-02 (its jobs no
+  longer run). `release.yml` now targets `macos-15` (supported until late
+  2027); the Linux job's packaging failure from the same run is fixed in
+  REL-1 above. Rehearsed on a branch (`workflow_dispatch`) before `main`.
+
 - **Release packaging no longer requires a `scenes/` directory** (REL-1) — the
   first real run of `.github/workflows/release.yml` (`workflow_dispatch`,
   2026-12-15) failed in the Linux packaging step with "missing scenes/ at repo

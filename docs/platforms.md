@@ -27,8 +27,9 @@ workspace, then recording it here.
 - **Jobs:** `linux` on `ubuntu-latest` (apt deps + null-ALSA + `vulkaninfo`
   check copied from ci.yml's headless job, toolchain 1.100.1 pinned, release
   build, offscreen smoke runs of `cube` and `demo --preset wide`, then
-  packaging) and `macos` on `macos-14` (toolchain, release build, packaging;
-  build-only, no GPU smoke).
+  packaging) and `macos` on `macos-15` (toolchain, release build, packaging;
+  build-only, no GPU smoke; `macos-14` was retired by GitHub on 2026-11-02
+  and its jobs are cancelled before a runner starts).
 - **Artifacts:** `rusty-linux-x86_64` and `rusty-macos-arm64`, each holding
   `rusty-<version>-<os-tag>.tar.gz`, retained **14 days**. The archive is
   produced by `tools/package_release.sh` and contains, under one top-level
@@ -49,7 +50,9 @@ required a `scenes/` directory that a git checkout never has (it is runtime
 output, and git does not track empty directories). `scenes/` is now optional
 (included when present) and the Linux packaging path was re-run to green; the
 macOS job was cancelled by the service before a runner started on the first
-run (see the run's job list) and is retried separately.
+run — `macos-14` had been retired on 2026-11-02 — so the workflow now uses
+`macos-15`; both jobs are re-run on a rehearsal branch before the fix reaches
+`main`.
 It mirrors ci.yml's proven install steps (identical pinned action SHAs) and
 the locally verified packaging script, and the packaged layout is smoke-run
 locally — but watch the first tag run; treat a green manual

@@ -84,9 +84,11 @@ release workflow + platform matrix (`tools/package_release.sh`,
 `.github/workflows/release.yml` — tag `v*`/dispatch → linux + macOS archives
 via `actions/upload-artifact`, no crates.io/Release automation; `docs/platforms.md`
 matrix: Linux/macOS released, Android device-tested, Windows unsupported;
-first real CI run 2026-12-15 surfaced the `scenes/` packaging bug —
-REL-1 made `scenes/` optional in the package script, Linux re-run green,
-macOS job cancelled by the service before a runner started and retried),
+first real CI run 2026-12-15 surfaced two issues: the `scenes/`
+packaging bug — REL-1 made `scenes/` optional in the package script — and the
+`macos-14` runner image, retired 2026-11-02 (the job cancelled before a runner
+started), moved to `macos-15` in REL-2; both jobs rehearsed on a branch before
+reaching `main`),
 A12b demo asset-root fallback (`models::asset_root`/`pick_asset_root`:
 `RUSTY_ASSET_DIR` → exe-adjacent `assets/` → cwd `assets/` → compile-time
 source root; packaged `landscape` smoke-tested from an extracted archive,
