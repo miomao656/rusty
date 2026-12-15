@@ -3065,85 +3065,6 @@ fn particles_handle_a_zero_direction_and_lifetime() {
     assert!(negative.is_empty());
 }
 
-/// The shadow atlas and the per-cascade light view-projection, including the
-/// degenerate light directions.
-#[test]
-fn shadow_atlas_and_cascade_view_projections() {
-    use rusty::render::shadow::{ShadowAtlas, ShadowSettings, cascade_view_proj};
-    // One, two and four cascades, each with its own atlas packing.
-    for cascades in [1usize, 2, 4] {
-        let settings = ShadowSettings {
-            cascades,
-            resolution: 512,
-            ..Default::default()
-        };
-        let atlas = ShadowAtlas::new(&settings);
-        assert_eq!(atlas.layers, cascades);
-        assert_eq!(atlas.height, 512);
-        // Every layer tiles the atlas, and an index past the end clamps.
-        for layer in 0..atlas.layers {
-            let (x, y, w, h) = atlas.layer_viewport(layer);
-            assert_eq!(y, 0);
-            assert_eq!(x, layer as u32 * w);
-            assert_eq!(h, atlas.height);
-            assert!(w > 0);
-        }
-        let last = atlas.layer_viewport(atlas.layers - 1);
-        assert_eq!(atlas.layer_viewport(atlas.layers + 50), last);
-
-        let focus = Vec3::new(10.0, 20.0, 30.0);
-        let cascades_data = rusty::render::camera::Cascades::new(
-            cascades,
-            0.5,
-            500.0,
-            Vec3::new(-1.0, -1.0, -1.0),
-            focus,
-            200.0,
-        );
-        for layer in 0..cascades {
-            let vp = cascade_view_proj(&cascades_data, layer, Vec3::new(-1.0, -1.0, -1.0));
-            let ndc = vp.transform_point(focus);
-            assert!(
-                ndc.x.abs() < 1e-3 && ndc.y.abs() < 1e-3,
-                "cascade {layer}: {ndc:?}"
-            );
-        }
-        // A layer index past the end clamps to the last slot of the array,
-        // which is slot three even when fewer cascades were built.
-        assert_eq!(
-            cascade_view_proj(&cascades_data, 99, Vec3::new(-1.0, -1.0, -1.0)).m,
-            cascade_view_proj(&cascades_data, 3, Vec3::new(-1.0, -1.0, -1.0)).m
-        );
-    }
-
-    // A zero light direction falls back to straight down.
-    let cascades = rusty::render::camera::Cascades::new(
-        2,
-        1.0,
-        100.0,
-        Vec3::new(-1.0, -1.0, -1.0),
-        Vec3::ZERO,
-        50.0,
-    );
-    // The re-derived span and radius come from the stored view, so a different
-    // light direction gives a different box; what must hold is that the call
-    // survives the degenerate direction and still produces a real matrix.
-    let straight = cascade_view_proj(&cascades, 0, Vec3::ZERO);
-    assert!(straight.m.iter().all(|v| v.is_finite()), "{:?}", straight.m);
-    assert_ne!(straight.m, Mat4::ZERO.m);
-
-    // A light direction along X makes the X cross product degenerate, so the
-    // side vector comes from Y instead.
-    let along_x = cascade_view_proj(&cascades, 0, Vec3::X);
-    let dir = along_x.transform_dir(Vec3::X);
-    assert!(
-        dir.length() > 1e-8,
-        "the light direction collapsed: {dir:?}"
-    );
-    let dir = dir / dir.length();
-    assert!((dir - Vec3::Z * -1.0).length() < 1e-3, "{dir:?}");
-}
-
 /// Sky sampling with a degenerate sun, and the cubemap builders at both sizes.
 #[test]
 fn sky_sampling_and_cubemaps() {
@@ -3215,51 +3136,11 @@ fn sky_sampling_and_cubemaps() {
     );
 }
 
-/// Cascade construction at one, two and four cascades, with a degenerate light
-/// direction and a vertical one, and the frustum's degenerate-plane path.
+/// The frustum's degenerate-plane path: a zero view-projection gives every
+/// plane a zero normal, which the extractor keeps unnormalised.
 #[test]
-fn cascades_and_degenerate_frustum_planes() {
-    use rusty::render::camera::{Cascades, Frustum};
-    let focus = Vec3::new(5.0, 6.0, 7.0);
-    for count in [1usize, 2, 4] {
-        let c = Cascades::new(
-            count,
-            0.5,
-            1000.0,
-            Vec3::new(-0.3, -0.5, -0.8),
-            focus,
-            300.0,
-        );
-        for (i, view) in c.views.iter().enumerate().take(count) {
-            let ndc = view.transform_point(focus);
-            assert!(
-                ndc.x.abs() < 1e-3 && ndc.y.abs() < 1e-3 && ndc.z.abs() < 1e-3,
-                "cascade {i}: {ndc:?}"
-            );
-        }
-        for i in 1..count {
-            assert!(c.splits[i] > c.splits[i - 1]);
-        }
-    }
-    // A zero light direction falls back to straight down.
-    let zero = Cascades::new(2, 1.0, 100.0, Vec3::ZERO, focus, 50.0);
-    assert_eq!(
-        zero.views[0],
-        Cascades::new(2, 1.0, 100.0, Vec3::Z, focus, 50.0).views[0]
-    );
-    // A vertical light direction takes the other up vector.
-    let vertical = Cascades::new(2, 1.0, 100.0, Vec3::Z, focus, 50.0);
-    let ndc = vertical.views[0].transform_point(focus);
-    assert!(ndc.x.abs() < 1e-3 && ndc.y.abs() < 1e-3, "{ndc:?}");
-    // A count past four clamps, and a far plane below the near plane is lifted.
-    let clamped = Cascades::new(9, 1.0, 100.0, Vec3::X, focus, 50.0);
-    assert_eq!(
-        clamped.splits[3],
-        Cascades::new(4, 1.0, 100.0, Vec3::X, focus, 50.0).splits[3]
-    );
-    let degenerate = Cascades::new(2, 100.0, 10.0, Vec3::X, focus, 50.0);
-    assert!(degenerate.splits[0] >= 100.0);
-
+fn degenerate_frustum_planes() {
+    use rusty::render::camera::Frustum;
     // A zero view-projection gives every plane a zero normal, which the
     // extractor keeps unnormalised rather than dividing by zero.
     let frustum = Frustum::from_view_proj(Mat4::ZERO);
@@ -3287,6 +3168,15 @@ fn feature_fallbacks_and_capabilities() {
     for f in Feature::ALL {
         if *f != Feature::RayTracing {
             assert_eq!(f.fallback(), None, "{f:?} has no fallback");
+        }
+    }
+    // B2: GPU particles + GPU skinning are compute-only (pass + readback
+    // proven, no renderer draw path); every other feature is not.
+    assert!(Feature::GpuParticles.compute_only());
+    assert!(Feature::GpuSkinning.compute_only());
+    for f in Feature::ALL {
+        if *f != Feature::GpuParticles && *f != Feature::GpuSkinning {
+            assert!(!f.compute_only(), "{f:?} must not be compute-only");
         }
     }
 

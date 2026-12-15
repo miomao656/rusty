@@ -18,6 +18,18 @@
 //! registration order within a stage); with none registered the sequence is
 //! exactly the built-in one.
 //!
+//! Shadow ceiling (A6, deliberate): the shadow pass is ONE fitted
+//! orthographic map — [`fit_shadow_matrix`] fits a single ortho box to the
+//! `shadow_draws` casters' world AABBs — sampled with PCF and front-face
+//! culling. The map is 2048² by default (1024² under the Low quality preset;
+//! see [`QualityPreset`]). There are no cascades and no distance fade, and
+//! point lights cast no shadows (only the directional sun does). Casters
+//! are exactly the app-provided `SceneView::shadow_draws`: the pass draws
+//! every entry (up to its slot capacity) with no transparency filter, so
+//! an app that wants transparent draws not to cast must keep them out of
+//! `shadow_draws`. Fragments outside the fitted box take the unshadowed
+//! path in the shader — the right answer for geometry that cannot cast.
+//!
 //! Draw order and transparency: the scene pass partitions the view's draws
 //! into opaque and transparent ([`is_transparent`]) sets. Opaque draws render
 //! first, in submission order, exactly as before (mesh-shader routing, wind

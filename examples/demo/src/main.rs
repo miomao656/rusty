@@ -111,7 +111,7 @@
 //!   renderer's off-by-default knobs are their pixel baseline — and the
 //!   landscape preset turns them on.
 //! - [`rusty::render::overlay`] draws the diagnostic overlay: the cluster grid,
-//!   the cascade splits, the light radii and the camera frustum.
+//!   the light radii and the camera frustum.
 //! - [`rusty::render::profiler`] times the simulate, upload, render and overlay
 //!   halves of the frame.
 //!
@@ -143,8 +143,8 @@
 //! Once per simulated second, and again at the end, the demo prints the
 //! capability line, the reflection and shadow paths, the particle alive counts,
 //! the animated clip and blend factor, the physics body and collider counts, the
-//! cluster count and how many survived culling, the cascade count and shadow
-//! atlas size, the frame count, the simulated seconds, the average and worst tick
+//! cluster count and how many survived culling, the single fitted shadow
+//! map size, the frame count, the simulated seconds, the average and worst tick
 //! milliseconds, and the profiler's average and peak per scope.
 
 mod fps;
@@ -158,7 +158,6 @@ use rusty::jobs::Scheduler;
 use rusty::math::{Aabb, Mat4, Ray, Vec2, Vec3, Vec4};
 use rusty::player::{PlayerConfig, PlayerController};
 use rusty::render::anim::{AnimClip, Animator, Keyframe, Skeleton, skin};
-use rusty::render::camera::Cascades;
 use rusty::render::cluster::{ClusterGrid, ClusterSettings};
 use rusty::render::mesh::{GpuMesh, MeshBuilder, Vertex};
 use rusty::render::meshlet::{self, MeshletData};
@@ -717,18 +716,10 @@ impl Demo {
 
         // ---- lights and culling structures ---------------------------------
         // Sun and IBL only: no point lights, so the clustered path stays off
-        // (the scene is far under MAX_LIGHTS). The grid and cascades exist so
+        // (the scene is far under MAX_LIGHTS). The grid exists so
         // the windowed overlay's diagnostics still draw.
         let lights = Vec::new();
         let grid = ClusterGrid::new(ClusterSettings::default(), engine.width, engine.height);
-        let cascades = Cascades::new(
-            4,
-            engine.camera.near,
-            engine.camera.far,
-            landscape_sun(),
-            Vec3::ZERO,
-            2600.0,
-        );
 
         // ---- post ---------------------------------------------------------
         let mut post = PostSettings {
@@ -836,7 +827,6 @@ impl Demo {
             light_pairs: 0,
             light_clusters: 0,
             visible_clusters: 0,
-            cascades,
             meshlet_count: 0,
             tlas: TlasData {
                 instances: Vec::new(),
@@ -980,7 +970,6 @@ struct Demo {
     light_pairs: usize,
     light_clusters: usize,
     visible_clusters: usize,
-    cascades: Cascades,
     /// Meshlets across every column, before culling.
     meshlet_count: usize,
     // Ray tracing.
@@ -1466,14 +1455,6 @@ impl Demo {
 
         // ---- culling structures -----------------------------------------
         let grid = ClusterGrid::new(ClusterSettings::default(), engine.width, engine.height);
-        let cascades = Cascades::new(
-            4,
-            engine.camera.near,
-            engine.camera.far,
-            sun_direction(),
-            Vec3::new(0.0, 0.0, 160.0),
-            1500.0,
-        );
 
         // ---- reflection tracing ------------------------------------------
         let tlas = build_tlas(&columns, &props, &platform);
@@ -1594,7 +1575,6 @@ impl Demo {
             light_pairs: 0,
             light_clusters: 0,
             visible_clusters: 0,
-            cascades,
             meshlet_count,
             tlas,
             reflection_path: reflection_path.to_string(),
@@ -2331,7 +2311,7 @@ fn project(vp: Mat4, width: f32, height: f32, p: Vec3) -> Option<(f32, f32)> {
     ))
 }
 
-/// Draw the diagnostic overlay: the cluster grid, the cascade splits, the light
+/// Draw the diagnostic overlay: the cluster grid, the light
 /// radii and the camera frustum, plus a text block naming every measurement.
 /// Which page the ESC menu is showing.
 #[derive(Clone, Debug, PartialEq)]
@@ -2757,7 +2737,6 @@ fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
     let height = cmds.height();
     let vp = engine.camera.view_proj();
     let grid_color = [0.20, 0.85, 0.95, 0.30];
-    let cascade_color = [0.98, 0.86, 0.30, 0.75];
     let light_color = [1.0, 0.55, 0.20, 0.85];
     let frustum_color = [0.95, 0.30, 0.85, 0.80];
     let text_color = [0.95, 0.97, 1.0, 0.95];
@@ -2769,34 +2748,6 @@ fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
         let y = height * i as f32 / tiles;
         overlay_line(cmds, x, 0.0, x, height, 1.0, grid_color);
         overlay_line(cmds, 0.0, y, width, y, 1.0, grid_color);
-    }
-
-    // The cascade splits: one band per cascade, labelled with its depth range.
-    let bands = demo.cascades.views.len();
-    for i in 0..bands {
-        let top = height * i as f32 / bands as f32;
-        let bottom = height * (i + 1) as f32 / bands as f32;
-        cmds.rect_outline(
-            4.0,
-            top + 2.0,
-            width - 8.0,
-            bottom - top - 4.0,
-            1.0,
-            cascade_color,
-        );
-        let near = if i == 0 {
-            engine.camera.near
-        } else {
-            demo.cascades.splits[i - 1]
-        };
-        cmds.text_shadowed(
-            10.0,
-            top + 4.0,
-            &format!("C{i} {:.0}..{:.0}u", near, demo.cascades.splits[i]),
-            1.0,
-            cascade_color,
-            0.0,
-        );
     }
 
     // The light radii, projected into screen space.
@@ -2878,11 +2829,10 @@ fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
         cmds,
         y,
         &format!(
-            "reflections={} shadows=ortho {}x{} cascade_bands={} (overlay diag)",
+            "reflections={} shadows=ortho {}x{} single_map (overlay diag)",
             demo.reflection_path,
             engine.renderer.shadow_size(),
             engine.renderer.shadow_size(),
-            bands
         ),
     );
     y = line(

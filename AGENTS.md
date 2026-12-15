@@ -49,13 +49,17 @@ worker decode → poll → app upload; mesh/sound stay sync), B6b `MaterialLibra
 wired to the renderer (`MaterialDef::to_material` → `TexId::Flat` + tint,
 emissive RGB, UV transform, `blend` ⇒ transparent pass, texture overrides by
 asset name; `MaterialLibrary::load`/`save`; `Engine::add_material_def`/
-`add_material_library`; `MaterialUniform` 64→96 B) — plus the earlier
-open-cards
+`add_material_library`; `MaterialUniform` 64→96 B), A6+B2 truth pass (dead cascade shadow code
+deleted: `render/shadow.rs` + `camera::Cascades`/`cascade_light_view_proj`
+gone, demo overlay cascade bands removed, single fitted-map shadow ceiling
+documented; `Feature::compute_only()` marks GpuParticles/GpuSkinning as
+compute+readback — no renderer draw pass; `implemented()`/`active()` unchanged)
+— plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.32%, editor 95.14%,
-1240 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.31%, editor 95.14%,
+1237 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -183,9 +187,13 @@ gates under `xvfb-run` with lavapipe; it does **not** wipe
   pixel-identical to raster on Metal). Unimplemented (0).
   The CPU references (cluster grid, meshlets, CPU ray traces, CPU particles)
   are **diagnostics, not the rendering path** — except where a GPU path is
-  proven ≡ them (particles, skinning, cull, light grid). Compute since P7a
-  (`render/compute.rs` + `shaders/particles.wgsl`, `skin.wgsl`, `cull.wgsl`,
-  `lightgrid.wgsl`).
+  proven ≡ them (cull, light grid). `Feature::compute_only()` marks
+  **GpuParticles** and **GpuSkinning**: their `implemented()` means compute
+  pass + CPU readback proven against the CPU oracle (`coverage_compute.rs`),
+  NOT a renderer draw pass — demo/walk particle and skin draws are CPU +
+  dynamic meshes; `active()`/`implemented()` values are unchanged. Compute
+  since P7a (`render/compute.rs` + `shaders/particles.wgsl`, `skin.wgsl`,
+  `cull.wgsl`, `lightgrid.wgsl`).
 - **Adding a technology** = new `Feature` variant + `requires()` + optional
   `fallback()`; every caller already asks `FeatureGate::active`. See
   `CONTRIBUTING.md` for the full seam recipes.
@@ -211,10 +219,11 @@ submit). `Renderer::render` (`renderer.rs:1664+`), in order:
 1. **Uniforms** — camera `view_proj` built once; shadow matrix fitted to
    caster AABBs (`fit_shadow_matrix`); ≤ `MAX_LIGHTS` = 16 point lights
    (clamped, reported).
-2. **Shadow pass** — depth-only, one 2048² ortho map, front-face culling
-   (single-sided casters trade, documented), PCF sampler. *Not* cascades —
-   `shadow.rs`/camera cascade bookkeeping exists but the live path uses one
-   map.
+2. **Shadow pass** — depth-only, one fitted 2048² ortho map (1024² on the
+   Low preset), front-face culling (single-sided casters trade, documented),
+   PCF sampler. No cascades (the dead cascade helpers were removed in the
+   A6 truth pass — one map, no distance fade, point lights cast no shadows);
+   casters are exactly the app-provided `shadow_draws`.
 3. **Depth-resolve pre-pass** — only when `dof_enabled`: fragment-less run of
    scene draws into single-sample `depth_resolve_texture` (`Depth32Float`,
    `scene.wgsl` `vs_main`, no fragment). MSAA depth can be neither resolved
@@ -256,7 +265,7 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1240 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1237 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,

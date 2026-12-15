@@ -387,11 +387,21 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   overrides resolved by asset name); `MaterialLibrary::load`/`save`;
   `Engine::add_material_def`/`add_material_library`; `MaterialUniform` grew
   64→96 B (default identity verified byte-identical).
+- A6 shadow truth (round 5) — dead cascade code deleted (`render/shadow.rs`,
+  `camera::Cascades`, `camera::cascade_light_view_proj`, their tests); demo
+  overlay cascade bands removed; the live ceiling is one fitted 2048² ortho
+  map (1024² Low preset), PCF, front-face culling, app-provided
+  `shadow_draws`, no cascades, no distance fade, no point-light shadows.
+- B2 compute-only gate (round 5) — `Feature::compute_only()` true for
+  GpuParticles/GpuSkinning; `implemented()` there means compute pass + CPU
+  readback proven against the CPU oracle, not a renderer draw path; README /
+  lib docs updated; `active()`/`implemented()` values unchanged.
 
 Still open from the plan (not started; each needs its own card + verify):
-B2 GPU particles/skinning draw path (or an honest gate); A2 custom shader
-material seam; A6/B7 shadow cascades-or-delete decision + point-light
-shadows; A11 Android engine entry; A12/B11 CI release workflow.
+A2 custom shader material seam; A11 Android engine entry; A12/B11 CI release
+workflow. Optional future lanes beyond the plan: a GPU particle/skinning
+draw path; shadow cascades and point-light shadows (the current ceiling is
+documented in A6 above).
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):

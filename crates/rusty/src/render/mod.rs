@@ -24,7 +24,6 @@ pub mod raytrace;
 pub mod render_graph;
 pub mod renderer;
 pub mod rt;
-pub mod shadow;
 pub mod sky;
 pub mod text_layout;
 pub mod ui;

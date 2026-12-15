@@ -7,6 +7,28 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **A6+B2: honest shadow ceiling + compute-only GPU gate** (plan §A6/§B2) —
+  the dead cascade code is deleted (`render/shadow.rs` with `ShadowSettings`/
+  `ShadowAtlas`/`cascade_view_proj`, `camera::Cascades` +
+  `cascade_light_view_proj` and their tests; the demo's cascade-band overlay
+  diagnostic goes with it — `demo-overlay.bmp` changes intentionally, all
+  other BMPs byte-identical, and the overlay text now reads
+  `shadows=ortho {}x{} single_map`). The live shadow pass is documented as
+  the ceiling it is: one fitted 2048² ortho map (1024² on Low), PCF,
+  front-face culling, casters exactly the app-provided `shadow_draws`, no
+  cascades, no distance fade, no point-light shadows. `Feature::compute_only()`
+  marks GPU particles + GPU skinning: implemented means the compute pass +
+  CPU readback proven against the CPU oracle, not a renderer draw path
+  (demo/walk draws stay CPU + dynamic mesh); `implemented()`/`active()`
+  values unchanged. Tests: deleted 4 dead-code tests
+  (`atlas_layout_packs_four_cascades`,
+  `cascade_view_proj_points_the_light_and_centres_the_focus`,
+  `cascades_split_monotonically_and_centre_on_the_focus`,
+  `shadow_atlas_and_cascade_view_projections`), kept the Frustum half as
+  `degenerate_frustum_planes`, added the `compute_only` gate guard in
+  `features.rs` (+ `coverage_core`/`coverage_render` asserts); workspace
+  1240→1237.
+
 - **B6b: material library wired into the live renderer** (plan §B6 part 2) —
   `MaterialDef::to_material` maps a def onto the runtime `Material` (flat
   white `TexId::Flat` base appended last so slot indices stay stable,

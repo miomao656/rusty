@@ -6,7 +6,12 @@
 //! once: does the hardware allow it ([`Feature::requires`]), does the engine
 //! actually ship it ([`Feature::implemented`]), and did the user leave it on.
 //! "Active" therefore always means "runs" — a technology the hardware could
-//! run but the renderer has not implemented reports inactive.
+//! run but the renderer has not implemented reports inactive. One honest
+//! caveat: the `compute_only()` features (GPU particles, GPU skinning) are
+//! "implemented" as compute passes with CPU readback proven against their
+//! CPU references — no renderer frame/draw path consumes them, so for those
+//! two "active" means the compute pass is usable where the adapter has
+//! compute, not that a frame draws with them (B2).
 //!
 //! The gate also carries a user override, so a feature can be forced off, and
 //! forced on against unsupported hardware (where [`FeatureGate::active`] then
@@ -41,7 +46,11 @@ pub enum Feature {
     Fxaa,
     /// Automatic exposure adaptation.
     Exposure,
-    /// GPU particle simulation.
+    /// GPU particle simulation: a compute pass proven slot-for-slot against
+    /// the CPU particle reference, with readback to the CPU. Compute-only
+    /// (see [`Feature::compute_only`]) — no renderer draw pass consumes it;
+    /// the demo's particle draws are the CPU simulation uploaded as a
+    /// dynamic mesh.
     GpuParticles,
     /// GPU skeletal skinning: a compute pass over the bone matrices, proven
     /// component for component against the CPU [`crate::render::anim::skin`]
@@ -156,6 +165,12 @@ impl Feature {
     /// [`FeatureGate::active`] folds this in, so the gate never claims a
     /// technology that cannot run. Flip these to `true` as each technology
     /// ships.
+    ///
+    /// For a [`Feature::compute_only`] feature, "implemented" has the
+    /// narrower meaning documented there: the compute pass and its CPU
+    /// readback exist and are proven against the CPU oracle — it does NOT
+    /// mean a renderer frame path uses them. The demo/walk particle and
+    /// skin draws are CPU-driven dynamic meshes, not the GPU passes.
     pub fn implemented(self) -> bool {
         match self {
             // What the renderer runs today: the bloom/post chain applies
@@ -219,6 +234,23 @@ impl Feature {
             Feature::GpuSkinning => None,
             _ => None,
         }
+    }
+
+    /// True for the features that ship as compute-only (B2): GPU particle
+    /// simulation (`render::compute` + `render::particles::GpuSim`) and GPU
+    /// skinning (`render::anim::GpuSkin`).
+    ///
+    /// For these, [`Feature::implemented`] means the compute pass exists,
+    /// its results are read back to the CPU, and the readback is proven
+    /// against the CPU reference (`tests/coverage_compute.rs`) — NOT that
+    /// any renderer frame path draws with them. No example uses the GPU
+    /// passes: demo/walk particle and skin draws are the CPU simulations
+    /// uploaded as dynamic meshes. `active()` semantics are unchanged (a
+    /// compute-only feature is active where `caps.compute` holds) — this
+    /// predicate exists so docs, logs and callers can say "compute-only"
+    /// instead of implying a draw path.
+    pub fn compute_only(self) -> bool {
+        matches!(self, Feature::GpuParticles | Feature::GpuSkinning)
     }
 }
 
@@ -470,6 +502,43 @@ mod tests {
             assert!(seen.insert(n), "duplicate name {n}");
         }
         assert_eq!(seen.len(), Feature::ALL.len());
+    }
+
+    #[test]
+    fn compute_only_is_exactly_the_gpu_particle_and_skinning_pair() {
+        // B2 honesty gate: exactly GpuParticles + GpuSkinning are
+        // compute-only, and every compute-only feature is in ALL.
+        let only: Vec<Feature> = Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| f.compute_only())
+            .collect();
+        assert_eq!(
+            only,
+            vec![Feature::GpuParticles, Feature::GpuSkinning],
+            "compute_only must be exactly GPU particles + GPU skinning"
+        );
+        // Both are implemented, need compute, have no fallback, and are
+        // active on a compute-capable gate — implemented-but-compute-only.
+        let mut no_compute = caps(false, false, false);
+        no_compute.compute = false;
+        let gate = FeatureGate::new(caps(false, false, false));
+        let dry = FeatureGate::new(no_compute);
+        for f in [Feature::GpuParticles, Feature::GpuSkinning] {
+            assert!(Feature::ALL.contains(&f));
+            assert!(f.implemented(), "{f:?}");
+            assert!(f.requires(gate.caps()), "{f:?} requires compute caps");
+            assert!(gate.active(f), "{f:?} active with compute");
+            assert_eq!(f.fallback(), None, "{f:?}");
+            assert!(!dry.active(f), "{f:?} inactive without compute");
+            assert!(f.implemented(), "{f:?} stays implemented sans compute");
+        }
+        // And nothing else is compute-only.
+        for f in Feature::ALL {
+            if *f != Feature::GpuParticles && *f != Feature::GpuSkinning {
+                assert!(!f.compute_only(), "{f:?} must not be compute-only");
+            }
+        }
     }
 
     #[test]

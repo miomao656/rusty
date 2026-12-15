@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="docs/architecture.md"><img src="https://img.shields.io/badge/docs-architecture-C1440E" alt="docs"/></a>
-  <img src="https://img.shields.io/badge/tests-1240%20passing-C1440E" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-1237%20passing-C1440E" alt="tests"/>
   <img src="https://img.shields.io/badge/coverage-95%25%20gated-C1440E" alt="coverage"/>
   <img src="https://img.shields.io/badge/wgpu-31-C1440E" alt="wgpu"/>
 </p>
@@ -93,7 +93,7 @@ through a filesystem watcher.
 
 | feature | status |
 | --- | --- |
-| orthographic shadow map (one fitted map, PCF; no cascades, point lights cast no shadows) | always on |
+| orthographic shadow map — one fitted 2048² map (1024² on the Low preset), PCF, front-face culling; casters are the app-provided `shadow_draws`; no cascades, no distance fade, point lights cast no shadows | always on |
 | flat forward lighting, up to 16 lights (clustered path selectable below) | always on |
 | atmospheric sky (procedural) + image-based lighting from the sky's irradiance/prefiltered cubemaps | always on |
 | bloom (bright extract → separable blur), exposure, vignette | always on |
@@ -115,13 +115,16 @@ scene preset) and carries the same three controls — preset, dynamic-resolution
 toggle, scale slider — on the ESC menu's Quality page.
 | ray-traced shadows/reflections, ray queries (`render::rt` CPU-side BLAS/TLAS + trace evaluation; `render::gpu_rt` wgpu ray-tracing pipeline where the adapter exposes it) | **implemented** — the frame knob is off by default (frames byte-identical); active where the adapter supports ray tracing (Vulkan adapter's Vulkan verified end-to-end; ray-query-only adapters keep the CPU path), SSR fallback where it does not |
 | mesh/task-shader draws (`render::meshpass`: task+mesh stages pixel-identical to the raster path; degrades to raster where unsupported) | **implemented** — off by default; also degrades to raster on software rasterizers (lavapipe's LLVM aborts on the mesh pipeline) |
-| GPU particles (compute simulation proven slot-for-slot against the CPU reference) | **implemented** — sim + readback ship; the draw pass lands with the particle rendering card |
-| GPU skinning (compute pass proven against the CPU `skin()` oracle) | **implemented** — pass + readback ship; the draw path wires it in a later card |
+| GPU particles (compute simulation proven slot-for-slot against the CPU reference) | **implemented — compute-only** (`Feature::compute_only`): sim + readback ship and are proven against the CPU reference; no renderer draw pass consumes them — demo/walk particle draws are CPU + dynamic mesh (recipes: `docs/recipes.md` §Recipe 2 dynamic meshes) |
+| GPU skinning (compute pass proven against the CPU `skin()` oracle) | **implemented — compute-only** (`Feature::compute_only`): pass + readback ship and are proven against the CPU oracle; no renderer draw path consumes it — demo/walk skin draws are CPU + dynamic mesh |
 | GPU culling (compute frustum cull into an indirect draw buffer, proven index-set-equal to the CPU frustum test and pixel-identical to direct draws; depth-based occlusion half — fully-hidden draws never reach the list, conservative by construction) | **implemented** — the frame knobs are off by default; per-draw granularity, shadow draws not culled |
 | clustered lighting (compute per-cluster light lists, proven index-set-equal to the CPU cluster-grid reference, un-clamped past the 16-light forward loop) | **implemented** — the frame knob is off by default; the scene shader's flag-gated path replaces the point-light loop |
 
 The capability gate (`render::features`) reports what the hardware supports and
-what the engine actually ships (`Feature::implemented`), so "active" always
+what the engine actually ships (`Feature::implemented` — 19 features; GPU
+particles and GPU skinning are among them but are compute-only per
+`Feature::compute_only`, so for those two "implemented/active" means the
+compute pass + readback run, not a frame draw), so "active" always
 means "runs". The frame path consults the extension seams: registered
 `RenderPass`es run at their declared stage boundaries, and a set
 `PhysicsBackend`/`AudioBackend` dispatches the simulation step and play/mute —
@@ -172,7 +175,7 @@ crates/rusty/src/
   reflect.rs    the runtime component description the inspector is built on
   scene/        graph, serialize, gltf
   asset/        server, hot_reload, texture, font
-  render/       backend, camera, mesh, meshlet, material, shadow, sky, cluster,
+  render/       backend, camera, mesh, meshlet, material, sky, cluster,
                 compute, post, raytrace, particles, anim, profiler,
                 render_graph, overlay, text_layout, ui, renderer, and the
                 WGSL shaders

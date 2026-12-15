@@ -1,5 +1,9 @@
 //! Camera-side culling helpers: an extraction of the six frustum planes from a
-//! view-projection matrix, and the cascaded shadow split bookkeeping.
+//! view-projection matrix.
+//!
+//! There is no cascade bookkeeping here (A6): the renderer's shadow pass
+//! (`render::renderer`) casts one fitted orthographic map over the whole
+//! scene — no cascade splits are computed anywhere in the engine.
 //!
 //! The frustum follows the Gribb-Hartmann row extraction: each plane is a sum
 //! or difference of two rows of the view-projection matrix, normalised so that
@@ -82,92 +86,6 @@ impl Frustum {
     }
 }
 
-/// Cascaded shadow-map splits: per-cascade light view-projections, the depth
-/// boundaries they cover, and the world point every cascade is centred on.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cascades {
-    /// Light view-projection per cascade.
-    pub views: [Mat4; 4],
-    /// Depth boundary of each cascade, in camera space, near to far.
-    pub splits: [f32; 4],
-    /// The world-space point the cascades are centred on.
-    pub focus: Vec3,
-}
-
-impl Cascades {
-    /// Build `count` (clamped to 1..=4) cascades covering `near..far` with a
-    /// geometric split. `light_dir` is the direction the light *travels*
-    /// (from the sun towards the scene); `radius` is the ortho half-extent of
-    /// every cascade's box, and the boxes are centred on `focus` so the focus
-    /// point always lands in the middle of the NDC cube.
-    pub fn new(
-        count: usize,
-        near: f32,
-        far: f32,
-        light_dir: Vec3,
-        focus: Vec3,
-        radius: f32,
-    ) -> Cascades {
-        let count = count.clamp(1, 4);
-        let near = near.max(1e-3);
-        let far = far.max(near * 1.001);
-        let light_dir = if light_dir.length_sq() > 1e-8 {
-            light_dir.normalized()
-        } else {
-            Vec3::Z
-        };
-        let mut splits = [near; 4];
-        for (i, slot) in splits.iter_mut().enumerate().take(count) {
-            let t = (i + 1) as f32 / count as f32;
-            *slot = near * (far / near).powf(t);
-        }
-        let mut views = [Mat4::IDENTITY; 4];
-        for i in 0..count {
-            // Cascade i covers [boundary, splits[i]], where the boundary is the
-            // previous split or the near plane for the first cascade.
-            let boundary = if i == 0 { near } else { splits[i - 1] };
-            let span = (splits[i] - boundary).max(1e-3);
-            views[i] = cascade_light_view_proj(focus, light_dir, radius, span);
-        }
-        Cascades {
-            views,
-            splits,
-            focus,
-        }
-    }
-}
-
-/// Build the light view-projection for one cascade: an orthographic box of
-/// half-extent `radius` and depth span `span`, centred on `focus`, looking
-/// back along `-light_dir` at the focus. The light sits `span` units down
-/// `light_dir` from the focus, so `light_dir` maps to -Z in the returned
-/// view-projection and `focus` maps to the centre of the NDC cube.
-pub(crate) fn cascade_light_view_proj(
-    focus: Vec3,
-    light_dir: Vec3,
-    radius: f32,
-    span: f32,
-) -> Mat4 {
-    let light_dir = if light_dir.length_sq() > 1e-8 {
-        light_dir.normalized()
-    } else {
-        Vec3::Z
-    };
-    let span = span.max(1e-3);
-    // The light sits `span` along +light_dir from the focus and looks back at
-    // it, so the focus is at depth `span` and the ortho near/far planes
-    // straddle it symmetrically.
-    let eye = focus + light_dir * span;
-    let up = if light_dir.z.abs() > 0.99 {
-        Vec3::X
-    } else {
-        Vec3::Z
-    };
-    let view = Mat4::look_at(eye, focus, up);
-    let proj = Mat4::ortho(-radius, radius, -radius, radius, span * 0.5, span * 1.5);
-    proj * view
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,41 +131,6 @@ mod tests {
                     assert!(!f.contains_point(Vec3::new(x, y, z)), "corner {x} {y} {z}");
                 }
             }
-        }
-    }
-
-    #[test]
-    fn cascades_split_monotonically_and_centre_on_the_focus() {
-        let focus = Vec3::new(100.0, 200.0, 50.0);
-        let light_dir = Vec3::new(-0.3, -0.5, -0.8).normalized();
-        let c = Cascades::new(4, 0.5, 4096.0, light_dir, focus, 900.0);
-        // Splits increase monotonically from near to far.
-        assert!(c.splits[0] > 0.5);
-        for i in 1..4 {
-            assert!(c.splits[i] > c.splits[i - 1], "splits {:?}", c.splits);
-        }
-        assert!(c.splits[3] <= 4096.0);
-        // Four distinct view-projections.
-        for i in 1..4 {
-            assert_ne!(
-                c.views[i].m, c.views[0].m,
-                "cascade {i} duplicates cascade 0"
-            );
-        }
-        for i in 2..4 {
-            assert_ne!(
-                c.views[i].m, c.views[1].m,
-                "cascade {i} duplicates cascade 1"
-            );
-        }
-        // Every cascade's ortho box contains the focus: the focus maps to the
-        // centre of the NDC cube.
-        for (i, view) in c.views.iter().enumerate() {
-            let ndc = view.transform_point(focus);
-            assert!(
-                ndc.x.abs() < 1e-3 && ndc.y.abs() < 1e-3 && ndc.z.abs() < 1e-3,
-                "cascade {i} focus at {ndc:?}"
-            );
         }
     }
 }

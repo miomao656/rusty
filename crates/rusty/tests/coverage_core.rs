@@ -3701,6 +3701,12 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
     assert!(gate.active(Feature::GpuParticles));
     assert!(gate.supported(Feature::GpuSkinning));
     assert!(gate.active(Feature::GpuSkinning));
+    // B2: both are compute-only — implemented means the compute pass +
+    // CPU readback exist (proven in coverage_compute), not a draw path.
+    assert!(Feature::GpuParticles.compute_only());
+    assert!(Feature::GpuSkinning.compute_only());
+    assert!(Feature::GpuParticles.implemented());
+    assert!(Feature::GpuSkinning.implemented());
     assert!(gate.supported(Feature::GpuCulling));
     assert!(gate.active(Feature::GpuCulling));
     // Clustered lighting ships on the compute foundation: it needs at most
