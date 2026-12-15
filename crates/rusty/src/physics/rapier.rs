@@ -34,6 +34,9 @@
 //! [`RapierWorld::drain_collision_events`] (engine handles, order-agnostic).
 //! [`RapierWorld::add_sensor`] builds a standalone sensor collider: events
 //! fire for bodies passing through, but no contact response blocks them.
+//! [`RapierWorld::add_trimesh`] builds a static trimesh collider from
+//! engine-space triangles (e.g. [`crate::terrain::Heightfield`] strips);
+//! a mesh rapier rejects degrades to an empty ball that blocks nothing.
 
 use crate::ecs::{Entity, RigidBody as RigidBodyComponent, Transform};
 use crate::math::Vec3;
@@ -171,16 +174,32 @@ impl RapierWorld {
     /// geometry becomes a trimesh collider.
     pub fn add_brush(&mut self, brush: &Brush) -> usize {
         let (verts, indices) = brush_trimesh(brush);
-        let collider = match ColliderBuilder::trimesh(verts, indices) {
-            Ok(builder) => builder
-                .active_events(ActiveEvents::COLLISION_EVENTS)
-                .build(),
-            // A degenerate brush (no usable triangle) still gets a collider so
-            // the handle stays valid; an empty ball never blocks anything.
-            Err(_) => ColliderBuilder::ball(0.0)
-                .active_events(ActiveEvents::COLLISION_EVENTS)
-                .build(),
-        };
+        // A degenerate brush (no usable triangle) still gets a collider so
+        // the handle stays valid; an empty ball never blocks anything.
+        let builder =
+            ColliderBuilder::trimesh(verts, indices).unwrap_or_else(|_| ColliderBuilder::ball(0.0));
+        self.insert_static_collider(builder)
+    }
+
+    /// Add a static trimesh collider from engine-space vertices and triangle
+    /// indices (world positions, e.g. a [`crate::terrain::Heightfield`] strip
+    /// from `collider_strips`), so arbitrary triangle soup becomes collision
+    /// geometry. Positions cross the boundary through the same axis swap as
+    /// every body; winding is preserved (the swap is a proper rotation).
+    ///
+    /// Degrade rule: a mesh rapier rejects (empty indices, no usable
+    /// triangle) still gets a collider — an empty ball — so the handle stays
+    /// valid and never blocks anything; nothing panics.
+    pub fn add_trimesh(&mut self, vertices: &[[f32; 3]], indices: &[u32]) -> usize {
+        self.insert_static_collider(trimesh_builder(vertices, indices))
+    }
+
+    /// Insert a standalone (body-less) collider with collision events,
+    /// refresh the queries and return the engine handle.
+    fn insert_static_collider(&mut self, builder: ColliderBuilder) -> usize {
+        let collider = builder
+            .active_events(ActiveEvents::COLLISION_EVENTS)
+            .build();
         let handle = self.world.insert_collider(collider, None);
         self.refresh_queries();
         self.push_entry(Entry {
@@ -277,16 +296,9 @@ impl RapierWorld {
                 half_height,
                 radius,
             } => ColliderBuilder::capsule_y(half_height, radius),
-            Shape::Trimesh { vertices, indices } => {
-                let verts: Vec<Vector> = vertices
-                    .iter()
-                    .map(|v| to_rapier(Vec3::new(v[0], v[1], v[2])))
-                    .collect();
-                let tris: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
-                // A degenerate mesh still gets a collider so the handle stays
-                // valid; an empty ball never senses or blocks anything.
-                ColliderBuilder::trimesh(verts, tris).unwrap_or_else(|_| ColliderBuilder::ball(0.0))
-            }
+            // A degenerate mesh degrades inside `trimesh_builder` to an
+            // empty ball, which never senses or blocks anything.
+            Shape::Trimesh { vertices, indices } => trimesh_builder(&vertices, &indices),
         };
         // `ColliderBuilder::rotation` takes an axis-angle, not a quaternion.
         let (axis, angle) = to_rapier_rot(rotation).to_axis_angle();
@@ -728,6 +740,37 @@ impl RapierWorld {
     }
 }
 
+/// A rapier trimesh builder from engine-space vertices and flat triangle
+/// indices (a trailing partial triangle is dropped, as in the sensor path).
+/// Triangles rapier must never see are dropped first: an index outside the
+/// vertex slice, or a zero-area triangle (repeated/coincident/collinear
+/// vertices — rapier would otherwise accept the last as a point contact).
+/// A mesh with nothing left degrades to an empty ball, which never blocks
+/// or senses anything — the caller still gets a valid collider to insert.
+fn trimesh_builder(vertices: &[[f32; 3]], indices: &[u32]) -> ColliderBuilder {
+    let verts: Vec<Vector> = vertices
+        .iter()
+        .map(|v| to_rapier(Vec3::new(v[0], v[1], v[2])))
+        .collect();
+    let tris: Vec<[u32; 3]> = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .copied()
+        .filter(|t| {
+            t.iter().all(|&i| (i as usize) < verts.len()) && {
+                let (p0, p1, p2) = (
+                    verts[t[0] as usize],
+                    verts[t[1] as usize],
+                    verts[t[2] as usize],
+                );
+                (p1 - p0).cross(p2 - p0).length_squared() > 0.0
+            }
+        })
+        .collect();
+    ColliderBuilder::trimesh(verts, tris).unwrap_or_else(|_| ColliderBuilder::ball(0.0))
+}
+
 /// Triangulate a convex brush into a trimesh: every plane contributes the
 /// vertices lying on it, ordered counter-clockwise about the outward normal and
 /// fanned into triangles.
@@ -806,7 +849,13 @@ impl PhysicsBackend for RapierWorld {
                         .atan2(1.0 - 2.0 * (rotation[1] * rotation[1] + rotation[2] * rotation[2]));
                 BodyHandle(self.add_box(center, half, yaw) as u32)
             }
-            _ => panic!("RapierWorld::add_static only supports Box shapes"),
+            // Trimesh vertices are world-baked engine positions (see
+            // `Engine::add_trimesh`, which dispatches with a zero centre and
+            // identity rotation), so `center`/`rotation` do not apply here.
+            Shape::Trimesh { vertices, indices } => {
+                BodyHandle(self.add_trimesh(&vertices, &indices) as u32)
+            }
+            _ => panic!("RapierWorld::add_static only supports Box and Trimesh shapes"),
         }
     }
 
@@ -1329,5 +1378,112 @@ mod tests {
         // Six quad faces, two triangles each.
         assert_eq!(indices.len(), 12);
         assert!(indices.iter().all(|t| t.iter().all(|i| *i < 8)));
+    }
+
+    /// A flat quad floor at z = 0 spanning ±50 ups, wound CCW from above.
+    fn quad_floor() -> (Vec<[f32; 3]>, Vec<u32>) {
+        (
+            vec![
+                [-50.0, -50.0, 0.0],
+                [50.0, -50.0, 0.0],
+                [50.0, 50.0, 0.0],
+                [-50.0, 50.0, 0.0],
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        )
+    }
+
+    #[test]
+    fn add_trimesh_creates_a_collider_and_lands_a_falling_sphere() {
+        let mut world = RapierWorld::new();
+        let (verts, indices) = quad_floor();
+        let handle = world.add_trimesh(&verts, &indices);
+        assert_eq!(world.collider_count(), 1);
+        // A standalone collider is not a body.
+        assert_eq!(world.body_count(), 0);
+        assert!(world.position(handle).is_none());
+
+        let ball = world.add_sphere(Vec3::new(0.0, 0.0, 60.0), 5.0, 1.0);
+        run(&mut world, 1.0 / 60.0, 240);
+        let settled = world.position(ball).unwrap();
+        // The quad's top surface is z = 0, so the r=5 sphere centres at z=5.
+        assert!(
+            (settled.z - 5.0).abs() < 1.0,
+            "sphere did not land on the trimesh: {:?}",
+            settled
+        );
+        assert!(world.velocity(ball).unwrap().length() < 1.0);
+    }
+
+    #[test]
+    fn add_static_trimesh_returns_a_working_handle() {
+        let (verts, indices) = quad_floor();
+        let mut world = RapierWorld::new();
+        let handle = world.add_static(
+            Shape::Trimesh {
+                vertices: verts,
+                indices,
+            },
+            Vec3::ZERO,
+            [1.0, 0.0, 0.0, 0.0],
+        );
+        assert_eq!(world.collider_count(), 1);
+        assert_eq!(world.body_count(), 0);
+        assert_eq!(
+            world.position(handle.0 as usize),
+            None,
+            "a collider-only handle must not report a body position"
+        );
+        // The handle is live enough to remove through the seam.
+        world.remove(handle.0 as usize);
+        assert_eq!(world.collider_count(), 0);
+    }
+
+    #[test]
+    fn degenerate_trimesh_degrades_to_a_valid_nonblocking_handle() {
+        let mut world = RapierWorld::new();
+        // Empty indices.
+        let empty = world.add_trimesh(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], &[]);
+        // A zero-area triangle (all three vertices at one point).
+        let zero = world.add_trimesh(
+            &[[0.0, 0.0, 10.0], [0.0, 0.0, 10.0], [0.0, 0.0, 10.0]],
+            &[0, 1, 2],
+        );
+        assert_eq!(
+            world.collider_count(),
+            2,
+            "both degenerate meshes got colliders"
+        );
+        assert_ne!(empty, zero);
+
+        // Neither blocks: a sphere dropped beside the degenerate points
+        // (offset so the empty-ball fallback point at the origin is not
+        // itself the obstacle) falls straight past where the facets sat.
+        let ball = world.add_sphere(Vec3::new(25.0, 0.0, 40.0), 5.0, 1.0);
+        run(&mut world, 1.0 / 60.0, 120);
+        let fallen = world.position(ball).unwrap();
+        assert!(
+            fallen.z < 0.0,
+            "a degenerate trimesh blocked the falling sphere: {:?}",
+            fallen
+        );
+    }
+
+    #[test]
+    fn trimesh_builder_drops_a_trailing_partial_triangle() {
+        // The flat index list's trailing remainder is ignored (the sensor
+        // path's `as_chunks` contract), and the remaining quad still builds.
+        let (verts, mut indices) = quad_floor();
+        indices.push(2);
+        let mut world = RapierWorld::new();
+        world.add_trimesh(&verts, &indices);
+        let ball = world.add_sphere(Vec3::new(0.0, 0.0, 40.0), 5.0, 1.0);
+        run(&mut world, 1.0 / 60.0, 180);
+        let settled = world.position(ball).unwrap();
+        assert!(
+            (settled.z - 5.0).abs() < 1.0,
+            "sphere did not land on the quad: {:?}",
+            settled
+        );
     }
 }

@@ -10,14 +10,16 @@
 //!
 //! # The collider seam
 //!
-//! [`RapierWorld::add_brush`] is the engine's only trimesh path: it fans each
-//! [`Brush`]'s planes into triangles. A 257² heightfield is 78 642 triangles
-//! over 66 049 vertices, and `brush_trimesh` scans every vertex per plane —
-//! one brush would be ~5×10⁹ scans. The terrain is therefore partitioned into
-//! one-row strips (256 brushes of 512 triangles over 514 vertices each,
-//! ~7×10⁷ scans, a fraction of a second, once per FPS init): the same
-//! triangles, the same vertices, split across colliders so the per-plane
-//! vertex scan stays local. The character controller queries all of them.
+//! The engine partitions the heightfield mesh into row strips
+//! ([`Heightfield::collider_strips`]) and [`RapierWorld::add_trimesh`]
+//! inserts each strip as its own trimesh collider: the same triangles, the
+//! same vertices as the rendered mesh, split across colliders so each
+//! collider's vertex set stays small (a 257² heightfield is 78 642 triangles
+//! over 66 049 vertices; one-row strips are 256 colliders of 512 triangles
+//! over 514 vertices each). The character controller queries all of them.
+//! (Before the engine helper existed this module hand-rolled the strips as
+//! brush planes because `add_brush` was the only trimesh path and its
+//! per-plane vertex scan made one giant brush quadratic.)
 //!
 //! # The spawn, and a controller stall worth knowing
 //!
@@ -37,10 +39,8 @@
 //! flat plaza: the measured showcase line.
 
 use rusty::Engine;
-use rusty::asset::texture::TexId;
 use rusty::input::{InputState, Key};
-use rusty::math::{Aabb, Plane, Vec3};
-use rusty::physics::Brush;
+use rusty::math::Vec3;
 use rusty::physics::RapierWorld;
 use rusty::player::{PlayerConfig, PlayerController};
 use rusty::render::overlay::OverlayCmds;
@@ -101,66 +101,15 @@ pub fn spawn_feet(hf: &Heightfield) -> Vec3 {
     Vec3::new(x, y, hf.height(x, y) + SPAWN_CLEAR)
 }
 
-/// Build the terrain's trimesh colliders through [`RapierWorld::add_brush`],
-/// one brush per grid-row strip of the landscape mesh (the module doc explains
-/// the partition). Returns the handles, in strip order.
+/// Build the terrain's trimesh colliders through [`RapierWorld::add_trimesh`],
+/// one collider per grid-row strip of the landscape mesh (the module doc
+/// explains the partition; the engine's `Heightfield::collider_strips` does
+/// the partitioning). Returns the handles, in strip order.
 pub fn build_terrain_colliders(physics: &mut RapierWorld, hf: &Heightfield) -> Vec<usize> {
-    let mb = hf.build_mesh();
-    let grid = hf.config().grid;
-    let verts: Vec<Vec3> = mb
-        .vertices
-        .iter()
-        .map(|v| Vec3::new(v.pos[0], v.pos[1], v.pos[2]))
-        .collect();
-    let mut handles = Vec::new();
-    let mut id = 0u32;
-    let mut j0 = 0usize;
-    while j0 < grid - 1 {
-        let j1 = (j0 + STRIP_ROWS).min(grid - 1);
-        let start = j0 * grid;
-        let end = (j1 + 1) * grid;
-        let mut planes = Vec::with_capacity((j1 - j0) * (grid - 1) * 2);
-        for j in j0..j1 {
-            for i in 0..grid - 1 {
-                let a = j * grid + i;
-                // The mesh's two triangles per cell, in the mesh's winding.
-                for tri in [[a, a + 1, a + grid + 1], [a, a + grid + 1, a + grid]] {
-                    // The plane is the triangle's own: `brush_trimesh` keeps
-                    // only the vertices lying ON a plane (within 1e-3), and a
-                    // smooth (averaged) normal would leave the triangle's own
-                    // vertices off it by the local curvature — far more than
-                    // the epsilon — and emit nothing. The cross product's
-                    // winding matches the mesh's CCW-from-above cells.
-                    let (p0, p1, p2) = (verts[tri[0]], verts[tri[1]], verts[tri[2]]);
-                    let cross = (p1 - p0).cross(p2 - p0);
-                    if cross.length_sq() < 1e-12 {
-                        continue;
-                    }
-                    let n = cross.normalized();
-                    let centroid = (p0 + p1 + p2) / 3.0;
-                    planes.push(Plane::new(n, -n.dot(centroid)));
-                }
-            }
-        }
-        let mut aabb = Aabb::new(verts[start], verts[start]);
-        for v in &verts[start..end] {
-            aabb.merge_point(*v);
-        }
-        let brush = Brush {
-            planes,
-            verts: verts[start..end].to_vec(),
-            aabb,
-            material: TexId::Sand,
-            uv_scale: 0.0,
-            id,
-            clip_only: false,
-            no_shadow: false,
-        };
-        handles.push(physics.add_brush(&brush));
-        id += 1;
-        j0 = j1;
-    }
-    handles
+    hf.collider_strips(STRIP_ROWS)
+        .into_iter()
+        .map(|(verts, indices)| physics.add_trimesh(&verts, &indices))
+        .collect()
 }
 
 /// The offscreen input script: idle for [`SCRIPT_CONTACT_FRAMES`] frames to

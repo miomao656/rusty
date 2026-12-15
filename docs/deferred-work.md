@@ -363,10 +363,14 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
 - A10+B10 engine profiler + window policy (`6f1e1f8`) — `Engine.profiler`,
   `set_vsync`/`set_fullscreen`/`set_cursor_captured`/`apply_video_settings`;
   `video.msaa` remains registry-only (renderer MSAA fixed at 4×).
+- B7 terrain collider helper (round 4) — `Heightfield::collider_strips`/
+  `collider_trimesh`, `RapierWorld::add_trimesh`, `Shape::Trimesh` in
+  `add_static`, `Engine::add_trimesh`; demo FPS terrain builds from the exact
+  rendered mesh.
 
 Still open from the plan (not started; each needs its own card + verify):
 A5b ECS/game-save seam; A3 async asset upload queue; B6b `MaterialLibrary` /
 `AlphaMode::Blend` wiring; B2 GPU particles/skinning draw path (or an honest
 gate); A2 custom shader material seam; A6/B7 shadow cascades-or-delete
-decision + point-light shadows; B7 terrain collider helper; A11 Android
-engine entry; A12/B11 CI release workflow; A9/A4 docs recipes.
+decision + point-light shadows; A11 Android engine entry; A12/B11 CI release
+workflow; A9/A4 docs recipes.

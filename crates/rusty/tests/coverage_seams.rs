@@ -292,6 +292,9 @@ struct RecordingPhysics {
     inner: NullPhysics,
     steps: Arc<Mutex<Vec<f32>>>,
     calls: Arc<Mutex<Vec<&'static str>>>,
+    /// Every shape handed to `add_static`, so a dispatch is observable by
+    /// shape (e.g. `Engine::add_trimesh` must arrive as `Shape::Trimesh`).
+    static_shapes: Arc<Mutex<Vec<Shape>>>,
     /// When true the backend answers nothing: position/rotation miss (the
     /// degrade-rule probe).
     blind: bool,
@@ -309,6 +312,7 @@ impl PhysicsBackend for RecordingPhysics {
     }
     fn add_static(&mut self, shape: Shape, center: Vec3, rotation: [f32; 4]) -> BodyHandle {
         self.calls.lock().unwrap().push("add_static");
+        self.static_shapes.lock().unwrap().push(shape.clone());
         self.inner.add_static(shape, center, rotation)
     }
     fn add_body(&mut self, shape: Shape, center: Vec3, mass: f32, kind: BodyKind) -> BodyHandle {
@@ -404,6 +408,7 @@ fn physics_backend_dispatches_when_set() {
         inner: NullPhysics::new(),
         steps: Arc::clone(&steps),
         calls: Arc::new(Mutex::new(Vec::new())),
+        static_shapes: Arc::new(Mutex::new(Vec::new())),
         blind: false,
     })));
 
@@ -465,6 +470,7 @@ fn physics_accessors_dispatch_when_set() {
         inner: NullPhysics::new(),
         steps: Arc::clone(&steps),
         calls: Arc::clone(&calls),
+        static_shapes: Arc::new(Mutex::new(Vec::new())),
         blind: false,
     })));
 
@@ -524,6 +530,7 @@ fn physics_query_degrade_logs_once() {
         inner: NullPhysics::new(),
         steps: Arc::new(Mutex::new(Vec::new())),
         calls: Arc::new(Mutex::new(Vec::new())),
+        static_shapes: Arc::new(Mutex::new(Vec::new())),
         blind: true,
     })));
 
@@ -571,6 +578,7 @@ fn engine_accessor_dispatches_to_backend() {
         inner: NullPhysics::new(),
         steps: Arc::clone(&steps),
         calls: Arc::clone(&calls),
+        static_shapes: Arc::new(Mutex::new(Vec::new())),
         blind: false,
     })));
 
@@ -599,6 +607,44 @@ fn engine_accessor_dispatches_to_backend() {
         after_step.is_empty(),
         "NullPhysics reported events after a step: {after_step:?}"
     );
+}
+
+/// `Engine::add_trimesh` dispatches a [`Shape::Trimesh`] through
+/// `add_static`: with a backend set, the recording backend sees the exact
+/// vertices/indices the caller handed in, and the inner `NullPhysics`
+/// degrades the add into a recorded static body.
+#[test]
+fn engine_add_trimesh_dispatches_to_backend() {
+    let _gpu = gpu_lock();
+    let mut engine = Engine::new(None, None, 64, 48, 1.0 / 60.0, 1);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let static_shapes = Arc::new(Mutex::new(Vec::new()));
+    engine.set_physics_backend(Some(Box::new(RecordingPhysics {
+        inner: NullPhysics::new(),
+        steps: Arc::new(Mutex::new(Vec::new())),
+        calls: Arc::clone(&calls),
+        static_shapes: Arc::clone(&static_shapes),
+        blind: false,
+    })));
+
+    let vertices = vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+    let indices = vec![0, 1, 2];
+    let handle = engine.add_trimesh(&vertices, &indices);
+
+    assert!(
+        calls.lock().unwrap().contains(&"add_static"),
+        "the backend never saw add_static through the seam"
+    );
+    assert_eq!(
+        *static_shapes.lock().unwrap(),
+        vec![Shape::Trimesh {
+            vertices: vertices.clone(),
+            indices: indices.clone(),
+        }],
+        "the backend did not receive the caller's exact Trimesh shape"
+    );
+    assert_eq!(engine.body_count(), 1);
+    assert_ne!(handle, 999);
 }
 
 /// No backend set ⇒ the accessors are the built-in rapier path: the adds

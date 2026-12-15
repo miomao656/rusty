@@ -874,6 +874,26 @@ impl Engine {
             .0 as usize
     }
 
+    /// A static trimesh collider through the seam: the backend receives a
+    /// [`Shape::Trimesh`] with the vertices as given (engine Z-up world
+    /// positions — e.g. a [`crate::terrain::Heightfield`] strip from
+    /// `collider_strips`) at a zero centre and identity rotation. The
+    /// returned handle feeds the query accessors; a backend whose trimesh
+    /// build rejects the mesh degrades to a valid non-blocking handle
+    /// (the built-in backend's empty-ball fallback), never a panic.
+    pub fn add_trimesh(&mut self, vertices: &[[f32; 3]], indices: &[u32]) -> usize {
+        self.physics
+            .add_static(
+                crate::physics::backend::Shape::Trimesh {
+                    vertices: vertices.to_vec(),
+                    indices: indices.to_vec(),
+                },
+                Vec3::ZERO,
+                [1.0, 0.0, 0.0, 0.0],
+            )
+            .0 as usize
+    }
+
     /// Take the collision events from the most recent simulation step through
     /// the seam (the backend's pending list; see
     /// `PhysicsBackend::drain_collision_events`). No degrade logging: an

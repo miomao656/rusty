@@ -7,6 +7,27 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **B7: engine terrain collider helper — Heightfield → trimesh strips through
+  the physics seam** — `Heightfield::collider_trimesh()` returns the whole
+  surface as one `(vertices, indices)` pair and `Heightfield::collider_strips(rows)`
+  partitions it into row strips (a triangle joins the strip of its lowest
+  vertex row; indices remapped per strip, mesh winding preserved, every mesh
+  triangle in exactly one strip). `RapierWorld::add_trimesh` inserts a static
+  trimesh collider from engine-space triangles (degenerate triangles dropped,
+  rejected meshes degrade to the empty-ball fallback — valid handle, blocks
+  nothing); `PhysicsBackend::add_static` now accepts `Shape::Trimesh` beside
+  Box, and `Engine::add_trimesh` dispatches it through the seam (zero centre,
+  identity rotation — vertices are world-baked). The demo FPS mode builds its
+  terrain colliders from `collider_strips(1)` + `add_trimesh` instead of the
+  hand-rolled brush-plane strips (the strip partition and rationale stay in
+  the module doc). The new surface is the exact rendered mesh; the retired
+  brush-fan surface deviated at isolated points (probe on a demo-like grid:
+  mean 0.016 ups, max 17.8 ups over 2304 samples), so the scripted fps walk
+  moves 1080.3 ups instead of 1081.7 — still grounded, deterministic, and
+  `evidence=ok`. Tests: 5 terrain unit, 4 rapier unit, 1 integration
+  (`coverage_terrain_collider`: strips catch a dropped sphere where the
+  no-collider control falls through), 1 seams dispatch. No offscreen pixel moves.
+
 - **A10+B10: engine-owned profiler + honest window policy** — `Engine` gains a
   `profiler` (`render::profiler::Profiler`, plus `profiler()`/`profiler_mut()`
   accessors): `frame()` clears the sample list each frame (`Profiler::begin`

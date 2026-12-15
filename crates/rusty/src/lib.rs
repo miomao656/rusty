@@ -68,12 +68,14 @@
 //!   default, multiplied into albedo) that glTF `COLOR_0` fills.
 //! - [`physics`] rapier rigid bodies plus the convex brush world for static
 //!   level geometry, behind the `PhysicsBackend` seam with collision-event
-//!   draining and sensor (trigger) colliders.
+//!   draining, sensor (trigger) colliders and static trimesh colliders
+//!   (`Shape::Trimesh`, fed by the terrain collider strips).
 //! - [`player`] a CPU-only first-person player controller: input → look,
 //!   move, jump and view bob through the rapier capsule character controller.
 //! - [`terrain`] a seeded procedural heightfield: height, normal, slope and
 //!   splat-weight queries over a PCG32-seeded fbm/ridged field, plus a
-//!   shared-vertex mesh output for the renderer. The renderer's splat path
+//!   shared-vertex mesh output for the renderer and collider strips
+//!   (`collider_strips`/`collider_trimesh`) for the physics seam. The renderer's splat path
 //!   (`Material::splat` + `Renderer::add_splat_material`) draws it with four
 //!   blended, normal-mapped layers from a CPU-generated weights texture;
 //!   `Renderer::add_splat_material_layers` replaces any layer's `TexId`

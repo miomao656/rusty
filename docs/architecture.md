@@ -13,15 +13,16 @@ than assumed.
 | file format | `asset::loader::AssetLoader` | a new asset format | **dispatches** — `asset/server.rs` looks the loader up by extension |
 | scene format | `scene::format::SceneFormat` | a new scene container | **dispatches** — `scene/graph.rs` saves and loads through it; RON is the built-in |
 | rendering technique | `render::passes::RenderPass` | a new pass in the graph | **dispatches** — `Renderer::render` runs registered passes at their declared stage boundaries (stage rank, then registration order within a stage) through `PassContext::render`, which carries the frame's device, queue, encoder and final target. The built-in shadow/sky/scene/post passes stay hardcoded; `Renderer::run_passes` remains for driving passes directly. No pass registered ⇒ the frame is byte-identical to the built-in sequence |
-| physics | `physics::backend::PhysicsBackend` | a new physics engine | **dispatches** — the engine's `physics` field *is* the trait object (`Box<dyn PhysicsBackend>`), constructed as `RapierWorld` by default; `set_physics_backend` replaces it. All physics accessors (`body_count`, `collider_count`, `body_position`, `body_rotation`, `add_box`, `add_body`, `add_sphere`, `set_kinematic`, `add_sensor`, `drain_collision_events`) are plain trait-object calls; a backend that cannot answer degrades and logs once. Collision events describe only the most recent step (drain after stepping); sensors report events without blocking, and a backend without sensors degrades `add_sensor` to a solid static collider |
+| physics | `physics::backend::PhysicsBackend` | a new physics engine | **dispatches** — the engine's `physics` field *is* the trait object (`Box<dyn PhysicsBackend>`), constructed as `RapierWorld` by default; `set_physics_backend` replaces it. All physics accessors (`body_count`, `collider_count`, `body_position`, `body_rotation`, `add_box`, `add_body`, `add_sphere`, `set_kinematic`, `add_sensor`, `add_trimesh`, `drain_collision_events`) are plain trait-object calls; a backend that cannot answer degrades and logs once. Collision events describe only the most recent step (drain after stepping); sensors report events without blocking, and a backend without sensors degrades `add_sensor` to a solid static collider. `add_trimesh` dispatches a world-baked `Shape::Trimesh` (e.g. a `Heightfield::collider_strips` strip); the built-in backend degrades a rejected mesh to a valid non-blocking handle |
 | audio | `audio::backend::AudioBackend` | a new audio system | **dispatches** — the engine's `audio` field *is* the trait object (`Box<dyn AudioBackend>`), constructed as the built-in mixer (windowed) or `NullAudio` (offscreen) by default; `set_audio_backend` replaces it. `Engine::play_sfx`/`Engine::mute` are plain trait-object calls, and `Engine::play_sound` resolves a registered `SoundHandle` (e.g. from `AssetServer::load_file_sound` WAV import) and dispatches `play_clip` — the built-in mixer mixes clip voices like bank voices, a backend without `play_clip` ignores the request |
 
 These three rows were the seam story's open debt and are now fully wired with
 the trait-object refactor: the engine's fields *are* the trait objects, so a
 set backend owns all calls with no divergence between the backend's state and
-a separate concrete world's state. Example-internal utilities that need
-concrete `RapierWorld` access (terrain collider builders, player controllers)
-use `Engine::physics_as_rapier()` to downcast.
+a separate concrete world's state. Terrain collision reaches the seam as
+data (`Heightfield::collider_strips` → `Engine::add_trimesh`); the utilities
+that still need concrete `RapierWorld` access (the player controllers) use
+`Engine::physics_as_rapier()` to downcast.
 
 A plugin registers through `App`, which exposes the engine and the registry and
 nothing else. That is the whole extension model: a plugin can add systems,

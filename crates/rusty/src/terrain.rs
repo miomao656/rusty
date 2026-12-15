@@ -17,6 +17,11 @@
 //! - **Mesh** uv is the world XY normalised to 0..1 across the extent;
 //!   vertices are shared (grid²), two CCW triangles per cell as seen from
 //!   +Z. Grids up to 65535² keep indices inside u32.
+//! - **Colliders** come from the same mesh: [`Heightfield::collider_trimesh`]
+//!   is the whole surface as one `(vertices, indices)` pair and
+//!   [`Heightfield::collider_strips`] partitions it into row strips, each
+//!   small enough to hand to a physics backend as its own trimesh (see
+//!   `physics::Shape::Trimesh` / `Engine::add_trimesh`).
 
 use crate::asset::texture::noise::{fbm, ridged};
 use crate::math::Vec3;
@@ -288,6 +293,67 @@ impl Heightfield {
             }
         }
         mb
+    }
+
+    /// The whole surface as one trimesh collider pair: the positions of
+    /// [`Self::build_mesh`]'s vertices (engine Z-up world units) and its
+    /// indices unchanged, winding included. Feed it to a physics backend as
+    /// a [`crate::physics::backend::Shape::Trimesh`] (or `Engine::add_trimesh`),
+    /// or partition it with [`Self::collider_strips`] first.
+    pub fn collider_trimesh(&self) -> (Vec<[f32; 3]>, Vec<u32>) {
+        let mb = self.build_mesh();
+        let vertices = mb
+            .vertices
+            .iter()
+            .map(|v| [v.pos[0], v.pos[1], v.pos[2]])
+            .collect();
+        (vertices, mb.indices)
+    }
+
+    /// The surface partitioned into horizontal row strips, each a compact
+    /// `(vertices, indices)` trimesh collider pair in engine coordinates.
+    ///
+    /// Partition rule: a triangle belongs to the strip of its lowest vertex
+    /// row (`min(row)` over its three vertices; the mesh's triangles span at
+    /// most two adjacent rows, so this is the cell row that emitted it), and
+    /// strips group `rows_per_strip` consecutive lowest-rows. `rows_per_strip`
+    /// is clamped to at least 1. Strip `s` carries the vertices of rows
+    /// `s·rows_per_strip ..= min((s+1)·rows_per_strip, grid−1)` and every
+    /// triangle whose lowest row falls in its band, with indices remapped
+    /// into that vertex slice and the mesh's winding preserved. Only strips
+    /// holding at least one triangle are returned, in row order; across all
+    /// strips every mesh triangle appears exactly once.
+    ///
+    /// Strips keep each collider's vertex set small (a 257² heightfield is
+    /// 78 642 triangles over 66 049 vertices; one row per strip is 256
+    /// colliders of 512 triangles over 514 vertices), which keeps physics
+    /// queries local and avoids one giant trimesh build.
+    pub fn collider_strips(&self, rows_per_strip: usize) -> Vec<(Vec<[f32; 3]>, Vec<u32>)> {
+        let g = self.cfg.grid;
+        let rows_per_strip = rows_per_strip.max(1);
+        let (positions, indices) = self.collider_trimesh();
+        // One pass over the mesh triangles, bucketed by the strip of each
+        // triangle's lowest vertex row, indices remapped to strip-local.
+        let cell_rows = g - 1;
+        let n_strips = cell_rows.div_ceil(rows_per_strip);
+        let mut strip_indices: Vec<Vec<u32>> = vec![Vec::new(); n_strips];
+        for tri in indices.as_chunks::<3>().0 {
+            let min_row = tri.iter().map(|&idx| (idx as usize) / g).min().unwrap_or(0);
+            let strip = min_row / rows_per_strip;
+            let base = (strip * rows_per_strip * g) as u32;
+            strip_indices[strip].extend(tri.iter().map(|&idx| idx - base));
+        }
+        let mut strips = Vec::with_capacity(n_strips);
+        for (s, s_indices) in strip_indices.into_iter().enumerate() {
+            if s_indices.is_empty() {
+                continue;
+            }
+            let j0 = s * rows_per_strip;
+            let j1 = (j0 + rows_per_strip).min(g - 1);
+            let vertices = positions[j0 * g..=(j1 * g + (g - 1))].to_vec();
+            strips.push((vertices, s_indices));
+        }
+        strips
     }
 }
 
@@ -627,5 +693,140 @@ mod tests {
         let mb = big.build_mesh();
         assert_eq!(mb.vertex_count(), 257 * 257);
         assert_eq!(mb.index_count(), 256 * 256 * 6);
+    }
+
+    /// A small heightfield for the collider tests: fast to build, real relief.
+    fn small() -> Heightfield {
+        Heightfield::new(TerrainConfig {
+            seed: 4,
+            grid: 9,
+            extent: 100.0,
+            amplitude: 60.0,
+            ..Default::default()
+        })
+    }
+
+    /// Ordered vertex triples of a trimesh as exact bit patterns, sorted —
+    /// the multiset comparison that proves coverage and winding together.
+    fn tri_bits(verts: &[[f32; 3]], indices: &[u32]) -> Vec<[[u32; 3]; 3]> {
+        let bits = |p: &[f32; 3]| [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()];
+        let mut tris: Vec<[[u32; 3]; 3]> = indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                [
+                    bits(&verts[t[0] as usize]),
+                    bits(&verts[t[1] as usize]),
+                    bits(&verts[t[2] as usize]),
+                ]
+            })
+            .collect();
+        tris.sort();
+        tris
+    }
+
+    #[test]
+    fn collider_trimesh_equals_the_mesh() {
+        let t = small();
+        let mb = t.build_mesh();
+        let (verts, indices) = t.collider_trimesh();
+        let mesh_positions: Vec<[f32; 3]> = mb.vertices.iter().map(|v| v.pos).collect();
+        assert_eq!(verts, mesh_positions);
+        assert_eq!(indices, mb.indices);
+    }
+
+    #[test]
+    fn collider_strips_cover_every_mesh_triangle_once() {
+        let t = small();
+        let g = t.config().grid;
+        let (mesh_verts, mesh_indices) = t.collider_trimesh();
+        let mesh_tris = tri_bits(&mesh_verts, &mesh_indices);
+        for rows_per_strip in [1usize, 2, 3, 8, 1000] {
+            let strips = t.collider_strips(rows_per_strip);
+            let r = rows_per_strip.max(1);
+            assert_eq!(
+                strips.len(),
+                (g - 1).div_ceil(r),
+                "strip count for rows_per_strip={rows_per_strip}"
+            );
+            let mut all_tris = Vec::new();
+            for (verts, indices) in &strips {
+                assert!(!indices.is_empty(), "an empty strip was returned");
+                assert_eq!(indices.len() % 3, 0);
+                assert!(
+                    indices.iter().all(|&i| (i as usize) < verts.len()),
+                    "strip index out of range (rows_per_strip={rows_per_strip})"
+                );
+                all_tris.extend(tri_bits(verts, indices));
+            }
+            all_tris.sort();
+            assert_eq!(
+                all_tris, mesh_tris,
+                "strips for rows_per_strip={rows_per_strip} do not reproduce the mesh triangles exactly"
+            );
+        }
+    }
+
+    #[test]
+    fn collider_strips_partition_rows_and_treat_zero_as_one() {
+        let t = small();
+        let g = t.config().grid;
+        // One row per strip: grid−1 strips of two vertex rows each.
+        let one = t.collider_strips(1);
+        assert_eq!(one.len(), g - 1);
+        for (verts, indices) in &one {
+            assert_eq!(verts.len(), 2 * g);
+            assert_eq!(indices.len(), (g - 1) * 2 * 3);
+        }
+        // Zero rows per strip degrades to one.
+        assert_eq!(t.collider_strips(0), one);
+        // A huge strip count is the whole mesh as one strip.
+        let huge = t.collider_strips(usize::MAX);
+        assert_eq!(huge.len(), 1);
+        assert_eq!(huge[0], t.collider_trimesh());
+        // Two rows per strip: vertex rows 0..=2, then 2..=4, ... (shared seam rows).
+        let two = t.collider_strips(2);
+        assert_eq!(two[0].0.len(), 3 * g);
+        // The first strip starts at the mesh's first vertex (the (-e, -e) corner).
+        let (mesh_verts, _) = t.collider_trimesh();
+        assert_eq!(two[0].0[0], mesh_verts[0]);
+        assert_eq!(two[0].0[0], [-100.0, -100.0, t.height(-100.0, -100.0)]);
+    }
+
+    #[test]
+    fn collider_strips_preserve_mesh_winding() {
+        let t = small();
+        let to_v3 = |p: &[f32; 3]| Vec3::new(p[0], p[1], p[2]);
+        // Every mesh triangle is counter-clockwise seen from +Z (positive
+        // cross-product Z); the strips must keep that sign everywhere.
+        for (verts, indices) in t.collider_strips(2) {
+            for tri in indices.as_chunks::<3>().0 {
+                let (p0, p1, p2) = (
+                    to_v3(&verts[tri[0] as usize]),
+                    to_v3(&verts[tri[1] as usize]),
+                    to_v3(&verts[tri[2] as usize]),
+                );
+                let cross = (p1 - p0).cross(p2 - p0);
+                assert!(cross.z > 0.0, "triangle wound clockwise: cross {cross:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn collider_strips_on_the_minimal_grid() {
+        // Grid 2 (the clamped minimum): one cell, two triangles, one strip
+        // whatever the strip size.
+        let t = Heightfield::new(TerrainConfig {
+            grid: 2,
+            ..Default::default()
+        });
+        for rows_per_strip in [0usize, 1, 2, 100] {
+            let strips = t.collider_strips(rows_per_strip);
+            assert_eq!(strips.len(), 1, "rows_per_strip={rows_per_strip}");
+            assert_eq!(strips[0].0.len(), 4);
+            assert_eq!(strips[0].1, vec![0, 1, 3, 0, 3, 2]);
+            assert_eq!(strips[0], t.collider_trimesh());
+        }
     }
 }

@@ -35,12 +35,14 @@ transparent draws skipped in the depth pre-pass), A10+B10 engine-owned profiler
 (`Engine.profiler`, `frame`/`simulate`/`render` scopes) + window policy
 (`set_vsync`/`set_fullscreen`/`set_cursor_captured`, `apply_video_settings`
 wires `video.vsync`/`video.fullscreen`; `video.msaa` stays registry-only —
-MSAA is fixed at 4x) — plus the earlier open-cards
+MSAA is fixed at 4x), B7 terrain collider helper (`Heightfield::collider_strips`/
+`collider_trimesh`, `RapierWorld::add_trimesh` + `Shape::Trimesh` in
+`add_static`, `Engine::add_trimesh`; demo FPS terrain uses it) — plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.38%, editor 95.14%,
-1196 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.41%, editor 95.14%,
+1207 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -137,21 +139,22 @@ gates under `xvfb-run` with lavapipe; it does **not** wipe
 - **Layout:** `crates/rusty/src/` — `engine.rs` (Engine/Capabilities/frame
   loop), `plugin.rs` (extension seam), `ecs/`, `scene/`, `asset/`,
   `render/` (19 submodules + `text_layout` + `ui` + `shaders/`), `physics/`,
-  `audio/` (`wav`, `mixer`, `synth`, `backend`), `math/`, `settings.rs`,
-  `reflect.rs`, `jobs.rs`, `time.rs`, `input/` (`mod.rs` + `touch.rs`),
-  `rng.rs`.
+  `audio/` (`wav`, `mixer`, `synth`, `backend`), `math/`, `terrain.rs`,
+  `player.rs`, `vegetation.rs`, `settings.rs`, `reflect.rs`, `jobs.rs`,
+  `time.rs`, `input/` (`mod.rs` + `touch.rs`), `rng.rs`.
 - **Seams — know which are live:** `Plugin`, `AssetLoader`, `SceneFormat`
   dispatch. `RenderPass` runs in-frame at six stage boundaries
   (`PassContext.render` + `run_passes_at_stage`); `PhysicsBackend` /
   `AudioBackend` dispatch when set (`Engine::simulate`; `Engine::play_sfx` /
-  `mute`; SR2 adds eight dispatching `Engine` accessors — `body_count`,
+  `mute`; SR2 adds dispatching `Engine` accessors — `body_count`,
   `collider_count`, `body_position`, `body_rotation`, `add_box`, `add_body`,
-  `add_sphere`, `set_kinematic` — and the demo's call sites go through them);
-  unset ⇒ the built-in `RapierWorld`/cpal mixer paths, byte-identical. The
-  editor has **no** physics uses (the old residual claim was wrong); what
-  remains rapier-shaped is example-internal (`build_terrain_colliders`,
-  `PlayerController` signatures) and `RapierWorld::step`'s own sync bind —
-  documented at each site.
+  `add_sphere`, `set_kinematic`, plus B3/B7 `add_sensor`,
+  `drain_collision_events`, `add_trimesh` — and the demo's call sites go
+  through them); unset ⇒ the built-in `RapierWorld`/cpal mixer paths,
+  byte-identical. The editor has **no** physics uses (the old residual claim
+  was wrong); what remains rapier-shaped is example-internal
+  (`PlayerController` signatures + `physics_as_rapier` downcasts, and
+  `RapierWorld::step`'s own sync bind) — documented at each site.
 - **`Renderer::scene_view` is a stub** (empty view, fixed sun/fog). Real
   consumers build their own `SceneView` and call `Engine::render_view`.
 - **Feature system:** every optional technology is a `Feature` variant behind
@@ -240,7 +243,7 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1196 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1207 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips` and the compute/cull/lighting/scaling/asset/gltf/
