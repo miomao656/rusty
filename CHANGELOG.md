@@ -555,7 +555,9 @@ Keep a Changelog; the versioning follows SemVer.
   runner started: `macos-14` was retired by GitHub on 2026-11-02 (its jobs no
   longer run). `release.yml` now targets `macos-15` (supported until late
   2027); the Linux job's packaging failure from the same run is fixed in
-  REL-1 above. Rehearsed on a branch (`workflow_dispatch`) before `main`.
+  REL-1 above. Rehearsed on a branch (`workflow_dispatch`, run 49618392829):
+  both jobs green end to end (Linux build + cube/demo smoke + package +
+  upload; macOS arm64 build + package + upload).
 
 - **Release packaging no longer requires a `scenes/` directory** (REL-1) — the
   first real run of `.github/workflows/release.yml` (`workflow_dispatch`,

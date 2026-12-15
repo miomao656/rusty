@@ -51,8 +51,10 @@ output, and git does not track empty directories). `scenes/` is now optional
 (included when present) and the Linux packaging path was re-run to green; the
 macOS job was cancelled by the service before a runner started on the first
 run — `macos-14` had been retired on 2026-11-02 — so the workflow now uses
-`macos-15`; both jobs are re-run on a rehearsal branch before the fix reaches
-`main`.
+`macos-15`. The rehearsal run on a branch (`workflow_dispatch`,
+`49618392829`) is **green on both jobs**: Linux build + cube/demo smoke +
+package + artifact upload, and macOS arm64 build + package + artifact upload
+— the release pipeline has now executed end to end on GitHub.
 It mirrors ci.yml's proven install steps (identical pinned action SHAs) and
 the locally verified packaging script, and the packaged layout is smoke-run
 locally — but watch the first tag run; treat a green manual
