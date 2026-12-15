@@ -23,18 +23,25 @@
 //! }
 //! ```
 //!
-//! The pipeline the renderer builds matches the built-in scene pipeline's
+//! The pipelines the renderer builds match the built-in scene pipeline's
 //! layout, vertex buffers, colour targets (colour + velocity), depth state
 //! and MSAA, so a custom draw binds the same four groups as a scene draw:
 //! globals (group 0), the draw's material (group 1), per-draw params
 //! (group 2, at the draw's original slot) and the flag-off instance group
-//! (group 3). A material selects the pipeline with
-//! [`Material::custom_shader`](super::renderer::Material::custom_shader).
+//! (group 3). Two variants are built per shader: an opaque-phase pipeline
+//! and a transparent variant (depth writes off, `LessEqual` compare —
+//! mirroring `scene_transparent_pipeline`). A material selects the pair
+//! with [`Material::custom_shader`](super::renderer::Material::custom_shader);
+//! which variant draws is decided by the material alone: a transparent
+//! material (`blend`/alpha<1/tint alpha<1) joins the sorted transparent
+//! pass and draws through the transparent variant (so the WGSL fragment
+//! alpha is the blend alpha, sorted back-to-front by model translation,
+//! depth writes off), while an opaque custom material stays in the opaque
+//! phase. `discard` in `fs_main` remains the cutout tool.
 //!
-//! Limitations, by design: custom draws are opaque-phase only (blending is
-//! not routed to the sorted transparent pass — `discard` in `fs_main` is the
-//! cutout tool), the instanced queue and the mesh-shader/wind/cull-indirect
-//! paths ignore `custom_shader`, and the depth pre-pass, shadow pass and
+//! Limitations, by design: the instanced queue and the
+//! mesh-shader/wind/cull-indirect paths ignore `custom_shader`, and the
+//! depth pre-pass, shadow pass and
 //! post consumers keep using the engine's standard vertex path — so a
 //! custom vertex stage must stay on [`std_vertex`] (in WGSL terms) for
 //! depth, shadows, SSAO, DoF and SSR to agree with the colour pass. The
@@ -42,17 +49,23 @@
 //! unlit/custom effect over `camera`, `material`, `draw_params` and the
 //! interpolated vertex output, unless it reads more of the globals itself.
 
-/// One registered custom shader: its registration name and the pipeline
+/// One registered custom shader: its registration name and the pipelines
 /// built from its WGSL. The registration index is the handle a
 /// [`Material`](super::renderer::Material) stores in its `custom_shader`
-/// field; re-registering the same name replaces the pipeline in place and
-/// returns the same handle (see
+/// field; re-registering the same name replaces both pipelines in place
+/// and returns the same handle (see
 /// [`Renderer::register_custom_shader`](super::renderer::Renderer::register_custom_shader)).
 pub struct CustomShader {
     /// The name the shader was registered under; lookup is by this string.
     pub name: String,
-    /// The pipeline, built with the scene pipeline's state and layout.
+    /// The opaque-phase pipeline, built with the scene pipeline's state
+    /// and layout.
     pub pipeline: wgpu::RenderPipeline,
+    /// The transparent variant of `pipeline`: same module, layout,
+    /// targets, blend, vertex layout and MSAA, but depth writes off and
+    /// `LessEqual` compare (mirroring `scene_transparent_pipeline`), for
+    /// transparent custom draws in the sorted transparent pass.
+    pub pipeline_transparent: wgpu::RenderPipeline,
 }
 
 /// The WGSL contract every custom shader starts from: the uniform blocks

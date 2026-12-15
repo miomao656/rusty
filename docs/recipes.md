@@ -408,12 +408,16 @@ let _ = app.engine.register_custom_shader(
 
 `Engine::register_custom_shader(name, wgsl)` (delegating to
 `Renderer::register_custom_shader`) validates under wgpu error scopes
-around both the shader module and the pipeline: syntax errors, a missing
-`vs_main`/`fs_main`, or a type/layout mismatch return
+around both the shader module and the pipelines: syntax errors, a missing
+`vs_main`/`fs_main`, or a type/layout mismatch in either variant return
 `Err("custom shader '<name>': …")` and register nothing — an existing
-same-name pipeline is left untouched. Re-registering a name that
-succeeded before replaces its pipeline in place and returns the same
-handle. `Engine::custom_shader_handle(name)` / `renderer.custom_shader_handle(name)`
+same-name pair is left untouched. Two variants are built from the one
+module under a single error scope: the opaque-phase pipeline and a
+transparent variant mirroring the scene transparent pipeline (depth
+writes off, `LessEqual` compare; same targets/blend/vertex layout/layout/
+MSAA/pipeline cache). Re-registering a name that succeeded before
+replaces both pipelines in place and returns the same handle.
+`Engine::custom_shader_handle(name)` / `renderer.custom_shader_handle(name)`
 resolve a name back to its handle.
 
 ### 2. Select it on a material
@@ -426,11 +430,12 @@ let mat = engine.renderer.add_material(
 );
 ```
 
-The pipeline is built with the scene pipeline's state — same pipeline
+The pipelines are built with the scene pipeline's state — same pipeline
 layout, vertex layout, two colour targets (colour + velocity), depth
-state and 4× MSAA — so a custom draw binds the same four groups as a
-scene draw: globals, this material, per-draw params at the draw's
-original slot, and the flag-off instance group.
+state and 4× MSAA (the transparent variant mirrors the scene transparent
+pipeline: depth writes off, `LessEqual`) — so a custom draw binds the
+same four groups as a scene draw: globals, this material, per-draw
+params at the draw's original slot, and the flag-off instance group.
 
 ### 3. What the prelude gives you
 
@@ -453,17 +458,23 @@ original slot, and the flag-off instance group.
   velocity formula, so TAA reprojects custom draws like scene draws.
   Write `out.velocity = motion_vector(input.world)`.
 
-### 4. What is NOT supported
+### 4. Blending, and what is NOT supported
 
-- **Blending / the transparent pass.** Valid custom draws are
-  opaque-phase only, in submission order, even when the material sets
-  `blend` or alpha < 1 (`is_transparent` still reports those materials
-  transparent; the routing treats a valid custom draw as opaque and it
-  writes depth). Use `discard` for cutouts.
+- **Blending / the transparent pass (§A2-blend).** Routing follows the
+  material alone: a valid custom material that `is_transparent`
+  (`blend` set, `alpha` < 1, or tint alpha < 1) joins the transparent
+  pass — sorted back-to-front by model translation together with the
+  ordinary transparent draws, drawn after the opaque phase through the
+  custom transparent pipeline with depth writes off, so the WGSL
+  fragment alpha is the blend alpha and transparent custom draws are
+  skipped in the depth pre-pass like ordinary transparent draws. An
+  opaque custom material stays in the opaque phase (submission order,
+  depth writes on). Use `discard` for cutouts.
 - **Wind, mesh-shader and cull-indirect routing.** Custom draws skip
   those paths (direct `draw_indexed`); when any valid custom draw is
-  present the frame bypasses cull indirect records, like a transparent
-  frame (pixels unchanged, culling saving lost).
+  present — or any transparent draw — the frame bypasses cull indirect
+  records, like a transparent frame (pixels unchanged, culling saving
+  lost).
 - **Instancing.** The instanced queue ignores `custom_shader` and draws
   through the scene pipeline.
 - **Custom vertex displacement.** Depth/shadow/SSAO/DoF keep the
@@ -492,11 +503,13 @@ original slot, and the flag-off instance group.
   symbol exported from `libmain.so`; `walk: t=… grounded=true` lines in
   logcat while alive; screenshot captured).
 - Recipe 4 (custom shaders): `crates/rusty/tests/coverage_custom_shader.rs`
-  (colour/tint/model/depth, invalid-WGSL errors, unknown-handle degrade,
-  blend routing + depth pre-pass, engine lookup/replace, instanced
-  ignore, prelude-formula pin) and `examples/plugin_demo` (the plugin
-  registers `tint_stripes` in `build`; evidence `shader=tint_stripes`;
-  the cube renders striped through the custom pipeline).
+  (colour/tint/model/depth, invalid-WGSL errors, unknown-handle degrade
+  in both phases, transparent back-to-front blending + shared sort with
+  ordinary transparent draws + depth-pre-pass skip, opaque-phase
+  control, engine lookup/replace, instanced ignore, prelude-formula pin)
+  and `examples/plugin_demo` (the plugin registers `tint_stripes` in
+  `build`; evidence `shader=tint_stripes`; the cube renders striped
+  through the custom pipeline).
 
 ## Recipe 5: GPU skinning (draw the compute output directly)
 

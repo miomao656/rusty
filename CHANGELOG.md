@@ -7,6 +7,37 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **A2-blend: custom shader materials join the transparent pass** —
+  each registered custom shader now builds two pipeline variants from
+  the one module under a single wgpu error scope (a validation error in
+  either still returns `Err("custom shader '<name>': …")` and registers
+  or replaces nothing): the opaque-phase pipeline plus a transparent
+  variant mirroring `scene_transparent_pipeline` exactly (depth writes
+  off, `LessEqual`; same targets/blend/vertex layout/layout/MSAA/
+  pipeline cache), stored as `CustomShader::pipeline_transparent` and
+  rebuilt together on replace-by-name. Routing follows the material
+  alone: a valid custom draw whose material `is_transparent`
+  (`blend`/alpha<1/tint alpha<1, predicate unchanged) joins the sorted
+  transparent pass — back-to-front by model translation, shared with
+  ordinary transparent draws — through the custom transparent pipeline
+  (the WGSL fragment alpha is the blend alpha, depth writes off,
+  skipped in the depth pre-pass), while opaque custom draws stay in the
+  opaque phase exactly as before. `has_custom` and `has_transparent`
+  both keep bypassing the cull's indirect records; unknown/out-of-range
+  handles still forward (to the scene transparent pipeline when the
+  material is transparent); skinned draws still ignore custom shaders.
+  Tests: `coverage_custom_shader` 9→14 — the old
+  `custom_shader_ignores_blend_flag_for_routing` updated in place to
+  `transparent_custom_draw_is_skipped_by_the_depth_pre_pass` (SSAO
+  annulus, opaque-custom differential control), plus
+  `transparent_custom_draws_blend_back_to_front_in_any_order`,
+  `opaque_custom_material_still_renders_in_the_opaque_phase`,
+  `custom_transparent_draw_sorts_with_ordinary_transparent_draws`,
+  `unknown_custom_handle_transparent_material_still_uses_the_scene_transparent_pipeline`
+  and `invalid_shader_still_errors_and_registers_nothing`. Pixels:
+  `plugin_demo`'s `tint_stripes` is opaque and no example uses a custom
+  transparent material, so all 14 BMPs are unchanged.
+
 - **B2-skin-b: demo banners skin on the GPU when compute is available** —
   both courtyard banners now build a `GpuSkin` over their local bind pose
   (`set_rest`/`set_weights` once), register it via

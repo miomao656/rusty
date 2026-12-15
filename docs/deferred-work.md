@@ -409,10 +409,16 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   (validation error scope, replace-by-name) + `custom_shader_handle`,
   `Material::custom_shader`, opaque-phase custom pipeline routing with the
   standard bind groups; unknown handles forward to the scene pipeline; custom
-  frames bypass the cull's indirect records; blend/transparent, wind,
-  instancing and the mesh path are unsupported for custom materials (use
-  `std_vertex` so depth/SSAO/shadow stay aligned); `docs/recipes.md` Recipe 4;
-  plugin_demo renders `tint_stripes` (intentional plugin_demo.bmp change).
+  frames bypass the cull's indirect records; wind, instancing, the mesh path
+  and custom lighting are unsupported for custom materials (use `std_vertex`
+  so depth/SSAO/shadow stay aligned); `docs/recipes.md` Recipe 4; plugin_demo
+  renders `tint_stripes` (intentional plugin_demo.bmp change).
+- A2-blend custom shader transparent pass — `register_custom_shader` builds
+  `pipeline` + `pipeline_transparent` from one module; custom materials with
+  `blend`/alpha join the back-to-front transparent order (depth writes off,
+  skipped by the depth pre-pass); unknown handles still forward; tests cover
+  two-order blending, SSAO annulus, shared sort with ordinary transparent
+  draws, opaque control and invalid-shader errors.
 - A12/B11 release workflow (round 6) — `tools/package_release.sh`,
   `.github/workflows/release.yml` (tag `v*`/dispatch → linux smoke+package and
   macOS build-only archives, upload-artifact, `contents: read`, no
@@ -434,9 +440,9 @@ it when `engine.caps.compute`, CPU fallback otherwise; walk/animation keep the
 CPU reference path). Optional future lanes: a GPU particle draw path; switching
 walk/animation to the skinned draw path (deliberately CPU references today);
 shadow cascades and point-light shadows (the current ceiling is documented in
-A6 above); runtime `video.msaa`; A2 follow-ups (blending for custom
-materials, custom lighting in the prelude); a first real tag run of
-`release.yml` on GitHub.
+A6 above); runtime `video.msaa`; A2 follow-ups (custom lighting in the prelude,
+custom-shader wind/instancing); a first real tag run of `release.yml` on
+GitHub.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):

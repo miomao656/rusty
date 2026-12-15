@@ -413,28 +413,28 @@ fn unknown_custom_handle_forwards_to_the_scene_pipeline() {
     );
 }
 
-/// A faded/blended material with a valid custom handle is NOT routed to
-/// the transparent pass: `is_transparent` still reports it transparent
-/// (the predicate is unchanged), but the draw stays opaque-phase — it
-/// writes the depth resolve, so with SSAO on it darkens the wall around
-/// its footprint exactly like an opaque box (a transparent-routed draw
-/// would be skipped in the pre-pass and leave the annulus identical).
+/// A transparent material (tint alpha < 1) with a valid custom handle
+/// joins the transparent pass (§A2-blend, replacing the old A2
+/// opaque-only routing): `is_transparent` reports it transparent (the
+/// predicate is unchanged) and the draw is skipped in the depth resolve,
+/// so with SSAO on it leaves the wall around its footprint untouched —
+/// while an opaque custom ghost (differential control) writes the
+/// resolve and darkens the annulus exactly like an opaque box.
 #[test]
-fn custom_shader_ignores_blend_flag_for_routing() {
+fn transparent_custom_draw_is_skipped_by_the_depth_pre_pass() {
     let faded_custom = Material::new(TexId::Flat)
-        .tinted([1.0, 0.0, 1.0, 1.0])
-        .faded(0.3)
+        .tinted([1.0, 0.0, 1.0, 0.5])
         .custom_shader(0);
     assert!(
         is_transparent(&faded_custom),
-        "is_transparent predicate changed for a faded material"
+        "is_transparent predicate changed for a tint-alpha material"
     );
     assert!(
         is_transparent(&faded_custom.blended()),
         "is_transparent predicate changed for a blended material"
     );
 
-    fn wall_frame(with_ghost: bool) -> Vec<u8> {
+    fn wall_frame(with_ghost: bool, ghost_opaque: bool) -> Vec<u8> {
         let (w, h) = (128u32, 96u32);
         let mut renderer = offscreen_renderer(w, h);
         isolated(&mut renderer);
@@ -455,10 +455,17 @@ fn custom_shader_ignores_blend_flag_for_routing() {
             model: Mat4::IDENTITY,
         });
         if with_ghost {
+            // Opaque control: tint alpha 1 (not transparent). Transparent
+            // case: tint alpha 0.5, which the TINT_BODY fragment outputs
+            // as its blend alpha.
+            let ghost_tint = if ghost_opaque {
+                [1.0, 0.0, 1.0, 1.0]
+            } else {
+                [1.0, 0.0, 1.0, 0.5]
+            };
             let ghost_mat = renderer.add_material(
                 Material::new(TexId::Flat)
-                    .tinted([1.0, 0.0, 1.0, 1.0])
-                    .faded(0.3)
+                    .tinted(ghost_tint)
                     .custom_shader(handle),
             );
             let ghost = add_box(&mut renderer, Vec3::new(5.0, 5.0, 5.0));
@@ -472,19 +479,32 @@ fn custom_shader_ignores_blend_flag_for_routing() {
     }
 
     let (w, h) = (128u32, 96u32);
-    let wall_only = wall_frame(false);
-    let with_ghost = wall_frame(true);
+    let wall_only = wall_frame(false, false);
+    let with_ghost = wall_frame(true, false);
+    let with_opaque_ghost = wall_frame(true, true);
+    // Control: an opaque custom ghost writes the depth resolve, so it
+    // darkens the wall annulus via SSAO.
+    let control = rect_diff_count(&with_opaque_ghost, &wall_only, w, h, (34, 26), (16, 16));
+    assert!(
+        control > 0,
+        "opaque custom control box made no SSAO annulus change \
+         (test would be vacuous)"
+    );
+    // The transparent custom box blends over the wall inside its
+    // footprint...
     let footprint = rect_diff_count(&with_ghost, &wall_only, w, h, (8, 8), (0, 0));
     assert!(
         footprint > 0,
-        "the faded custom box did not render over the wall"
+        "the transparent custom box did not render over the wall"
     );
+    // ...but the wall around it is pixel-identical: skipped in the
+    // depth pre-pass, exactly like an ordinary transparent draw.
     let annulus = rect_diff_count(&with_ghost, &wall_only, w, h, (34, 26), (16, 16));
-    assert!(
-        annulus > 0,
-        "faded custom box left the SSAO wall annulus untouched: it was \
-         treated as transparent (skipped in the depth pre-pass) instead \
-         of opaque-phase"
+    assert_eq!(
+        annulus, 0,
+        "transparent custom box changed SSAO wall pixels outside its \
+         footprint: it wrote the depth resolve instead of being \
+         skipped in the pre-pass"
     );
 }
 
@@ -590,4 +610,377 @@ fn prelude_motion_vector_formula_matches_scene_shader() {
     assert!(PRELUDE.contains("fn motion_vector(world : vec3<f32>) -> vec2<f32>"));
     assert!(PRELUDE.contains("@group(2) @binding(0) var<uniform> draw_params"));
     assert!(PRELUDE.contains("@group(1) @binding(3) var<uniform> material"));
+}
+
+/// Two overlapping transparent custom draws (fragment outputs
+/// `material.tint`, tint alpha 0.5) blend back-to-front in any
+/// submission order (§A2-blend): the frames are byte-identical, the
+/// overlap shows both colours, and a near transparent custom draw does
+/// not depth-occlude the far one (depth writes are off).
+#[test]
+fn transparent_custom_draws_blend_back_to_front_in_any_order() {
+    #[derive(Clone, Copy)]
+    enum Layer {
+        NearRed,
+        FarBlue,
+    }
+
+    fn layered_frame(layers: &[Layer]) -> Vec<u8> {
+        let (w, h) = (128u32, 96u32);
+        let mut renderer = offscreen_renderer(w, h);
+        isolated(&mut renderer);
+        let handle = register(&mut renderer, "tint_blend_test", TINT_BODY);
+        let red = renderer.add_material(
+            Material::new(TexId::Flat)
+                .tinted([1.0, 0.1, 0.1, 0.5])
+                .custom_shader(handle),
+        );
+        let blue = renderer.add_material(
+            Material::new(TexId::Flat)
+                .tinted([0.1, 0.2, 1.0, 0.5])
+                .custom_shader(handle),
+        );
+        let backdrop_mat = renderer.add_material(
+            Material::new(TexId::Rock)
+                .tinted([0.08, 0.08, 0.08, 1.0])
+                .rough(0.9),
+        );
+        let mesh = add_box(&mut renderer, Vec3::new(8.0, 8.0, 8.0));
+        let backdrop = add_box(&mut renderer, Vec3::new(16.0, 16.0, 16.0));
+        let mut view = view_for(&mut renderer, w, h);
+        view.draws.push(Draw {
+            mesh: backdrop,
+            material: backdrop_mat,
+            model: Mat4::translation(Vec3::new(-30.0, 0.0, 0.0)),
+        });
+        for layer in layers {
+            let (material, x) = match layer {
+                Layer::NearRed => (red, 40.0),
+                Layer::FarBlue => (blue, 0.0),
+            };
+            view.draws.push(Draw {
+                mesh,
+                material,
+                model: Mat4::translation(Vec3::new(x, 0.0, 0.0)),
+            });
+        }
+        render(&mut renderer, &view)
+    }
+
+    let (w, h) = (128u32, 96u32);
+    let near_first = layered_frame(&[Layer::NearRed, Layer::FarBlue]);
+    let far_first = layered_frame(&[Layer::FarBlue, Layer::NearRed]);
+    assert_eq!(
+        near_first, far_first,
+        "submission order changed the transparent custom frame"
+    );
+
+    let near_only = centre_mean(&layered_frame(&[Layer::NearRed]), w, h, 4, 3);
+    let far_only = centre_mean(&layered_frame(&[Layer::FarBlue]), w, h, 4, 3);
+    let overlap = centre_mean(&far_first, w, h, 4, 3);
+    assert!(
+        near_only[0] > near_only[2] + 4.0,
+        "near-only is not red-dominant: {near_only:?}"
+    );
+    assert!(
+        far_only[2] > far_only[0] + 4.0,
+        "far-only is not blue-dominant: {far_only:?}"
+    );
+    assert!(
+        overlap[0] > far_only[0] + 6.0,
+        "near red missing from overlap: overlap {overlap:?} vs far-only {far_only:?}"
+    );
+    assert!(
+        overlap[2] > near_only[2] + 6.0,
+        "far blue missing from overlap (depth-occluded by the near \
+         transparent custom draw): overlap {overlap:?} vs near-only {near_only:?}"
+    );
+}
+
+/// An opaque custom material still renders in the opaque phase: it
+/// hides/overwrites what is behind it, and a nearer transparent custom
+/// draw blends over it (the opaque draw writes depth in the opaque
+/// phase; the transparent draw sorts after it).
+#[test]
+fn opaque_custom_material_still_renders_in_the_opaque_phase() {
+    fn hides_backdrop() -> [f32; 4] {
+        let (w, h) = (128u32, 96u32);
+        let mut renderer = offscreen_renderer(w, h);
+        isolated(&mut renderer);
+        let handle = register(&mut renderer, "magenta_opaque_phase", MAGENTA_BODY);
+        let custom_mat = renderer.add_material(
+            Material::new(TexId::Flat)
+                .tinted([1.0, 1.0, 1.0, 1.0])
+                .custom_shader(handle),
+        );
+        let backdrop_mat = renderer.add_material(
+            Material::new(TexId::Rock)
+                .tinted([0.08, 0.08, 0.08, 1.0])
+                .rough(0.9),
+        );
+        let custom_mesh = add_box(&mut renderer, Vec3::new(8.0, 8.0, 8.0));
+        let backdrop = add_box(&mut renderer, Vec3::new(16.0, 16.0, 16.0));
+        let mut view = view_for(&mut renderer, w, h);
+        view.draws.push(Draw {
+            mesh: backdrop,
+            material: backdrop_mat,
+            model: Mat4::translation(Vec3::new(-30.0, 0.0, 0.0)),
+        });
+        view.draws.push(Draw {
+            mesh: custom_mesh,
+            material: custom_mat,
+            model: Mat4::IDENTITY,
+        });
+        centre_mean(&render(&mut renderer, &view), w, h, 3, 2)
+    }
+
+    let centre = hides_backdrop();
+    assert!(
+        is_magenta(centre),
+        "opaque custom box did not hide the backdrop behind it: {centre:?}"
+    );
+
+    // Far opaque custom (green) + near transparent custom (blue),
+    // submitted near-first (the worst order for the opaque phase): the
+    // centre is the blend of the two — green and blue both well above
+    // red — not blue-over-sky and not the far green alone.
+    fn blended_centre(with_transparent: bool) -> [f32; 4] {
+        let (w, h) = (128u32, 96u32);
+        let mut renderer = offscreen_renderer(w, h);
+        isolated(&mut renderer);
+        let handle = register(&mut renderer, "tint_opaque_phase", TINT_BODY);
+        let green = renderer.add_material(
+            Material::new(TexId::Flat)
+                .tinted([0.1, 1.0, 0.2, 1.0])
+                .custom_shader(handle),
+        );
+        let blue = renderer.add_material(
+            Material::new(TexId::Flat)
+                .tinted([0.1, 0.2, 1.0, 0.5])
+                .custom_shader(handle),
+        );
+        let mesh = add_box(&mut renderer, Vec3::new(8.0, 8.0, 8.0));
+        let big_mesh = add_box(&mut renderer, Vec3::new(8.0, 12.0, 12.0));
+        let mut view = view_for(&mut renderer, w, h);
+        if with_transparent {
+            view.draws.push(Draw {
+                mesh,
+                material: blue,
+                model: Mat4::translation(Vec3::new(40.0, 0.0, 0.0)),
+            });
+        }
+        view.draws.push(Draw {
+            mesh: big_mesh,
+            material: green,
+            model: Mat4::IDENTITY,
+        });
+        centre_mean(&render(&mut renderer, &view), w, h, 3, 2)
+    }
+
+    let opaque_only = blended_centre(false);
+    assert!(
+        opaque_only[1] > opaque_only[2] + 40.0,
+        "opaque custom control is not green-dominant: {opaque_only:?}"
+    );
+    let blended = blended_centre(true);
+    assert!(
+        blended[1] > blended[0] + 30.0 && blended[2] > blended[0] + 30.0,
+        "transparent custom did not blend over the opaque custom box \
+         (phase order wrong): blended {blended:?} vs opaque-only {opaque_only:?}"
+    );
+}
+
+/// A custom transparent draw and an ordinary transparent draw share one
+/// back-to-front sort (§A2-blend): both submission orders render
+/// byte-identical frames with both colours in the overlap.
+#[test]
+fn custom_transparent_draw_sorts_with_ordinary_transparent_draws() {
+    #[derive(Clone, Copy)]
+    enum Layer {
+        CustomNearRed,
+        OrdinaryFarBlue,
+    }
+
+    fn layered_frame(layers: &[Layer]) -> Vec<u8> {
+        let (w, h) = (128u32, 96u32);
+        let mut renderer = offscreen_renderer(w, h);
+        isolated(&mut renderer);
+        let handle = register(&mut renderer, "tint_mixed_sort_test", TINT_BODY);
+        let red = renderer.add_material(
+            Material::new(TexId::Flat)
+                .tinted([1.0, 0.1, 0.1, 0.5])
+                .custom_shader(handle),
+        );
+        let blue = renderer.add_material(
+            Material::new(TexId::Rock)
+                .tinted([0.15, 0.2, 0.9, 1.0])
+                .rough(0.9)
+                .faded(0.5),
+        );
+        let backdrop_mat = renderer.add_material(
+            Material::new(TexId::Rock)
+                .tinted([0.08, 0.08, 0.08, 1.0])
+                .rough(0.9),
+        );
+        let mesh = add_box(&mut renderer, Vec3::new(8.0, 8.0, 8.0));
+        let backdrop = add_box(&mut renderer, Vec3::new(16.0, 16.0, 16.0));
+        let mut view = view_for(&mut renderer, w, h);
+        view.draws.push(Draw {
+            mesh: backdrop,
+            material: backdrop_mat,
+            model: Mat4::translation(Vec3::new(-30.0, 0.0, 0.0)),
+        });
+        for layer in layers {
+            let (material, x) = match layer {
+                Layer::CustomNearRed => (red, 40.0),
+                Layer::OrdinaryFarBlue => (blue, 0.0),
+            };
+            view.draws.push(Draw {
+                mesh,
+                material,
+                model: Mat4::translation(Vec3::new(x, 0.0, 0.0)),
+            });
+        }
+        render(&mut renderer, &view)
+    }
+
+    let (w, h) = (128u32, 96u32);
+    let custom_first = layered_frame(&[Layer::CustomNearRed, Layer::OrdinaryFarBlue]);
+    let ordinary_first = layered_frame(&[Layer::OrdinaryFarBlue, Layer::CustomNearRed]);
+    assert_eq!(
+        custom_first, ordinary_first,
+        "submission order changed the mixed transparent frame"
+    );
+
+    let near_only = centre_mean(&layered_frame(&[Layer::CustomNearRed]), w, h, 4, 3);
+    let far_only = centre_mean(&layered_frame(&[Layer::OrdinaryFarBlue]), w, h, 4, 3);
+    let overlap = centre_mean(&custom_first, w, h, 4, 3);
+    assert!(
+        overlap[0] > far_only[0] + 6.0,
+        "custom near red missing from overlap: overlap {overlap:?} vs far-only {far_only:?}"
+    );
+    assert!(
+        overlap[2] > near_only[2] + 6.0,
+        "ordinary far blue missing from overlap: overlap {overlap:?} vs near-only {near_only:?}"
+    );
+}
+
+/// An unknown custom handle on a transparent material still routes to
+/// the ordinary scene transparent pipeline (§A2-blend): byte-identical
+/// to the same material without a handle, and transparent (the far
+/// layer blends through the near one instead of being occluded).
+#[test]
+fn unknown_custom_handle_transparent_material_still_uses_the_scene_transparent_pipeline() {
+    fn frame(with_unknown_handle: bool, with_far: bool) -> Vec<u8> {
+        let (w, h) = (128u32, 96u32);
+        let mut renderer = offscreen_renderer(w, h);
+        isolated(&mut renderer);
+        let mut red_def = Material::new(TexId::Rock)
+            .tinted([0.9, 0.15, 0.1, 1.0])
+            .rough(0.9)
+            .faded(0.5);
+        if with_unknown_handle {
+            red_def = red_def.custom_shader(999);
+        }
+        let red = renderer.add_material(red_def);
+        let blue = renderer.add_material(
+            Material::new(TexId::Rock)
+                .tinted([0.15, 0.2, 0.9, 1.0])
+                .rough(0.9)
+                .faded(0.5),
+        );
+        let backdrop_mat = renderer.add_material(
+            Material::new(TexId::Rock)
+                .tinted([0.08, 0.08, 0.08, 1.0])
+                .rough(0.9),
+        );
+        let mesh = add_box(&mut renderer, Vec3::new(8.0, 8.0, 8.0));
+        let backdrop = add_box(&mut renderer, Vec3::new(16.0, 16.0, 16.0));
+        let mut view = view_for(&mut renderer, w, h);
+        view.draws.push(Draw {
+            mesh: backdrop,
+            material: backdrop_mat,
+            model: Mat4::translation(Vec3::new(-30.0, 0.0, 0.0)),
+        });
+        // Near red first: the worst order if the near layer wrote depth.
+        view.draws.push(Draw {
+            mesh,
+            material: red,
+            model: Mat4::translation(Vec3::new(40.0, 0.0, 0.0)),
+        });
+        if with_far {
+            view.draws.push(Draw {
+                mesh,
+                material: blue,
+                model: Mat4::IDENTITY,
+            });
+        }
+        render(&mut renderer, &view)
+    }
+
+    let (w, h) = (128u32, 96u32);
+    let plain = frame(false, true);
+    assert_eq!(
+        frame(true, true),
+        plain,
+        "unknown custom handle changed the transparent frame"
+    );
+    let near_only = centre_mean(&frame(false, false), w, h, 4, 3);
+    let overlap = centre_mean(&plain, w, h, 4, 3);
+    assert!(
+        overlap[2] > near_only[2] + 6.0,
+        "far blue did not blend through the near layer (not routed to \
+         the transparent pipeline): overlap {overlap:?} vs near-only {near_only:?}"
+    );
+}
+
+/// With the two-pipeline build (§A2-blend), a failed registration still
+/// registers nothing and leaves an existing same-name pair untouched:
+/// the old shader keeps rendering after a broken re-registration.
+#[test]
+fn invalid_shader_still_errors_and_registers_nothing() {
+    let (w, h) = (128u32, 96u32);
+    let mut renderer = offscreen_renderer(w, h);
+    isolated(&mut renderer);
+    let handle = register(&mut renderer, "still_valid", MAGENTA_BODY);
+    assert_eq!(handle, 0, "first registration is not handle 0");
+    let mat = renderer.add_material(
+        Material::new(TexId::Flat)
+            .tinted([1.0, 1.0, 1.0, 1.0])
+            .custom_shader(handle),
+    );
+    let mesh = add_box(&mut renderer, Vec3::new(8.0, 8.0, 8.0));
+    let mut view = view_for(&mut renderer, w, h);
+    view.draws.push(Draw {
+        mesh,
+        material: mat,
+        model: Mat4::IDENTITY,
+    });
+    let before = centre_mean(&render(&mut renderer, &view), w, h, 3, 2);
+    assert!(is_magenta(before), "valid shader not magenta: {before:?}");
+
+    let err = renderer
+        .register_custom_shader("still_valid", &custom_wgsl("this is {{{ not wgsl"))
+        .expect_err("broken re-registration must fail");
+    assert!(
+        err.contains("still_valid"),
+        "error does not name the shader: {err}"
+    );
+    let err = renderer
+        .register_custom_shader("never_registered", "definitely not wgsl {{{")
+        .expect_err("broken new registration must fail");
+    assert!(
+        err.contains("never_registered"),
+        "error does not name the shader: {err}"
+    );
+
+    assert_eq!(renderer.custom_shaders.len(), 1);
+    assert_eq!(renderer.custom_shader_handle("still_valid"), Some(0));
+    assert_eq!(renderer.custom_shader_handle("never_registered"), None);
+
+    let after = centre_mean(&render(&mut renderer, &view), w, h, 3, 2);
+    assert!(
+        is_magenta(after),
+        "failed re-registration replaced the working pipeline: {after:?}"
+    );
 }

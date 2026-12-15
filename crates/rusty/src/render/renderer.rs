@@ -52,21 +52,29 @@
 //! draw's model translation, so baked world-space meshes (identity model)
 //! sort by their distance to the origin.
 //!
-//! Custom shader materials (plan §A2): an app or plugin registers WGSL
-//! through [`Renderer::register_custom_shader`] (the source is
+//! Custom shader materials (plan §A2, transparent routing §A2-blend): an
+//! app or plugin registers WGSL through
+//! [`Renderer::register_custom_shader`] (the source is
 //! [`crate::render::custom_shader::PRELUDE`] plus the caller's entry
-//! points) and a [`Material`] selects the resulting pipeline with
-//! [`Material::custom_shader`]. A draw whose material carries a *valid*
-//! custom handle renders in the opaque phase through that pipeline (same
-//! layout/targets/depth/MSAA as the scene pipeline, group 3 flag-off,
-//! per-draw params at the draw's original slot), skipping the mesh-shader,
-//! wind and indirect-cull paths; when any valid custom draw is present the
-//! cull's indirect records are not consumed for the frame, exactly like a
-//! transparent frame (pixels unchanged, only the culling saving is lost).
-//! Custom draws are opaque-phase only: a valid custom material is never
-//! routed to the transparent pass even when [`is_transparent`] reports it
-//! transparent (`blend`/alpha<1) — blending is not supported for custom
-//! materials, and `discard` is the cutout tool. An unknown/out-of-range
+//! points) and a [`Material`] selects the resulting pipelines with
+//! [`Material::custom_shader`]. Registration builds two variants per
+//! shader — the opaque-phase pipeline and a transparent variant mirroring
+//! `scene_transparent_pipeline` (depth writes off, `LessEqual`) — and a
+//! draw whose material carries a *valid* custom handle routes by the
+//! material alone: an opaque custom draw renders in the opaque phase
+//! through the custom pipeline (same layout/targets/depth/MSAA as the
+//! scene pipeline, group 3 flag-off, per-draw params at the draw's
+//! original slot), while a transparent custom draw ([`is_transparent`]:
+//! `blend`/alpha<1/tint alpha<1) joins the sorted transparent pass —
+//! back-to-front by model translation, like ordinary transparent draws —
+//! and renders through the custom transparent pipeline with depth writes
+//! off, so the WGSL fragment alpha is the blend alpha. Both paths skip
+//! the mesh-shader, wind and indirect-cull paths; when any valid custom
+//! draw is present (or any transparent draw) the cull's indirect records
+//! are not consumed for the frame (pixels unchanged, only the culling
+//! saving is lost), and transparent custom draws are skipped in the
+//! depth pre-pass like ordinary transparent draws. `discard` remains the
+//! cutout tool. An unknown/out-of-range
 //! handle degrades to the ordinary forward path (the scene pipeline, or
 //! the transparent pass when the material is transparent without the
 //! custom handle) and does not count toward `has_custom`. The depth
@@ -223,13 +231,15 @@ pub struct Material {
     /// [`Renderer::add_material`] ignores the hookup (the flag stays off and
     /// the material renders its [`TexId`] slots).
     pub overrides: Option<OverrideSpec>,
-    /// The custom-shader pipeline this material draws through: an index
+    /// The custom-shader pipelines this material draws through: an index
     /// into [`Renderer::custom_shaders`], as returned by
     /// [`Renderer::register_custom_shader`]. `None` (the default) is the
     /// ordinary forward path. A valid handle routes the draw through the
-    /// custom pipeline in the opaque phase (never the transparent pass —
-    /// see the module doc); an unknown/out-of-range handle degrades to the
-    /// forward path. Set through [`Material::custom_shader`].
+    /// custom pipeline — the opaque variant in the opaque phase, or the
+    /// transparent variant in the sorted transparent pass when the
+    /// material [`is_transparent`] (see the module doc); an
+    /// unknown/out-of-range handle degrades to the forward path. Set
+    /// through [`Material::custom_shader`].
     pub custom_shader: Option<u32>,
 }
 
@@ -380,10 +390,12 @@ impl Material {
     /// (plan §A2): `handle` is the index [`Renderer::register_custom_shader`]
     /// returned for the shader's name (resolve a name any time with
     /// [`Renderer::custom_shader_handle`]). A valid handle routes draws
-    /// through that pipeline in the opaque phase only — `blend`/alpha<1 do
-    /// not route a custom material to the transparent pass, and the
-    /// instanced queue ignores the handle. An unknown handle degrades to
-    /// the forward (scene) pipeline.
+    /// through that pipeline — opaque materials in the opaque phase,
+    /// transparent ones (`blend`/alpha<1/tint alpha<1) in the sorted
+    /// transparent pass through the transparent variant (depth writes
+    /// off) — and the instanced queue ignores the handle. An unknown
+    /// handle degrades to the forward (scene, or scene-transparent)
+    /// pipeline.
     #[must_use]
     pub fn custom_shader(mut self, handle: u32) -> Material {
         self.custom_shader = Some(handle);
@@ -4090,24 +4102,29 @@ impl Renderer {
         ))
     }
 
-    /// Register a custom shader (plan §A2): build the pipeline for `wgsl`
-    /// — the full source, conventionally
+    /// Register a custom shader (plan §A2, §A2-blend): build the pipelines
+    /// for `wgsl` — the full source, conventionally
     /// `format!("{PRELUDE}\n{body}")` with
     /// [`crate::render::custom_shader::PRELUDE`] — with the scene
     /// pipeline's layout, vertex buffers, colour targets (colour +
-    /// velocity), depth state and MSAA, and store it under `name`.
-    /// Returns the registration index a material selects through
+    /// velocity), depth state and MSAA, and store them under `name`. Two
+    /// variants are built from the same module: the opaque-phase pipeline
+    /// and a transparent one (depth writes off, `LessEqual` compare,
+    /// mirroring `scene_transparent_pipeline`'s state exactly — same
+    /// targets/blend/vertex layout/layout/MSAA/pipeline cache). Returns
+    /// the registration index a material selects through
     /// [`Material::custom_shader`].
     ///
     /// Semantics are replace-by-name: registering an already-registered
-    /// name swaps its pipeline in place and returns the same index;
+    /// name swaps both pipelines in place and returns the same index;
     /// a new name appends. Validation runs under wgpu error scopes around
-    /// both shader-module and pipeline creation, so invalid WGSL, a
-    /// missing `vs_main`/`fs_main` entry point, or a layout mismatch
-    /// returns `Err("custom shader '<name>': <validation error>")`
-    /// instead of the uncaptured-error panic — and registers nothing: an
-    /// existing same-name pipeline is left untouched and the renderer
-    /// stays usable for the next frame.
+    /// both shader-module and pipeline creation (both variants under one
+    /// scope), so invalid WGSL, a missing `vs_main`/`fs_main` entry point,
+    /// or a layout mismatch in either variant returns
+    /// `Err("custom shader '<name>': <validation error>")` instead of the
+    /// uncaptured-error panic — and registers nothing: an existing
+    /// same-name pair is left untouched and the renderer stays usable for
+    /// the next frame.
     ///
     /// # Errors
     ///
@@ -4122,64 +4139,78 @@ impl Renderer {
         if let Some(err) = pollster::block_on(module_scope.pop()) {
             return Err(format!("custom shader '{name}': {err}"));
         }
-        let pipeline_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(&format!("custom shader '{name}'")),
-            layout: Some(&self.scene_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(vertex_layout())],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::SrcAlpha,
-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
-                            },
+        // Both variants share every state bit except depth — the same
+        // factoring as `make_scene_pipeline` in `Renderer::new`, so the
+        // transparent variant mirrors `scene_transparent_pipeline` by
+        // construction. Both are created under one error scope below: a
+        // validation error in either registers nothing.
+        let make_pipeline = |variant: &str,
+                             depth_write_enabled: bool,
+                             depth_compare: wgpu::CompareFunction|
+         -> wgpu::RenderPipeline {
+            let label = format!("custom shader '{name}' {variant}");
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(&label),
+                layout: Some(&self.scene_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(vertex_layout())],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: Some(wgpu::BlendState {
+                                color: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                                alpha: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::One,
+                                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                            }),
+                            write_mask: wgpu::ColorWrites::ALL,
                         }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rg16Float,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                ],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: self.gpu.depth_format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: self.gpu.msaa_samples,
-                mask: !0,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: self.pipeline_cache.as_ref(),
-        });
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rg16Float,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                    ],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: self.gpu.depth_format,
+                    depth_write_enabled: Some(depth_write_enabled),
+                    depth_compare: Some(depth_compare),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: self.gpu.msaa_samples,
+                    mask: !0,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: self.pipeline_cache.as_ref(),
+            })
+        };
+        let pipeline_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = make_pipeline("opaque", true, wgpu::CompareFunction::Less);
+        let pipeline_transparent =
+            make_pipeline("transparent", false, wgpu::CompareFunction::LessEqual);
         if let Some(err) = pollster::block_on(pipeline_scope.pop()) {
             return Err(format!("custom shader '{name}': {err}"));
         }
@@ -4189,12 +4220,14 @@ impl Renderer {
             .position(|shader| shader.name == name)
         {
             self.custom_shaders[idx].pipeline = pipeline;
+            self.custom_shaders[idx].pipeline_transparent = pipeline_transparent;
             return Ok(idx as u32);
         }
         self.custom_shaders
             .push(crate::render::custom_shader::CustomShader {
                 name: name.to_owned(),
                 pipeline,
+                pipeline_transparent,
             });
         Ok((self.custom_shaders.len() - 1) as u32)
     }
@@ -5350,19 +5383,20 @@ impl Renderer {
         // and cannot skip transparent slots): opaque draws fall back to
         // direct draws. Pixels are unchanged — the culling knob is a pure
         // performance feature (see the module doc). A draw whose material
-        // carries a *valid* custom-shader handle is opaque-phase only: it
-        // never joins the transparent set, even when `is_transparent`
-        // reports the material transparent, and its presence bypasses the
-        // cull's indirect records for the frame exactly like a transparent
-        // draw (`has_custom` below). An unknown handle counts as neither
-        // — the draw degrades to the ordinary forward classification.
+        // carries a *valid* custom-shader handle joins the transparent set
+        // exactly like an ordinary draw when `is_transparent` its material
+        // (it renders through the custom transparent pipeline there); an
+        // opaque valid-custom draw stays in the opaque phase. Either way
+        // its presence bypasses the cull's indirect records for the frame
+        // exactly like a transparent draw (`has_custom` below — kept
+        // alongside `has_transparent`, which a transparent custom draw
+        // also sets). An unknown handle counts as neither — the draw
+        // degrades to the ordinary forward classification.
         let (has_transparent, transparent_order, has_custom) = {
             let draw_transparent = |draw: &Draw| -> bool {
-                self.materials.get(draw.material as usize).is_some_and(|m| {
-                    is_transparent(&m.def)
-                        && (self.custom_pipeline_index(&m.def).is_none()
-                            || self.mesh_is_skinned(draw.mesh))
-                })
+                self.materials
+                    .get(draw.material as usize)
+                    .is_some_and(|m| is_transparent(&m.def))
             };
             let mut order: Vec<usize> = view
                 .draws
@@ -5667,10 +5701,10 @@ impl Renderer {
                 // surface. (The cull AABB scratch may still include them;
                 // those records go unused on this frame's direct path.)
                 if has_transparent
-                    && self.materials.get(draw.material as usize).is_some_and(|m| {
-                        is_transparent(&m.def)
-                            && (self.custom_pipeline_index(&m.def).is_none() || mesh.skinned)
-                    })
+                    && self
+                        .materials
+                        .get(draw.material as usize)
+                        .is_some_and(|m| is_transparent(&m.def))
                 {
                     continue;
                 }
@@ -5967,13 +6001,15 @@ impl Renderer {
                 // Transparent draws skip the opaque loop entirely — mesh
                 // path, wind pipeline and cull-indirect consumption included
                 // — and render in the sorted transparent phase after it.
-                // Their velocity/params slot stays keyed by `i` there, and
-                // the mesh table (built from all draws) keeps their record
-                // unused. When no transparent draw exists this never fires.
-                if has_transparent
-                    && is_transparent(&material.def)
-                    && (self.custom_pipeline_index(&material.def).is_none() || mesh.skinned)
-                {
+                // That includes transparent draws with a valid custom
+                // handle (they draw through the custom transparent pipeline
+                // there, never here, so no double draw); opaque custom
+                // draws are not transparent and fall through to the custom
+                // branch below. Their velocity/params slot stays keyed by
+                // `i` there, and the mesh table (built from all draws)
+                // keeps their record unused. When no transparent draw
+                // exists this never fires.
+                if has_transparent && is_transparent(&material.def) {
                     continue;
                 }
                 // A skinned draw goes through the skinned scene pipeline
@@ -6007,12 +6043,15 @@ impl Renderer {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                     continue;
                 }
-                // A valid custom-shader handle draws through its own
-                // pipeline, opaque-phase only: groups 0..=3 exactly as the
-                // scene pipeline binds them (globals, this material,
-                // per-draw params at the original slot `i`, flag-off
-                // instance group), mesh path/wind/cull-indirect skipped,
-                // always a direct draw. An unknown handle never reaches
+                // A valid custom-shader handle on an opaque material
+                // draws through its own pipeline here, opaque-phase:
+                // groups 0..=3 exactly as the scene pipeline binds them
+                // (globals, this material, per-draw params at the original
+                // slot `i`, flag-off instance group), mesh path/wind/
+                // cull-indirect skipped, always a direct draw. (A
+                // transparent custom draw never reaches here — the
+                // transparent skip above routed it to the transparent
+                // phase's custom variant.) An unknown handle never reaches
                 // here (`custom_pipeline_index` is `None`) and degrades to
                 // the ordinary paths below.
                 if let Some(custom_idx) = self.custom_pipeline_index(&material.def) {
@@ -6168,10 +6207,16 @@ impl Renderer {
                     // Skinned transparent draws use the skinned-layout
                     // transparent variant (same depth state); a skinned
                     // mesh whose material also carries a custom handle
-                    // reaches this phase through the partition's skinned
-                    // allowance and ignores the custom pipeline here too.
+                    // ignores the custom pipeline here too. A non-skinned
+                    // draw with a valid custom handle uses that shader's
+                    // transparent variant (depth writes off, same state as
+                    // `scene_transparent_pipeline`); an unknown handle
+                    // (`custom_pipeline_index` is `None`) degrades to the
+                    // ordinary scene transparent pipeline.
                     pass.set_pipeline(if mesh.skinned {
                         &self.scene_transparent_skinned_pipeline
+                    } else if let Some(custom_idx) = self.custom_pipeline_index(&material.def) {
+                        &self.custom_shaders[custom_idx as usize].pipeline_transparent
                     } else {
                         &self.scene_transparent_pipeline
                     });
