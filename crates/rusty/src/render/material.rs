@@ -1,7 +1,33 @@
 //! PBR material definitions with RON reflection: a name-indexed library of
 //! [`MaterialDef`]s that serialises to and from RON, so the editor can store
 //! material sets as text and reload them at runtime.
+//!
+//! The library is wired into the live renderer (plan §B6 part 2):
+//! [`MaterialDef::to_material`] maps a def onto the runtime
+//! [`Material`](crate::render::renderer::Material), and
+//! [`Engine::add_material_def`](crate::engine::Engine::add_material_def) /
+//! `add_material_library` register defs for drawing, resolving texture
+//! overrides by asset name against the engine's asset server.
+//!
+//! The mapping ([`MaterialDef::to_material`]):
+//!
+//! | `MaterialDef` field | runtime `Material` |
+//! | --- | --- |
+//! | (base texture) | [`TexId::Flat`](crate::asset::texture::TexId::Flat) — pure white, so the tint is the whole colour |
+//! | `albedo` RGBA | `tint` verbatim (colour multiply; alpha rides `tint[3]`) |
+//! | `roughness` / `metallic` | clamped to 0..1 (non-finite → 0.85 / 0.0) |
+//! | `emissive` + `emissive_strength` | absolute emissive colour × strength (`emissive_rgb` / `emissive`) |
+//! | `alpha_mode: Blend` | `blend = true` — the sorted transparent pass |
+//! | `alpha_mode: Mask` / `Opaque` | `blend = false`; Mask uses the shader's fixed 0.02 alpha-test (`MaterialDef` has no cutoff field) |
+//! | `texture` / `normal_texture` | override hookup, resolved by asset name at registration |
+//! | `uv_scale` / `uv_offset` | UV transform (plain/override branches; the terrain splat branch ignores it) |
+//!
+//! The runtime `alpha` field stays 1.0: a def's alpha channel travels in
+//! `tint[3]`, so a sub-1 albedo alpha routes any mode into the transparent
+//! pass — keep `albedo[3] = 1.0` for a fully opaque def.
 
+use crate::asset::texture::TexId;
+use crate::render::renderer::Material;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -40,6 +66,60 @@ pub struct MaterialDef {
 }
 
 impl MaterialDef {
+    /// Map this definition onto the renderer's runtime [`Material`]: the
+    /// flat white [`TexId::Flat`] base slot with the def's albedo as the
+    /// tint (RGBA — colour multiply plus alpha in `tint[3]`), roughness /
+    /// metallic clamped to 0..1, the emissive colour as the absolute
+    /// `emissive_rgb` scaled by `emissive_strength` (floored at 0), the
+    /// UV transform, `blend` for [`AlphaMode::Blend`], and the texture
+    /// override hookup for whichever of `texture` / `normal_texture` are
+    /// set. Non-finite channels degrade to the identity/default values
+    /// (tint 1.0, roughness 0.85, metallic/emissive/strength 0.0, uv
+    /// scale 1.0, uv offset 0.0) instead of poisoning the material.
+    ///
+    /// Alpha modes: `Blend` forces the transparent pass; `Mask` and
+    /// `Opaque` take the opaque path (Mask relies on the shader's fixed
+    /// 0.02 alpha-test — a def has no cutoff field). The runtime `alpha`
+    /// field stays 1.0; the def's alpha rides `tint[3]`.
+    pub fn to_material(&self) -> Material {
+        fn finite(v: f32, fallback: f32) -> f32 {
+            if v.is_finite() { v } else { fallback }
+        }
+        let tint = [
+            finite(self.albedo[0], 1.0),
+            finite(self.albedo[1], 1.0),
+            finite(self.albedo[2], 1.0),
+            finite(self.albedo[3], 1.0),
+        ];
+        let mut material = Material::new(TexId::Flat)
+            .tinted(tint)
+            .rough(finite(self.roughness, 0.85))
+            .metal(finite(self.metallic, 0.0))
+            .glow(finite(self.emissive_strength, 0.0).max(0.0))
+            .emissive_rgb([
+                finite(self.emissive[0], 0.0),
+                finite(self.emissive[1], 0.0),
+                finite(self.emissive[2], 0.0),
+            ])
+            .uv_transform(
+                [finite(self.uv_scale[0], 1.0), finite(self.uv_scale[1], 1.0)],
+                [
+                    finite(self.uv_offset[0], 0.0),
+                    finite(self.uv_offset[1], 0.0),
+                ],
+            );
+        if matches!(self.alpha_mode, AlphaMode::Blend) {
+            material = material.blended();
+        }
+        material = match (self.texture.is_some(), self.normal_texture.is_some()) {
+            (true, true) => material.override_textures(),
+            (true, false) => material.override_albedo(),
+            (false, true) => material.override_normal(),
+            (false, false) => material,
+        };
+        material
+    }
+
     /// A sensible default material: white, rough, opaque, no textures.
     pub fn new(name: &str) -> MaterialDef {
         MaterialDef {
@@ -113,6 +193,30 @@ impl MaterialLibrary {
             lib.add(def);
         }
         Ok(lib)
+    }
+
+    /// Load a library from the RON file at `path` (see [`MaterialLibrary::to_ron`]
+    /// for the format).
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming `path` when the file cannot be read or does
+    /// not parse as a material library.
+    pub fn load(path: &str) -> Result<MaterialLibrary, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read material library {path}: {e}"))?;
+        MaterialLibrary::from_ron(&text).map_err(|e| format!("material library {path}: {e}"))
+    }
+
+    /// Save the library to the RON file at `path`, overwriting any
+    /// previous file. Parent directories are not created.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming `path` when the file cannot be written.
+    pub fn save(&self, path: &str) -> Result<(), String> {
+        std::fs::write(path, self.to_ron())
+            .map_err(|e| format!("cannot write material library {path}: {e}"))
     }
 }
 

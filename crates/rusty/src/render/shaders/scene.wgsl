@@ -46,6 +46,17 @@ struct MaterialParams {
   override_flag : f32,
   pad0 : f32,
   pad1 : f32,
+  // Wind sway (enabled, amplitude, frequency, pad). Mirrors
+  // `MaterialUniform::wind` in the renderer; read by scene_wind.wgsl's
+  // vertex stage. Declared here too so both shaders share one layout
+  // byte for byte — scene.wgsl never reads it (like the pads above).
+  wind : vec4<f32>,
+  // Absolute emissive colour (rgb) plus the legacy switch (w): 1.0 keeps
+  // the albedo-tinted emissive term, 0.0 selects the absolute colour.
+  emissive_rgb : vec4<f32>,
+  // UV transform for the plain/override branches: xy scale, zw offset.
+  // The default (1, 1, 0, 0) samples exactly as before.
+  uv_transform : vec4<f32>,
 };
 
 // Terrain splat layers: the four tinted layer textures plus the uv scale
@@ -286,12 +297,16 @@ fn fs_main(input : VertexOutput) -> FragmentOutput {
   var albedo = vec4<f32>(0.0);
   // Tangent-space normal before the TBN transform below.
   var nm = vec3<f32>(0.0);
+  // Per-material UV transform, applied to the plain and override branches
+  // only — the splat branch keeps sampling with `input.uv` untouched.
+  // With the default (1, 1, 0, 0) this is exactly `input.uv`.
+  let uv = input.uv * material.uv_transform.xy + material.uv_transform.zw;
   if (material.override_flag > 0.5) {
     // Per-material override: the uploaded albedo and normal replace the
     // TexId slots; a slot the material did not override keeps its TexId
     // view through the dummy binding.
-    albedo = textureSample(override_albedo_tex, linear_sampler, input.uv) * material.tint;
-    nm = textureSample(override_normal_tex, linear_sampler, input.uv).xyz * 2.0 - vec3<f32>(1.0);
+    albedo = textureSample(override_albedo_tex, linear_sampler, uv) * material.tint;
+    nm = textureSample(override_normal_tex, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0);
   } else if (material.splat_flag > 0.5) {
     // Terrain: four layers blended by the splat weights, sampled by the
     // mesh's world-XY uv; the layer tints live in the splat block. The
@@ -308,8 +323,8 @@ fn fs_main(input : VertexOutput) -> FragmentOutput {
        + (textureSample(splat_normal_2, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0)) * w.b
        + (textureSample(splat_normal_3, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0)) * w.a;
   } else {
-    albedo = textureSample(albedo_tex, linear_sampler, input.uv) * material.tint;
-    nm = textureSample(normal_tex, linear_sampler, input.uv).xyz * 2.0 - vec3<f32>(1.0);
+    albedo = textureSample(albedo_tex, linear_sampler, uv) * material.tint;
+    nm = textureSample(normal_tex, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0);
   }
   // Per-vertex colour: white by default, so this multiply is the identity
   // for every mesh built without COLOR_0.
@@ -409,7 +424,10 @@ fn fs_main(input : VertexOutput) -> FragmentOutput {
     }
   }
 
-  radiance = radiance + albedo.rgb * material.emissive;
+  // Emissive: `emissive_rgb.w` is the legacy switch — 1.0 (the default,
+  // `rgb` = 0) makes the term exactly `albedo.rgb * emissive`; 0.0 selects
+  // the absolute colour `emissive_rgb.rgb * emissive`.
+  radiance = radiance + (albedo.rgb * material.emissive_rgb.w + material.emissive_rgb.rgb) * material.emissive;
 
   // Shadow only modulates the sun term.
   let shadow = shadow_attenuation(input.light_uv, n, input.world);

@@ -894,6 +894,34 @@ impl Engine {
             .0 as usize
     }
 
+    /// Register one [`MaterialDef`](crate::render::material::MaterialDef)
+    /// with the renderer: the def maps to a runtime material and its
+    /// `texture`/`normal_texture` names resolve against [`Engine::assets`]
+    /// (see `Renderer::add_material_def`). Returns the renderer material
+    /// index; a missing texture is an `Err` naming the def and the texture.
+    pub fn add_material_def(
+        &mut self,
+        def: &crate::render::material::MaterialDef,
+    ) -> Result<u32, String> {
+        self.renderer.add_material_def(def, &mut self.assets)
+    }
+
+    /// Register every def of a
+    /// [`MaterialLibrary`](crate::render::material::MaterialLibrary) in
+    /// library order, returning the renderer material indices in the same
+    /// order. On error the `Err` names the failing def; defs registered
+    /// before it stay registered.
+    pub fn add_material_library(
+        &mut self,
+        lib: &crate::render::material::MaterialLibrary,
+    ) -> Result<Vec<u32>, String> {
+        let mut indices = Vec::with_capacity(lib.all().len());
+        for def in lib.all() {
+            indices.push(self.add_material_def(def)?);
+        }
+        Ok(indices)
+    }
+
     /// Take the collision events from the most recent simulation step through
     /// the seam (the backend's pending list; see
     /// `PhysicsBackend::drain_collision_events`). No degrade logging: an

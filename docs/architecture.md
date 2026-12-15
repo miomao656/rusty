@@ -174,9 +174,10 @@ and tested there. Quaternions are w-first everywhere in the engine.
 
 Nothing is downloaded and nothing is committed as a binary asset.
 
-- Textures: ten seamless materials from periodic value noise, fbm, ridged noise
-  and worley, each with a height field from which a tangent-space normal map is
-  derived by central differences with wraparound.
+- Textures: ten noise-derived seamless materials (periodic value noise, fbm,
+  ridged noise and worley, each with a height field from which a tangent-space
+  normal map is derived by central differences with wraparound) plus a flat
+  white slot texture (`TexId::Flat`) that flat-colour material defs tint.
 - Font: 95 hand-authored 8x16 glyph bitmaps packed into a 128x128 atlas.
 - Sound: 24 clips synthesised at 48 kHz from oscillators, noise, one-pole
   filters, envelopes, pitch sweeps and a comb delay.

@@ -2290,13 +2290,23 @@ fn splat_default_layer_textures_match_the_procedural_path() {
 fn scene_uniform_sizes_still_match_wgsl() {
     assert_eq!(
         std::mem::size_of::<rusty::render::renderer::MaterialUniform>(),
-        64
+        96
     );
     // The wind vec4 mirrors `MaterialParams::wind` in scene.wgsl: it starts
     // right after the three pads, at byte 48.
     assert_eq!(
         std::mem::offset_of!(rusty::render::renderer::MaterialUniform, wind),
         48
+    );
+    // The B6b vec4s append after wind, mirroring `MaterialParams` in both
+    // scene shaders: emissive_rgb at 64, uv_transform at 80.
+    assert_eq!(
+        std::mem::offset_of!(rusty::render::renderer::MaterialUniform, emissive_rgb),
+        64
+    );
+    assert_eq!(
+        std::mem::offset_of!(rusty::render::renderer::MaterialUniform, uv_transform),
+        80
     );
     assert_eq!(
         std::mem::size_of::<rusty::render::renderer::SplatUniform>(),

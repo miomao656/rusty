@@ -380,12 +380,18 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   `poll_async`, `wait_async(handle, timeout)`, `async_error`; canonical cache
   spans pending/ready/failed; `texture::placeholder()`; next-frame upload proof
   in `coverage_asset_async`. Mesh/sound decode stay synchronous.
+- B6b material library wiring (round 5) — `MaterialDef::to_material` maps a RON
+  def to a runtime `Material` (`TexId::Flat` base + tint, absolute emissive
+  RGB, UV transform on plain/override branches, `AlphaMode::Blend` ⇒
+  transparent pass, `Mask` uses the shader's fixed 0.02 cutout, texture
+  overrides resolved by asset name); `MaterialLibrary::load`/`save`;
+  `Engine::add_material_def`/`add_material_library`; `MaterialUniform` grew
+  64→96 B (default identity verified byte-identical).
 
 Still open from the plan (not started; each needs its own card + verify):
-B6b `MaterialLibrary` / `AlphaMode::Blend` wiring; B2 GPU particles/skinning
-draw path (or an honest gate); A2 custom shader material seam; A6/B7 shadow
-cascades-or-delete decision + point-light shadows; A11 Android engine entry;
-A12/B11 CI release workflow.
+B2 GPU particles/skinning draw path (or an honest gate); A2 custom shader
+material seam; A6/B7 shadow cascades-or-delete decision + point-light
+shadows; A11 Android engine entry; A12/B11 CI release workflow.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):

@@ -7,6 +7,24 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **B6b: material library wired into the live renderer** (plan §B6 part 2) —
+  `MaterialDef::to_material` maps a def onto the runtime `Material` (flat
+  white `TexId::Flat` base appended last so slot indices stay stable,
+  albedo as tint, clamped roughness/metallic, absolute emissive colour ×
+  strength, UV transform, `Blend` ⇒ the sorted transparent pass, texture
+  overrides by asset name), registered through `Renderer::add_material_def`
+  (names resolve via `AssetServer::find`; missing ⇒ `Err` naming def +
+  texture) and the `Engine::add_material_def`/`add_material_library`
+  wrappers; `MaterialLibrary::load`/`save` RON file wrappers join
+  `to_ron`/`from_ron`. Runtime `Material` gains default-identity `blend`,
+  `emissive_rgb` and `uv_scale`/`uv_offset`; `MaterialUniform` grows
+  `emissive_rgb`/`uv_transform` vec4s after `wind` (64→96 bytes, every
+  earlier offset unchanged), mirrored in both scene shaders — the
+  defaults reproduce the legacy emissive/UV math bit-exactly, and all 14
+  verify BMPs stay byte-identical. Mask keeps the shader's fixed 0.02
+  alpha-test (a def has no cutoff field); a def's alpha rides `tint[3]`.
+  Tests: `coverage_material_library` 9.
+
 - **A3: async asset decode queue for file textures** (plan §A3) —
   `AssetServer::load_file_texture_async`/`load_file_image_async` register a
   slot and return a valid handle immediately (canonical-path cache, exactly

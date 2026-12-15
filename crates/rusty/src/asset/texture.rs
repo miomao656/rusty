@@ -166,6 +166,12 @@ pub enum TexId {
     Wood,
     /// Sci-fi hex/tech panel trim for ramps and platforms.
     HexPanel,
+    /// Featureless pure white: flat albedo, flat normal. The base slot
+    /// flat-colour material defs ([`crate::render::material::MaterialDef`])
+    /// map onto — their colour rides the material tint, so this slot only
+    /// has to be a neutral white multiplier. Appended last so the existing
+    /// variant indices (the renderer's material slot space) stay stable.
+    Flat,
 }
 
 impl TexId {
@@ -181,6 +187,7 @@ impl TexId {
         TexId::Grate,
         TexId::Wood,
         TexId::HexPanel,
+        TexId::Flat,
     ];
 
     /// Short stable name, e.g. `"concrete_wall"` — used for filenames and logs.
@@ -196,6 +203,7 @@ impl TexId {
             TexId::Grate => "grate",
             TexId::Wood => "wood",
             TexId::HexPanel => "hex_panel",
+            TexId::Flat => "flat",
         }
     }
 
@@ -212,6 +220,9 @@ impl TexId {
             TexId::Grate => 64.0,
             TexId::Wood => 128.0,
             TexId::HexPanel => 96.0,
+            // Unused for colour (the texture is constant) but kept positive
+            // and in family with the other ids.
+            TexId::Flat => 128.0,
         }
     }
 }
@@ -497,6 +508,13 @@ fn shade(id: TexId, u: f32, v: f32) -> ([f32; 4], f32) {
             let h = (0.45 + bevel * 0.3 - trim * 0.15 + (n - 0.5) * 0.05).clamp(0.0, 1.0);
             ([r, g, b, 255.0], h)
         }
+        TexId::Flat => {
+            // Pure white albedo at a constant height: the derived normal is
+            // the flat (0, 0, 1) normal everywhere, and every texel is
+            // opaque white, so a flat-colour material's tint is the whole
+            // colour story.
+            ([255.0, 255.0, 255.0, 255.0], 0.5)
+        }
     }
 }
 
@@ -726,7 +744,8 @@ mod tests {
     }
 
     /// 4. Normal maps: every texel has `b >= 100`; the mean of
-    ///    `|r-128| + |g-128|` is > 4 for every id except `Sand` (> 1).
+    ///    `|r-128| + |g-128|` is > 4 for every id except `Sand` and `Flat`
+    ///    (> 1 — both are near-flat by construction).
     #[test]
     fn normal_maps() {
         for &id in TexId::ALL {
@@ -738,7 +757,14 @@ mod tests {
                 sum += (n.rgba[i + 1] as i64 - 128).unsigned_abs() as f64;
             }
             let mean = sum / (n.rgba.len() / 4) as f64;
-            let min = if id == TexId::Sand { 1.0 } else { 4.0 };
+            // `Sand` ripples only faintly; `Flat`'s height is constant, so
+            // its derived normal is the flat normal (127, 127, 255 after the
+            // 0..255 quantisation) and the deviation is ~2 by construction.
+            let min = if matches!(id, TexId::Sand | TexId::Flat) {
+                1.0
+            } else {
+                4.0
+            };
             assert!(mean > min, "{} normal map too flat: {mean}", id.name());
         }
     }
@@ -783,11 +809,13 @@ mod tests {
         }
     }
 
-    /// 7. `TexId::ALL` contains exactly 10 entries and `name()` values
-    ///    are unique.
+    /// 7. `TexId::ALL` contains exactly 11 entries (the ten noise-derived
+    ///    materials plus `Flat`, appended last) and `name()` values are
+    ///    unique.
     #[test]
     fn tex_id_list() {
-        assert_eq!(TexId::ALL.len(), 10);
+        assert_eq!(TexId::ALL.len(), 11);
+        assert_eq!(TexId::ALL.last(), Some(&TexId::Flat));
         let mut names: Vec<&str> = TexId::ALL.iter().map(|id| id.name()).collect();
         let before = names.len();
         names.sort_unstable();

@@ -42,6 +42,7 @@
 //!
 //! The HUD is drawn afterwards by [`crate::render::overlay`].
 
+use crate::asset::server::{AssetServer, TextureHandle};
 use crate::asset::texture::{TexId, TextureData};
 use crate::engine::Capabilities;
 use crate::math::{Aabb, Mat4, Vec2, Vec3};
@@ -49,6 +50,7 @@ use crate::render::backend::{Camera, Gpu};
 use crate::render::cull::{self, MAX_CULL_DRAWS, world_bounds};
 use crate::render::gpu_rt;
 use crate::render::lightgrid::{self, ClusterLightParams, MAX_CLUSTERED_LIGHTS};
+use crate::render::material::MaterialDef;
 use crate::render::mesh::{GpuMesh, Vertex, vertex_layout};
 use crate::render::meshpass::{self, MeshDrawRecord};
 use crate::render::post::taa_jitter_offset;
@@ -129,6 +131,29 @@ pub struct Material {
     /// flag-off branch leaves the vertex path byte-identical. Set through
     /// [`Material::wind`].
     pub wind: [f32; 4],
+    /// Force the transparent pass: with `blend` on the material draws in
+    /// the sorted transparent set even when `alpha` and `tint[3]` are both
+    /// 1.0 (see [`is_transparent`]). The blend still uses the shader's
+    /// computed alpha (`albedo.a * alpha`), so `blend` routes the pass —
+    /// it does not invent opacity. Set through [`Material::blended`];
+    /// `false` (the default) leaves every existing material's pass
+    /// assignment unchanged.
+    pub blend: bool,
+    /// Absolute emissive colour: `Some(rgb)` makes the shader add
+    /// `rgb * emissive` instead of the legacy albedo-tinted
+    /// `albedo.rgb * emissive`. `None` (the default) is the legacy path,
+    /// so every existing material's emissive term is unchanged. Set
+    /// through [`Material::emissive_rgb`]; the scalar `emissive` field
+    /// stays the strength multiplier either way.
+    pub emissive_rgb: Option<[f32; 3]>,
+    /// UV transform scale, uploaded to [`MaterialUniform::uv_transform`]
+    /// and applied to the plain/override texture branches only (the splat
+    /// branch keeps its own sampling untouched). `[1.0, 1.0]` (the
+    /// default) is the identity. Set through
+    /// [`Material::uv_transform`].
+    pub uv_scale: [f32; 2],
+    /// UV transform offset; `[0.0, 0.0]` (the default) is the identity.
+    pub uv_offset: [f32; 2],
     /// The per-material texture override hookup: which slots the material
     /// replaces with uploaded bytes. Set through [`Material::override_textures`],
     /// [`Material::override_albedo`] or [`Material::override_normal`] and
@@ -161,6 +186,10 @@ impl Material {
             alpha: 1.0,
             splat: None,
             wind: [0.0; 4],
+            blend: false,
+            emissive_rgb: None,
+            uv_scale: [1.0, 1.0],
+            uv_offset: [0.0, 0.0],
             overrides: None,
         }
     }
@@ -249,12 +278,43 @@ impl Material {
         });
         self
     }
+
+    /// Force this material into the transparent pass (see
+    /// [`Material::blend`]): it sorts back-to-front with the other
+    /// transparent draws even at full `alpha`/`tint[3]`.
+    #[must_use]
+    pub fn blended(mut self) -> Material {
+        self.blend = true;
+        self
+    }
+
+    /// Give this material an absolute emissive colour: the shader adds
+    /// `rgb * emissive` (the [`Material::glow`] scalar stays the
+    /// strength) instead of tinting the glow by the albedo.
+    #[must_use]
+    pub fn emissive_rgb(mut self, rgb: [f32; 3]) -> Material {
+        self.emissive_rgb = Some(rgb);
+        self
+    }
+
+    /// Scale and offset this material's texture UVs (plain and override
+    /// branches; the terrain splat branch ignores the transform).
+    #[must_use]
+    pub fn uv_transform(mut self, scale: [f32; 2], offset: [f32; 2]) -> Material {
+        self.uv_scale = scale;
+        self.uv_offset = offset;
+        self
+    }
 }
 
-/// Whether a material renders in the transparent pass: its multiplied alpha
-/// (`alpha` field, set through [`Material::faded`]) or its tint alpha is below
-/// 1.0. Transparent draws are sorted back-to-front and drawn after the opaque
-/// pass with no depth writes (see the module doc).
+/// Whether a material renders in the transparent pass: its `blend` flag is
+/// set ([`Material::blended`]), its multiplied alpha (`alpha` field, set
+/// through [`Material::faded`]) is below 1.0, or its tint alpha is below
+/// 1.0. `blend` forces the pass even when both alphas are 1.0 — the colour
+/// alpha still comes from `tint[3]`/texture, so `blend` alone changes
+/// pass assignment and depth writes, not the blended result at full
+/// alpha. Transparent draws are sorted back-to-front and drawn after the
+/// opaque pass with no depth writes (see the module doc).
 ///
 /// Recorded limitation: the alpha inside the albedo *texture* is not known on
 /// the CPU, so a textured material whose texels carry alpha < 1.0 but whose
@@ -264,7 +324,7 @@ impl Material {
 /// what the sorted transparent pass covers.
 #[must_use]
 pub fn is_transparent(material: &Material) -> bool {
-    material.alpha < 1.0 || material.tint[3] < 1.0
+    material.blend || material.alpha < 1.0 || material.tint[3] < 1.0
 }
 
 /// GPU-side material: uploaded textures plus the parameter buffer.
@@ -372,6 +432,14 @@ pub struct LightBlockUniform {
 /// [`Renderer::add_material_override`] with at least one overridden slot;
 /// the WGSL override branch reads the dedicated bindings only while it is
 /// on.
+///
+/// `emissive_rgb` carries the absolute emissive colour in xyz with the
+/// legacy switch in w: 1.0 keeps the albedo-tinted emissive term
+/// (`Material::emissive_rgb` is `None`), 0.0 selects the absolute colour.
+/// `uv_transform` is `(scale.x, scale.y, offset.x, offset.y)` for the
+/// plain/override sampling branches. Both fields append after `wind`, so
+/// every earlier offset — and the pre-existing shader reads — is
+/// unchanged.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct MaterialUniform {
@@ -382,6 +450,43 @@ pub struct MaterialUniform {
     pub _pad: [f32; 2],
     /// Wind sway `(enabled, amplitude, frequency, pad)`; zero is off.
     pub wind: [f32; 4],
+    /// Absolute emissive colour `(r, g, b, legacy_switch)`; the switch is
+    /// 1.0 for the albedo-tinted legacy path, 0.0 for absolute colour.
+    pub emissive_rgb: [f32; 4],
+    /// UV transform `(scale.x, scale.y, offset.x, offset.y)`; identity is
+    /// `(1.0, 1.0, 0.0, 0.0)`.
+    pub uv_transform: [f32; 4],
+}
+
+impl MaterialUniform {
+    /// The uniform block for `def` with the registration's pass flags: the
+    /// single construction site every material upload goes through, so the
+    /// emissive/UV encoding (`Option` → `w` switch, identity defaults)
+    /// cannot drift between registration paths.
+    fn from_material(def: &Material, splat_flag: f32, override_flag: f32) -> MaterialUniform {
+        // `None` encodes (black, w = 1.0): `albedo.rgb * 1.0 + 0.0` is the
+        // legacy term bit-exactly. `Some(rgb)` encodes (rgb, w = 0.0): the
+        // term is `rgb * emissive`.
+        let emissive_rgb = match def.emissive_rgb {
+            Some(c) => [c[0], c[1], c[2], 0.0],
+            None => [0.0, 0.0, 0.0, 1.0],
+        };
+        MaterialUniform {
+            tint: def.tint,
+            params: [def.roughness, def.metallic, def.emissive, def.alpha],
+            splat_flag,
+            override_flag,
+            _pad: [0.0; 2],
+            wind: def.wind,
+            emissive_rgb,
+            uv_transform: [
+                def.uv_scale[0],
+                def.uv_scale[1],
+                def.uv_offset[0],
+                def.uv_offset[1],
+            ],
+        }
+    }
 }
 
 /// Splat layer block, mirrored in WGSL: the four layer tints plus the layer
@@ -1347,14 +1452,7 @@ impl Renderer {
                 &normal.rgba,
                 &format!("{}_normal", id.name()),
             );
-            let params = MaterialUniform {
-                tint: [1.0, 1.0, 1.0, 1.0],
-                params: [0.85, 0.0, 0.0, 1.0],
-                splat_flag: 0.0,
-                override_flag: 0.0,
-                _pad: [0.0; 2],
-                wind: [0.0; 4],
-            };
+            let params = MaterialUniform::from_material(&Material::new(*id), 0.0, 0.0);
             let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("material params"),
                 contents: bytemuck::bytes_of(&params),
@@ -3432,14 +3530,7 @@ impl Renderer {
             return idx as u32;
         }
         let device = &self.gpu.device;
-        let params = MaterialUniform {
-            tint: def.tint,
-            params: [def.roughness, def.metallic, def.emissive, def.alpha],
-            splat_flag: 0.0,
-            override_flag: 0.0,
-            _pad: [0.0; 2],
-            wind: def.wind,
-        };
+        let params = MaterialUniform::from_material(&def, 0.0, 0.0);
         let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material params"),
             contents: bytemuck::bytes_of(&params),
@@ -3476,23 +3567,21 @@ impl Renderer {
         let Some(m) = self.materials.get_mut(index as usize) else {
             return;
         };
-        let params = MaterialUniform {
-            tint: def.tint,
-            params: [def.roughness, def.metallic, def.emissive, def.alpha],
-            splat_flag: if def.splat.is_some() { 1.0 } else { 0.0 },
-            // The override flag follows the def only while the slot really
-            // carries uploaded views; a plain def on an override slot keeps
-            // the slot's uploaded textures sampled (the flag stays on).
-            override_flag: if def.overrides.is_some()
-                && (m.override_albedo_view.is_some() || m.override_normal_view.is_some())
-            {
-                1.0
-            } else {
-                0.0
-            },
-            _pad: [0.0; 2],
-            wind: def.wind,
+        // The override flag follows the def only while the slot really
+        // carries uploaded views; a plain def on an override slot keeps
+        // the slot's uploaded textures sampled (the flag stays on).
+        let override_flag = if def.overrides.is_some()
+            && (m.override_albedo_view.is_some() || m.override_normal_view.is_some())
+        {
+            1.0
+        } else {
+            0.0
         };
+        let params = MaterialUniform::from_material(
+            &def,
+            if def.splat.is_some() { 1.0 } else { 0.0 },
+            override_flag,
+        );
         self.gpu
             .queue
             .write_buffer(&m.params, 0, bytemuck::bytes_of(&params));
@@ -3548,17 +3637,10 @@ impl Renderer {
                 splat_normal_overrides[i] = Some(view);
             }
         }
-        let params = MaterialUniform {
-            tint: def.tint,
-            params: [def.roughness, def.metallic, def.emissive, def.alpha],
-            splat_flag: 1.0,
-            // A splat material never carries an override hookup: the splat
-            // path owns the albedo/normal slots, so the override flag stays
-            // off even if the def set one.
-            override_flag: 0.0,
-            _pad: [0.0; 2],
-            wind: def.wind,
-        };
+        // A splat material never carries an override hookup: the splat
+        // path owns the albedo/normal slots, so the override flag stays
+        // off even if the def set one.
+        let params = MaterialUniform::from_material(&def, 1.0, 0.0);
         let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material params"),
             contents: bytemuck::bytes_of(&params),
@@ -3627,14 +3709,7 @@ impl Renderer {
         } else {
             0.0
         };
-        let params = MaterialUniform {
-            tint: def.tint,
-            params: [def.roughness, def.metallic, def.emissive, def.alpha],
-            splat_flag: 0.0,
-            override_flag: flag,
-            _pad: [0.0; 2],
-            wind: def.wind,
-        };
+        let params = MaterialUniform::from_material(&def, 0.0, flag);
         let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material params"),
             contents: bytemuck::bytes_of(&params),
@@ -3664,6 +3739,86 @@ impl Renderer {
         let bind_group = self.material_bind_group(&self.materials[idx as usize]);
         self.materials[idx as usize].bind_group = Some(bind_group);
         idx
+    }
+
+    /// Register a [`MaterialDef`] — the RON library's runtime bridge: maps
+    /// the def to a [`Material`] ([`MaterialDef::to_material`]) and
+    /// resolves its `texture`/`normal_texture` names against `assets`
+    /// (the first slot registered under each name, via
+    /// [`AssetServer::find`]). A def with no texture overrides registers
+    /// through [`Self::add_material`]; a def with overrides uploads the
+    /// resolved pixels through [`Self::add_material_override`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the material def and the texture when a
+    /// named texture is not registered in `assets`, or its pixels cannot
+    /// be produced (e.g. a PNG that has gone missing). Nothing is
+    /// registered on the error path.
+    pub fn add_material_def(
+        &mut self,
+        def: &MaterialDef,
+        assets: &mut AssetServer,
+    ) -> Result<u32, String> {
+        let material = def.to_material();
+        if def.texture.is_none() && def.normal_texture.is_none() {
+            return Ok(self.add_material(material));
+        }
+        // Resolve the names first: a missing name errors before any pixel
+        // fetch or registration.
+        let albedo_handle = match &def.texture {
+            Some(name) => Some(assets.find(name).ok_or_else(|| {
+                format!(
+                    "material '{}': albedo texture '{name}' is not registered in the asset server",
+                    def.name
+                )
+            })?),
+            None => None,
+        };
+        let normal_handle = match &def.normal_texture {
+            Some(name) => Some(assets.find(name).ok_or_else(|| {
+                format!(
+                    "material '{}': normal texture '{name}' is not registered in the asset server",
+                    def.name
+                )
+            })?),
+            None => None,
+        };
+        // Copy the pixels out: `texture()` takes `&mut` (lazy generation),
+        // so two slots cannot hold live borrows at once. Registration-time
+        // copy only — the uploaded GPU texture owns its bytes after this.
+        let fetch = |assets: &mut AssetServer, handle: Option<TextureHandle>| {
+            handle.and_then(|h| {
+                assets
+                    .texture(h)
+                    .map(|d| (d.rgba.clone(), d.width, d.height))
+            })
+        };
+        let albedo_pixels = fetch(assets, albedo_handle);
+        let normal_pixels = fetch(assets, normal_handle);
+        if def.texture.is_some() && albedo_pixels.is_none() {
+            return Err(format!(
+                "material '{}': albedo texture '{}' has no pixels",
+                def.name,
+                def.texture.as_deref().unwrap_or_default()
+            ));
+        }
+        if def.normal_texture.is_some() && normal_pixels.is_none() {
+            return Err(format!(
+                "material '{}': normal texture '{}' has no pixels",
+                def.name,
+                def.normal_texture.as_deref().unwrap_or_default()
+            ));
+        }
+        Ok(self.add_material_override(
+            material,
+            albedo_pixels
+                .as_ref()
+                .map(|(rgba, w, h)| (rgba.as_slice(), *w, *h)),
+            normal_pixels
+                .as_ref()
+                .map(|(rgba, w, h)| (rgba.as_slice(), *w, *h)),
+        ))
     }
 
     /// Build one material bind group. A splat material binds its four layer
@@ -6256,9 +6411,10 @@ mod tests {
         assert_eq!(std::mem::size_of::<CameraUniform>(), 336);
         assert_eq!(std::mem::size_of::<LightBlockUniform>(), 64 + 16 * 32);
         // tint vec4 + roughness/metallic/emissive/alpha + splat_flag +
-        // override_flag + 2 pads + wind vec4 (the vegetation wind hook;
-        // 64 bytes, 16-aligned).
-        assert_eq!(std::mem::size_of::<MaterialUniform>(), 64);
+        // override_flag + 2 pads + wind vec4 (the vegetation wind hook) +
+        // emissive_rgb vec4 + uv_transform vec4 (96 bytes, 16-aligned;
+        // the two appended vec4s keep every earlier offset stable).
+        assert_eq!(std::mem::size_of::<MaterialUniform>(), 96);
         // Four tint vec4s + uv_scale + 3 pads.
         assert_eq!(std::mem::size_of::<SplatUniform>(), 80);
         // mat4 + camera, sun, fog, time_res, zenith, horizon, ground,
