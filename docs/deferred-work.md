@@ -426,8 +426,10 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   are unsupported for custom materials (use `std_vertex` — or `std_vertex_wind`
   for the opt-in sway — so depth/SSAO/shadow stay aligned); lighting comes
   from the shared `shade_lit` helper (A2-lighting); wind from
-  `wind_displace`/`std_vertex_wind` (A2-wind); `docs/recipes.md` Recipe 4;
-  plugin_demo
+  `wind_displace`/`std_vertex_wind` (A2-wind); textures from
+  `PRELUDE_TEXTURED`'s group-1 bindings + `material_uv`/`material_albedo`/
+  `material_normal` (A2-textures; splat layers stay unexposed); `docs/recipes.md`
+  Recipe 4; plugin_demo
   renders `tint_stripes` (intentional plugin_demo.bmp change).
 - B2-skin-c walk + animation — both examples choose the GPU skinning draw
   path when `engine.caps.compute` (bind-local rest vertices, weights from the
@@ -462,6 +464,13 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   the standard material; the tint+geometric-normal pattern differs only by the
   Flat normal map's TBN (measured max 20/255, mean 1.56). Tests in
   `coverage_custom_shader_lit.rs`.
+- A2-textures textured custom shaders — `PRELUDE_TEXTURED` (PRELUDE + group-1
+  albedo/normal/sampler/override bindings + `material_uv`/`material_albedo`/
+  `material_normal`, override-aware, `material.tint` applied; splat unexposed);
+  a textured lit custom shader matches the standard textured material
+  bit-identically (Sand, uv transform, per-material override all 0 differing
+  bytes; wrong-uv/flat/plain controls differ); `PRELUDE` bytes unchanged
+  (plugin_demo untouched). Tests in `coverage_custom_shader_textures.rs`.
 - A2-wind custom shader wind — the sway formula moved into the shared chunk
   (`wind_displace(world, wind)`), `scene_wind.wgsl` calls it (pixel-identical:
   14/14 BMPs), and the prelude gains `std_vertex_wind(inst, input)` so a custom
@@ -521,9 +530,9 @@ B2-part-b. `compute_only()` was removed — both GPU
 compute features now have frame paths; the demo's embers and banners draw
 through them on compute-capable devices (CPU fallbacks documented). Optional
 future lanes: shadow cascades and point-light shadows (the current ceiling is
-documented in A6 above); A2 follow-ups (custom-shader instancing, custom
-material texture bindings beyond the documented group-1 slots); the first real
-tag run of `release.yml` on GitHub.
+documented in A6 above); A2 follow-ups (custom-shader instancing); the first real
+tag run of `release.yml` on GitHub (first dispatch 2026-12-15; see
+`docs/platforms.md`).
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):

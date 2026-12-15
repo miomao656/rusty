@@ -10,7 +10,8 @@ compile checks and exercised on a device run instead (see the recorded
 device note in Recipe 3). A fourth covers custom shader materials,
 proven by `crates/rusty/tests/coverage_custom_shader.rs`,
 `crates/rusty/tests/coverage_custom_shader_lit.rs`,
-`crates/rusty/tests/coverage_custom_shader_wind.rs` and the
+`crates/rusty/tests/coverage_custom_shader_wind.rs`,
+`crates/rusty/tests/coverage_custom_shader_textures.rs` and the
 `plugin_demo` example.
 
 - **A gameplay loop** — input → scheduled system → physics body → sensor
@@ -22,11 +23,14 @@ proven by `crates/rusty/tests/coverage_custom_shader.rs`,
 - **Running on Android** — the engine builds the event loop
   (`rusty::platform`); the app cdylib only exports `android_main`.
 - **Custom shader materials** — register WGSL built on
-  `render::custom_shader::PRELUDE`; a `Material` selects the pipeline by
+  `render::custom_shader::PRELUDE` (unlit) or `PRELUDE_TEXTURED`
+  (textured: `material_albedo`/`material_normal` helpers bit-identical
+  to the standard material); a `Material` selects the pipeline by
   handle; invalid/unknown shaders degrade to the forward path; wind is
   opt-in in-shader (`std_vertex_wind`). Proven by
   `coverage_custom_shader.rs`, `coverage_custom_shader_lit.rs`,
-  `coverage_custom_shader_wind.rs` and
+  `coverage_custom_shader_wind.rs`,
+  `coverage_custom_shader_textures.rs` and
   `examples/plugin_demo`.
 - **GPU skinning** — pose a mesh on the GPU (`GpuSkin`) and draw its
   compute output directly, with no CPU readback. Proven by
@@ -609,6 +613,64 @@ params at the draw's original slot, and the flag-off instance group.
   applying TBN yourself reproduces the standard frame bit-identically
   (also proven there).
 
+  **Textured pattern** — start from
+  `rusty::render::custom_shader::PRELUDE_TEXTURED` instead of `PRELUDE`:
+  it is `PRELUDE` plus the group-1 texture bindings (albedo 0, normal
+  1, sampler 2, override albedo/normal 14/15) and three helpers that
+  reproduce `scene.wgsl`'s plain/override sampling exactly:
+  `material_uv(uv)` applies the material's `uv_transform`;
+  `material_albedo(uv)` is the override-aware sample `* material.tint`
+  (the per-vertex colour multiply stays at the call site, as in the
+  scene shader); `material_normal(uv)` is the override-aware
+  tangent-space normal *before* TBN. The names `albedo_tex`,
+  `normal_tex`, `linear_sampler`, `override_albedo_tex`,
+  `override_normal_tex`, `material_uv`, `material_albedo` and
+  `material_normal` are reserved in a `PRELUDE_TEXTURED` shader — do not
+  redeclare them (registration fails instead of shadowing). Registration
+  is the same one call, with the textured prelude:
+
+  ```rust
+  use rusty::render::custom_shader::PRELUDE_TEXTURED;
+
+  let _ = app.engine.register_custom_shader(
+      "textured_lit", &format!("{PRELUDE_TEXTURED}\n{BODY}"));
+  ```
+
+  ```wgsl
+  @vertex fn vs_main(@builtin(instance_index) inst: u32, input: VertexInput) -> VertexOutput {
+    return std_vertex(inst, input);
+  }
+
+  @fragment fn fs_main(input: VertexOutput) -> FragmentOutput {
+    var albedo = material_albedo(input.uv);
+    var nm = material_normal(input.uv);
+    albedo *= input.color;
+    if albedo.a * material.alpha < 0.02 { discard; }
+    var n = normalize(input.normal);
+    let t = normalize(input.tangent - n * dot(n, input.tangent));
+    let b = cross(n, t);
+    let tbn = mat3x3<f32>(t, b, n);
+    n = normalize(tbn * nm);
+    let color = shade_lit(albedo, input.world, n, input.light_uv,
+        material.roughness, material.metallic,
+        (albedo.rgb * material.emissive_rgb.w + material.emissive_rgb.rgb) * material.emissive);
+    var velocity = motion_vector(input.world);
+    return FragmentOutput(vec4<f32>(color, albedo.a * material.alpha), velocity);
+  }
+  ```
+
+  With that fragment head a textured custom material renders
+  bit-identically to the standard material on the same `Material`
+  (proven in `coverage_custom_shader_textures` on a real `TexId::Sand`
+  albedo — including a non-identity `uv_transform` and per-material
+  texture overrides registered through `add_material_override`, both
+  inherited through the helpers). The helpers take the raw
+  interpolated UV and apply the transform themselves; call them from
+  the fragment stage. The terrain splat slots (group 1, bindings
+  4..=13) are *not* exposed by `PRELUDE_TEXTURED` and the splat branch
+  is not reproduced: splat materials keep the standard pipeline (or
+  use `PRELUDE` and declare the slots yourself if truly needed).
+
 ### 4. Blending, and what is NOT supported
 
 - **Blending / the transparent pass (§A2-blend).** Routing follows the
@@ -648,16 +710,20 @@ params at the draw's original slot, and the flag-off instance group.
   come from the shared chunk. What is *not* supported: lights of your
   own beyond the engine's scene lights (no extra shadow-casting lights,
   no per-material light lists), and the mesh/instancing paths
-  (above; wind is opt-in in-shader, also above). The prelude declares
-  no texture bindings of its own, but the
+  (above; wind is opt-in in-shader, also above). Textures (§3): the
+  base `PRELUDE` declares no texture bindings of its own, but the
   material group's texture slots are bound by the pipeline layout, so a
   custom shader may declare its own —
   `@group(1) @binding(0) var albedo_tex : texture_2d<f32>;`,
   `@group(1) @binding(1) var normal_tex : texture_2d<f32>;`,
   `@group(1) @binding(2) var linear_sampler : sampler;` — and sample its
   albedo/normal there (apply any normal map/TBN yourself, then pass the
-  result as `shade_lit`'s `normal`). Splat/override sampling of the
-  standard path is not reproduced for custom draws.
+  result as `shade_lit`'s `normal`). `PRELUDE_TEXTURED` spells that out
+  for the standard path: override-aware albedo/normal sampling with the
+  material's uv transform and tint, bit-identical to the standard
+  material (the textured pattern in §3). What is still not reproduced:
+  the terrain splat branch (slots 4..=13 stay unexposed), plus the
+  instancing and mesh paths above.
 
 ## What proves it
 
@@ -681,8 +747,15 @@ params at the draw's original slot, and the flag-off instance group.
   (colour/tint/model/depth, invalid-WGSL errors, unknown-handle degrade
   in both phases, transparent back-to-front blending + shared sort with
   ordinary transparent draws + depth-pre-pass skip, opaque-phase
-  control, engine lookup/replace, instanced ignore, prelude-formula pin)
-  and `examples/plugin_demo` (the plugin registers `tint_stripes` in
+  control, engine lookup/replace, instanced ignore, prelude-formula pin),
+  `coverage_custom_shader_lit.rs` (exact plain-branch lit reproduction
+  bit-identical + measured bounds for the simple pattern),
+  `coverage_custom_shader_wind.rs` (wind opt-in bit-identical), and
+  `coverage_custom_shader_textures.rs` (`PRELUDE_TEXTURED` textured lit
+  bit-identical on a real albedo texture, uv-transform and
+  per-material-override variants, prelude opt-in pin, reserved-name
+  rejection, `PRELUDE`-only contract); plus `examples/plugin_demo`
+  (the plugin registers `tint_stripes` in
   `build`; evidence `shader=tint_stripes`; the cube renders striped
   through the custom pipeline).
 

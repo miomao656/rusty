@@ -50,10 +50,16 @@
 //! `scene_wind.wgsl` assemble from), so a custom fragment shader can be
 //! lit exactly like a standard material by calling `shade_lit` over
 //! `camera`, `material`, `draw_params` and the interpolated vertex output
-//! — or stay unlit/custom. The prelude declares no texture bindings of
-//! its own, but a custom shader may declare the material group's albedo
-//! /normal/sampler slots itself (group 1, bindings 0/1/2 — the scene
-//! pipeline layout binds them). Wind is opt-in (A2-wind): routing keeps
+//! — or stay unlit/custom. The base prelude declares no texture bindings
+//! of its own, but a custom shader may declare the material group's
+//! albedo/normal/sampler slots itself (group 1, bindings 0/1/2 — the
+//! scene pipeline layout binds them); [`PRELUDE_TEXTURED`] instead
+//! appends those bindings (plus the per-material override slots 14/15)
+//! and the `material_uv`/`material_albedo`/`material_normal` helpers
+//! that reproduce `scene.wgsl`'s plain/override sampling exactly, so a
+//! textured lit custom shader matches the standard textured material
+//! bit-identically (the splat branch stays unexposed — see the const's
+//! docs). Wind is opt-in (A2-wind): routing keeps
 //! a custom material on the custom pipeline even when
 //! [`Material::wind`](super::renderer::Material::wind) is set, so the
 //! shader applies the sway itself by calling `std_vertex_wind` instead
@@ -83,50 +89,11 @@ pub struct CustomShader {
     pub pipeline_transparent: wgpu::RenderPipeline,
 }
 
-/// The WGSL contract every custom shader starts from: the shared
-/// scene-lighting chunk (`shaders/scene_lighting.wgsl` — group-0 structs
-/// and bindings 0..=10, `shadow_attenuation`/`fog_amount`/`screen_uv`,
-/// `wind_displace` (the shared wind sway) and
-/// `shade_lit`, the exact lit-fragment calculation the scene pass runs),
-/// followed by the remaining uniform blocks and vertex/fragment
-/// interfaces of `shaders/scene.wgsl`, copied field for field so layouts
-/// agree byte for byte, plus the helpers a custom entry point is
-/// expected to use — `std_vertex` (the engine's standard vertex path:
-/// instance/draw-model transform, clip position, shadow-map light UV,
-/// uv/colour passthrough), `std_vertex_wind` (the same path plus the
-/// shared chunk's `wind_displace` sway gated on `material.wind.x`: a
-/// custom material whose [`Material::wind`](super::renderer::Material::wind)
-/// is set should call it instead of `std_vertex` — routing keeps custom
-/// materials on the custom pipeline, so the shader must apply the sway
-/// itself; authors writing their own `vs_main` can call
-/// `wind_displace(world, material.wind)` directly) and
-/// `motion_vector` (the scene fragment
-/// stage's exact screen-space velocity formula, so TAA reprojection
-/// treats custom draws like scene draws).
-///
-/// The chunk's `shadow_attenuation` honours the renderer's runtime
-/// shadow toggle (`Renderer::shadows_enabled`, uploaded as the camera
-/// block's `shadows_on` flag): with shadows off, a `shade_lit` custom
-/// draw receives no shadow contribution, exactly like a standard
-/// material.
-///
-/// Append `@vertex fn vs_main(@builtin(instance_index) inst: u32, input:
-/// VertexInput) -> VertexOutput` and `@fragment fn fs_main(input:
-/// VertexOutput) -> FragmentOutput` definitions of your own; do not
-/// redeclare the structs, bindings or helpers below. Bindings provided for
-/// the caller's use: all of group 0 (bindings 0..=10 from the shared
-/// chunk: `camera`, `light_block`, the shadow map/sampler, the IBL
-/// params + cubes + sampler, and the cluster params/lights/lists),
-/// `material` (group 1, binding 3), `draw_params` (group 2, binding 0),
-/// `instance` (group 3, binding 0) and `instance_matrices` (group 3,
-/// binding 1) — the same groups the scene pass binds (custom pipelines
-/// build on the scene pipeline layout), so unused declarations cost
-/// nothing. A custom shader may also declare its own group-1 texture
-/// bindings (`@group(1) @binding(0) var albedo_tex : texture_2d<f32>;`
-/// etc.) — the layout has them.
-pub const PRELUDE: &str = concat!(
-    include_str!("shaders/scene_lighting.wgsl"),
-    r#"
+macro_rules! prelude_concat {
+    ($tail:literal) => {
+        concat!(
+            include_str!("shaders/scene_lighting.wgsl"),
+            r#"
 // Custom-shader prelude (render::custom_shader::PRELUDE): the scene pass
 // contract. Define vs_main/fs_main below; do not redeclare these names.
 // The shared scene-lighting chunk above declares the group-0 structs and
@@ -308,5 +275,165 @@ fn motion_vector(world : vec3<f32>) -> vec2<f32> {
 // sampler;` are bound by the scene pipeline layout — and sample its
 // albedo/normal there (apply any normal map/TBN yourself, then pass the
 // result as `normal`).
+"#
+            , $tail
+        )
+    };
+}
+
+/// The WGSL contract every custom shader starts from: the shared
+/// scene-lighting chunk (`shaders/scene_lighting.wgsl` — group-0 structs
+/// and bindings 0..=10, `shadow_attenuation`/`fog_amount`/`screen_uv`,
+/// `wind_displace` (the shared wind sway) and
+/// `shade_lit`, the exact lit-fragment calculation the scene pass runs),
+/// followed by the remaining uniform blocks and vertex/fragment
+/// interfaces of `shaders/scene.wgsl`, copied field for field so layouts
+/// agree byte for byte, plus the helpers a custom entry point is
+/// expected to use — `std_vertex` (the engine's standard vertex path:
+/// instance/draw-model transform, clip position, shadow-map light UV,
+/// uv/colour passthrough), `std_vertex_wind` (the same path plus the
+/// shared chunk's `wind_displace` sway gated on `material.wind.x`: a
+/// custom material whose [`Material::wind`](super::renderer::Material::wind)
+/// is set should call it instead of `std_vertex` — routing keeps custom
+/// materials on the custom pipeline, so the shader must apply the sway
+/// itself; authors writing their own `vs_main` can call
+/// `wind_displace(world, material.wind)` directly) and
+/// `motion_vector` (the scene fragment
+/// stage's exact screen-space velocity formula, so TAA reprojection
+/// treats custom draws like scene draws).
+///
+/// The chunk's `shadow_attenuation` honours the renderer's runtime
+/// shadow toggle (`Renderer::shadows_enabled`, uploaded as the camera
+/// block's `shadows_on` flag): with shadows off, a `shade_lit` custom
+/// draw receives no shadow contribution, exactly like a standard
+/// material.
+///
+/// Append `@vertex fn vs_main(@builtin(instance_index) inst: u32, input:
+/// VertexInput) -> VertexOutput` and `@fragment fn fs_main(input:
+/// VertexOutput) -> FragmentOutput` definitions of your own; do not
+/// redeclare the structs, bindings or helpers below. Bindings provided for
+/// the caller's use: all of group 0 (bindings 0..=10 from the shared
+/// chunk: `camera`, `light_block`, the shadow map/sampler, the IBL
+/// params + cubes + sampler, and the cluster params/lights/lists),
+/// `material` (group 1, binding 3), `draw_params` (group 2, binding 0),
+/// `instance` (group 3, binding 0) and `instance_matrices` (group 3,
+/// binding 1) — the same groups the scene pass binds (custom pipelines
+/// build on the scene pipeline layout), so unused declarations cost
+/// nothing. A custom shader may also declare its own group-1 texture
+/// bindings (`@group(1) @binding(0) var albedo_tex : texture_2d<f32>;`
+/// etc.) — the layout has them — or start from [`PRELUDE_TEXTURED`],
+/// which declares the albedo/normal/override slots and the standard
+/// sampling helpers for it.
+pub const PRELUDE: &str = prelude_concat!("");
+
+/// The textured prelude: [`PRELUDE`] plus the material group's texture
+/// bindings and the standard sampling helpers, for a custom shader that
+/// samples its material's textures the way `scene.wgsl` does.
+///
+/// When to use which: unlit (or tint-only) custom shaders keep the
+/// smaller [`PRELUDE`] — it declares no texture bindings. A textured
+/// shader starts from `PRELUDE_TEXTURED` instead: the appended section
+/// declares `@group(1) @binding(0) var albedo_tex`, `@binding(1)
+/// var normal_tex`, `@binding(2) var linear_sampler`, `@binding(14)
+/// var override_albedo_tex` and `@binding(15) var
+/// override_normal_tex` (all bound by the scene pipeline layout custom
+/// pipelines build on, like every other group-1 slot) and provides:
+///
+/// - `material_uv(uv)` — the material's UV transform
+///   (`uv * uv_transform.xy + uv_transform.zw`), the exact expression
+///   the scene fragment stage applies to the plain/override branches.
+/// - `material_albedo(uv)` — the override-aware albedo sample
+///   (`override_flag > 0.5` selects the override slot, exactly like
+///   `scene.wgsl`) multiplied by `material.tint`. The per-vertex
+///   colour multiply stays the caller's: `albedo *= input.color`,
+///   as in the scene shader, so vertex colour still modulates.
+/// - `material_normal(uv)` — the override-aware normal sample decoded
+///   from `[0,1]` to tangent space (`xyz * 2.0 - 1.0`). It is the
+///   tangent-space normal *before* the TBN transform: build the frame
+///   from `input.normal`/`input.tangent` and pass
+///   `normalize(tbn * material_normal(input.uv))` to `shade_lit` to
+///   reproduce the standard material's normal mapping.
+///
+/// The helpers take the raw (interpolated) UV and apply
+/// `material_uv` themselves; call them from the fragment stage
+/// (`textureSample` needs fragment derivatives). Reproducing the
+/// scene fragment head — sample, `*= input.color`, discard below
+/// `albedo.a * material.alpha < 0.02`, TBN, then `shade_lit` with the
+/// material scalars/emission expression and `motion_vector` for the
+/// velocity target — renders bit-identically to the standard
+/// textured material (proven in `coverage_custom_shader_textures`).
+///
+/// Reserved names: `albedo_tex`, `normal_tex`, `linear_sampler`,
+/// `override_albedo_tex`, `override_normal_tex`, `material_uv`,
+/// `material_albedo` and `material_normal` come from this prelude —
+/// a shader built on `PRELUDE_TEXTURED` must not redeclare them (the
+/// same rule as every other prelude name; a duplicate declaration is
+/// a WGSL error and registration returns `Err`).
+///
+/// Not exposed: the terrain splat slots (group 1, bindings 4..=13 —
+/// the four layer albedo/normal pairs, the weights texture and the
+/// splat uniform) and therefore the splat blending branch. A material
+/// with `splat_flag` set renders through the standard scene pipeline
+/// with its splat branch first-class; through these helpers it would
+/// sample the plain (or override) branch instead, so splat materials
+/// are not supported for textured custom draws. If truly needed, use
+/// [`PRELUDE`] and declare the splat bindings yourself — the layout
+/// binds them. Custom draws still get no instancing or mesh path.
+pub const PRELUDE_TEXTURED: &str = prelude_concat!(
+    r#"
+// Textured custom-shader prelude (render::custom_shader::PRELUDE_TEXTURED):
+// PRELUDE plus the material group's texture bindings and the standard
+// sampling helpers. Use this instead of PRELUDE when the shader samples
+// its material's textures; unlit shaders keep the smaller PRELUDE. The
+// names below (`albedo_tex`, `normal_tex`, `linear_sampler`,
+// `override_albedo_tex`, `override_normal_tex`, `material_uv`,
+// `material_albedo`, `material_normal`) are reserved — do not redeclare
+// them. The terrain splat slots (group 1, bindings 4..=13) are NOT
+// exposed here; splat materials keep the standard pipeline (or use
+// PRELUDE and declare the slots yourself if truly needed).
+
+@group(1) @binding(0) var albedo_tex : texture_2d<f32>;
+@group(1) @binding(1) var normal_tex : texture_2d<f32>;
+@group(1) @binding(2) var linear_sampler : sampler;
+@group(1) @binding(14) var override_albedo_tex : texture_2d<f32>;
+@group(1) @binding(15) var override_normal_tex : texture_2d<f32>;
+
+// The scene fragment stage's UV transform, verbatim: scale by
+// `uv_transform.xy`, then offset by `uv_transform.zw`. The default
+// (1, 1, 0, 0) is the identity. The splat branch samples with the raw
+// uv instead — it is not reproduced here (see the header above).
+fn material_uv(uv : vec2<f32>) -> vec2<f32> {
+  return uv * material.uv_transform.xy + material.uv_transform.zw;
+}
+
+// The standard material albedo: the override slot when
+// `material.override_flag > 0.5`, else the material's own albedo
+// texture — either way sampled at the transformed uv and multiplied
+// by `material.tint`, exactly as scene.wgsl's plain/override
+// branches do. The scene shader then multiplies by the per-vertex
+// colour, so do the same at the call site: `albedo *= input.color;`
+// (white by default — the identity for meshes without vertex colour).
+// Call from the fragment stage. The splat branch is not exposed.
+fn material_albedo(uv : vec2<f32>) -> vec4<f32> {
+  let tuv = material_uv(uv);
+  if (material.override_flag > 0.5) {
+    return textureSample(override_albedo_tex, linear_sampler, tuv) * material.tint;
+  }
+  return textureSample(albedo_tex, linear_sampler, tuv) * material.tint;
+}
+
+// The standard tangent-space normal: the override-aware normal sample
+// decoded to tangent space (`xyz * 2.0 - vec3<f32>(1.0)`), before any
+// TBN transform. Call from the fragment stage. To shade like the
+// standard material, build the frame from `input.normal` and
+// `input.tangent` and pass `normalize(tbn * material_normal(input.uv))`
+// as the shaded normal. The splat branch is not exposed.
+fn material_normal(uv : vec2<f32>) -> vec3<f32> {
+  let tuv = material_uv(uv);
+  if (material.override_flag > 0.5) {
+    return textureSample(override_normal_tex, linear_sampler, tuv).xyz * 2.0 - vec3<f32>(1.0);
+  }
+  return textureSample(normal_tex, linear_sampler, tuv).xyz * 2.0 - vec3<f32>(1.0);
+}
 "#
 );

@@ -7,6 +7,30 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **A2-textures: custom shader materials can sample their material
+  textures through the prelude** — `render::custom_shader::PRELUDE_TEXTURED`
+  is exactly `PRELUDE` plus group-1 bindings 0/1/2/14/15 (`albedo_tex`,
+  `normal_tex`, `linear_sampler`, `override_albedo_tex`,
+  `override_normal_tex`) and three helpers that reproduce
+  `scene.wgsl`'s plain/override sampling expression for expression:
+  `material_uv(uv)` (the material `uv_transform`), `material_albedo(uv)`
+  (override-aware sample `* material.tint`; the per-vertex colour
+  multiply stays at the call site, as in the scene shader) and
+  `material_normal(uv)` (override-aware tangent-space decode, before
+  TBN). A textured lit custom shader built on it (`std_vertex` + TBN +
+  `shade_lit` + `motion_vector`) reproduces the standard textured
+  material bit-identically — proven in `coverage_custom_shader_textures`
+  (6 tests: Sand exact match with wrong-UV and Flat distinctness
+  controls, uv-transform match vs identity control, per-material
+  override match via `add_material_override`, prelude opt-in pin,
+  `PRELUDE`-only contract, reserved-name redeclaration rejection).
+  `PRELUDE` itself is byte-identical (the two consts share one source
+  through an internal concat macro). The terrain splat slots
+  (bindings 4..=13) and splat branch are not exposed — splat materials
+  keep the standard pipeline; the names above are reserved in
+  `PRELUDE_TEXTURED` shaders. Still unsupported for custom draws:
+  instancing and the mesh path.
+
 - **A2-wind: custom shader materials can opt into the engine's wind
   sway** — the wind displacement moves into the shared scene chunk as
   `wind_displace(world, wind)` (the whole `material.wind` vec4; callers
