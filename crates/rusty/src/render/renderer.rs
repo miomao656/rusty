@@ -18,6 +18,28 @@
 //! registration order within a stage); with none registered the sequence is
 //! exactly the built-in one.
 //!
+//! Draw order and transparency: the scene pass partitions the view's draws
+//! into opaque and transparent ([`is_transparent`]) sets. Opaque draws render
+//! first, in submission order, exactly as before (mesh-shader routing, wind
+//! pipeline and the GPU cull's indirect records all apply). Transparent draws
+//! render afterwards through `scene_transparent_pipeline` — the scene
+//! pipeline with depth writes off and `LessEqual` compare — sorted
+//! back-to-front by the distance from the camera eye to each draw's model
+//! translation (ties break by submission index, so the order is
+//! deterministic). With no transparent draws the frame is byte-identical to
+//! the pre-transparency-pass renderer. Recorded caveats: when any transparent
+//! draw is present the cull's indirect records cannot be consumed (the
+//! indirect list is contiguous and cannot skip transparent slots), so opaque
+//! draws fall back to direct `draw_indexed` calls — the pixels are unchanged,
+//! only the culling saving is lost for that frame; transparent wind-flagged
+//! materials lose their sway (they draw through the transparent pipeline);
+//! transparent draws through the instanced queue keep the old behaviour
+//! (drawn, unsorted, in the instanced phase with the opaque pipeline);
+//! transparent draws never enter the single-sample depth resolve, so DoF,
+//! SSAO, SSR and the occlusion test see through them; and the sort key is the
+//! draw's model translation, so baked world-space meshes (identity model)
+//! sort by their distance to the origin.
+//!
 //! The HUD is drawn afterwards by [`crate::render::overlay`].
 
 use crate::asset::texture::{TexId, TextureData};
@@ -227,6 +249,22 @@ impl Material {
         });
         self
     }
+}
+
+/// Whether a material renders in the transparent pass: its multiplied alpha
+/// (`alpha` field, set through [`Material::faded`]) or its tint alpha is below
+/// 1.0. Transparent draws are sorted back-to-front and drawn after the opaque
+/// pass with no depth writes (see the module doc).
+///
+/// Recorded limitation: the alpha inside the albedo *texture* is not known on
+/// the CPU, so a textured material whose texels carry alpha < 1.0 but whose
+/// `alpha`/`tint[3]` are both 1.0 stays on the opaque pipeline and keeps
+/// today's alpha-test behaviour (`scene.wgsl` discards texels whose final
+/// alpha is < 0.02). The explicit [`Material::faded`]/tinted-alpha path is
+/// what the sorted transparent pass covers.
+#[must_use]
+pub fn is_transparent(material: &Material) -> bool {
+    material.alpha < 1.0 || material.tint[3] < 1.0
 }
 
 /// GPU-side material: uploaded textures plus the parameter buffer.
@@ -832,6 +870,12 @@ pub struct Renderer {
     /// `scene_wind.wgsl` vertex stage): routed per draw for materials whose
     /// `wind` flag is on.
     pub scene_wind_pipeline: wgpu::RenderPipeline,
+    /// The transparent variant of `scene_pipeline`: identical state (same
+    /// module, layout, targets and blend) except depth writes are off and the
+    /// compare is `LessEqual`, so back-to-front transparent draws blend over
+    /// the opaque pass without occluding each other. Routed per draw for
+    /// materials [`is_transparent`] reports transparent.
+    pub scene_transparent_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
     pub sky_pipeline: wgpu::RenderPipeline,
     pub composite_pipeline: wgpu::RenderPipeline,
@@ -2053,7 +2097,9 @@ impl Renderer {
         // shader, so their frames stay byte-identical by construction.
         let make_scene_pipeline = |module: &wgpu::ShaderModule,
                                    label: &'static str,
-                                   instance: Option<&wgpu::BindGroupLayout>|
+                                   instance: Option<&wgpu::BindGroupLayout>,
+                                   depth_write_enabled: bool,
+                                   depth_compare: wgpu::CompareFunction|
          -> wgpu::RenderPipeline {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -2112,8 +2158,8 @@ impl Renderer {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: gpu.depth_format,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    depth_write_enabled: Some(depth_write_enabled),
+                    depth_compare: Some(depth_compare),
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
@@ -2130,7 +2176,13 @@ impl Renderer {
         // does not — instanced draws route to the scene pipeline (the two
         // features are mutually exclusive; the instance branch lives in
         // `scene.wgsl`).
-        let scene_pipeline = make_scene_pipeline(&scene_module, "scene", Some(&instance_layout));
+        let scene_pipeline = make_scene_pipeline(
+            &scene_module,
+            "scene",
+            Some(&instance_layout),
+            true,
+            wgpu::CompareFunction::Less,
+        );
         // The wind-sway variant: routed per draw below, only for materials
         // whose `wind` flag is on.
         let scene_wind_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -2139,7 +2191,25 @@ impl Renderer {
                 "shaders/scene_wind.wgsl"
             ))),
         });
-        let scene_wind_pipeline = make_scene_pipeline(&scene_wind_module, "scene wind", None);
+        let scene_wind_pipeline = make_scene_pipeline(
+            &scene_wind_module,
+            "scene wind",
+            None,
+            true,
+            wgpu::CompareFunction::Less,
+        );
+        // The transparent variant: the same module and state as the scene
+        // pipeline, but no depth writes and a `LessEqual` compare, so the
+        // back-to-front transparent phase blends over the opaque geometry
+        // without any transparent draw depth-occluding another (or an
+        // equal-depth coplanar overlay).
+        let scene_transparent_pipeline = make_scene_pipeline(
+            &scene_module,
+            "scene transparent",
+            Some(&instance_layout),
+            false,
+            wgpu::CompareFunction::LessEqual,
+        );
         // The depth-resolve pre-pass: the scene's vertex stage with no
         // fragment stage and no colour targets, writing single-sample depth.
         // The scene's vertices are already world-space, so the pre-pass needs
@@ -3006,6 +3076,7 @@ impl Renderer {
             gpu,
             scene_pipeline,
             scene_wind_pipeline,
+            scene_transparent_pipeline,
             shadow_pipeline,
             sky_pipeline,
             composite_pipeline,
@@ -4711,6 +4782,51 @@ impl Renderer {
         // scene/depth passes consume the records it produces. Degrades to
         // the frustum-only path where the mechanism is unsupported.
         let occlusion = culling && self.cull_occlusion_enabled && self.occlusion_supported;
+        // ---- transparency partition ---------------------------------------
+        // Split the view's draws into opaque (drawn in submission order,
+        // exactly as before) and transparent ([`is_transparent`]), keeping
+        // the original indices so the per-draw velocity/params slots stay
+        // keyed by submission index. Transparent draws render after the
+        // opaque phase, sorted back-to-front by squared distance from the
+        // camera eye to the draw's model translation (`model.m[12..15]`,
+        // column-major), farthest first; equal distances break ties by
+        // submission index, so the order is deterministic. The cull compute
+        // above still runs, but when any transparent draw exists its indirect
+        // records are not consumed anywhere (the indirect list is contiguous
+        // and cannot skip transparent slots): opaque draws fall back to
+        // direct draws. Pixels are unchanged — the culling knob is a pure
+        // performance feature (see the module doc).
+        let (has_transparent, transparent_order) = {
+            let draw_transparent = |draw: &Draw| -> bool {
+                self.materials
+                    .get(draw.material as usize)
+                    .is_some_and(|m| is_transparent(&m.def))
+            };
+            let mut order: Vec<usize> = view
+                .draws
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| draw_transparent(d))
+                .map(|(i, _)| i)
+                .collect();
+            let has_transparent = !order.is_empty();
+            if order.len() > 1 {
+                let eye = view.camera.eye;
+                let dist_sq = |draw: &Draw| -> f32 {
+                    let dx = draw.model.m[12] - eye.x;
+                    let dy = draw.model.m[13] - eye.y;
+                    let dz = draw.model.m[14] - eye.z;
+                    dx * dx + dy * dy + dz * dz
+                };
+                order.sort_by(|&a, &b| {
+                    dist_sq(&view.draws[b])
+                        .partial_cmp(&dist_sq(&view.draws[a]))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.cmp(&b))
+                });
+            }
+            (has_transparent, order)
+        };
         // The compacted list — (visible count, source slots in compacted
         // order) — read back before the passes; None outside compacted mode.
         let mut compacted_list: Option<(u32, Vec<u32>)> = None;
@@ -4963,6 +5079,19 @@ impl Renderer {
                 if self.materials.get(draw.material as usize).is_none() {
                     continue;
                 }
+                // Transparent draws never write the depth resolve: it is the
+                // depth source for DoF/SSAO/SSR and the occlusion test, none
+                // of which may see — or be occluded by — a transparent
+                // surface. (The cull AABB scratch may still include them;
+                // those records go unused on this frame's direct path.)
+                if has_transparent
+                    && self
+                        .materials
+                        .get(draw.material as usize)
+                        .is_some_and(|m| is_transparent(&m.def))
+                {
+                    continue;
+                }
                 // Bind per-draw velocity/model params at the correct offset.
                 pass.set_bind_group(
                     2,
@@ -4975,8 +5104,10 @@ impl Renderer {
                 // occlusion+frustum compute runs after this pass): draw
                 // directly. Frustum-culled draws write no depth anyway, so
                 // the resolve is pixel-identical to the cull-consuming
-                // variant.
-                if culling && !occlusion && i < MAX_CULL_DRAWS {
+                // variant. The same direct fallback applies when any
+                // transparent draw is present (records are not consumed on a
+                // transparent frame — see the partition above).
+                if culling && !has_transparent && !occlusion && i < MAX_CULL_DRAWS {
                     if compacted {
                         // Compacted: the visible draws only, each at its
                         // compacted position; culled draws issue nothing.
@@ -5013,6 +5144,16 @@ impl Renderer {
                     continue;
                 };
                 if self.materials.get(material_id as usize).is_none() {
+                    continue;
+                }
+                // Transparent instanced entries are skipped too, exactly
+                // like transparent view draws above (they keep today's
+                // unsorted opaque-pipeline behaviour in the scene pass).
+                if self
+                    .materials
+                    .get(material_id as usize)
+                    .is_some_and(|m| is_transparent(&m.def))
+                {
                     continue;
                 }
                 // Bind velocity at the same slot the scene pass uses for this instanced entry.
@@ -5222,6 +5363,15 @@ impl Renderer {
                 let Some(material) = self.materials.get(draw.material as usize) else {
                     continue;
                 };
+                // Transparent draws skip the opaque loop entirely — mesh
+                // path, wind pipeline and cull-indirect consumption included
+                // — and render in the sorted transparent phase after it.
+                // Their velocity/params slot stays keyed by `i` there, and
+                // the mesh table (built from all draws) keeps their record
+                // unused. When no transparent draw exists this never fires.
+                if has_transparent && is_transparent(&material.def) {
+                    continue;
+                }
                 // The mesh path for this draw: armed, unblocked (not wind —
                 // the mesh stage mirrors the non-wind vertex math), within
                 // the table capacity, and carrying a mesh-data group. Every
@@ -5287,7 +5437,10 @@ impl Renderer {
                     );
                     pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                     pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    if culling && i < MAX_CULL_DRAWS {
+                    // On a transparent frame the cull's indirect records are
+                    // not consumed (they cannot skip transparent slots), so
+                    // opaque draws take the direct path below.
+                    if culling && !has_transparent && i < MAX_CULL_DRAWS {
                         if compacted {
                             // Compacted: the visible draws only, each at its
                             // compacted position; culled draws issue nothing.
@@ -5310,6 +5463,49 @@ impl Renderer {
                     } else {
                         pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                     }
+                }
+            }
+            // Transparent phase: after the opaque draws, back-to-front in
+            // `transparent_order` (farthest first, ties by submission index),
+            // through the no-depth-write transparent pipeline, always direct
+            // draws. Group 3 is the flag-off instance group (a mesh-path
+            // opaque draw may have replaced it); group 2 keys the velocity
+            // slot by the draw's original index exactly as the opaque loop
+            // does. Wind-flagged transparent draws lose their sway here —
+            // they draw without wind rather than unsorted through the wind
+            // pipeline (documented degrade). A transparent draw on an armed
+            // mesh frame counts as a mesh fallback: the mesh path never
+            // carries it. Transparent *instanced* draws are not part of this
+            // phase — the instanced queue below keeps today's behaviour
+            // (unsorted, opaque pipeline); sorting instancing would need
+            // per-instance sorting.
+            if has_transparent {
+                for &i in &transparent_order {
+                    let draw = &view.draws[i];
+                    let Some(mesh) = self.meshes.get(draw.mesh as usize) else {
+                        continue;
+                    };
+                    let Some(material) = self.materials.get(draw.material as usize) else {
+                        continue;
+                    };
+                    if mesh_armed {
+                        self.mesh_report.draws_fallback += 1;
+                    }
+                    pass.set_pipeline(&self.scene_transparent_pipeline);
+                    pass.set_bind_group(
+                        1,
+                        material.bind_group.as_ref().expect("material bind group"),
+                        &[],
+                    );
+                    pass.set_bind_group(
+                        2,
+                        &self.velocity_bind_group,
+                        &[i as u32 * VELOCITY_STRIDE as u32],
+                    );
+                    pass.set_bind_group(3, &self.instance_bind_group, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
             }
             // Instanced draws: appended after the view's own draws, drawn

@@ -28,12 +28,15 @@ jump/land sounds, demo master-volume wiring), A1+B9 text layout
 + a minimal immediate-mode UI helper (`render::ui`: Rect/Ui/button/toggle/
 slider; demo menu footer uses the wrapped text), A5a settings persistence
 (`Settings::to_ron/from_ron`, `settings::load_settings/save_settings`; demo
-`--settings PATH` windowed load/save) — plus the earlier open-cards
+`--settings PATH` windowed load/save), B6a sorted transparent pass
+(`is_transparent`, `scene_transparent_pipeline` depth-write off, opaque then
+back-to-front transparent; cull indirect bypassed on transparent frames,
+transparent draws skipped in the depth pre-pass) — plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.46%, editor 95.14%,
-1175 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.45%, editor 95.14%,
+1181 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -233,7 +236,7 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1175 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1181 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips` and the compute/cull/lighting/scaling/asset/gltf/

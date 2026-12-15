@@ -49,6 +49,33 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Sorted transparent pass (plan §B6 part 1).** Materials whose `alpha`
+  (set through `Material::faded`) or tint alpha is below 1.0 —
+  `render::renderer::is_transparent` (re-exported as
+  `rusty::render::is_transparent`) — now render in a dedicated phase after
+  the opaque draws: sorted back-to-front by distance from the camera eye to
+  the draw's model translation (ties by submission index), through a new
+  `scene_transparent_pipeline` (the scene pipeline with depth writes off and
+  `LessEqual` compare). Previously transparent draws blended in submission
+  order with depth writes on, so a near transparent surface drawn first
+  depth-occluded farther ones. Transparent draws (and transparent instanced
+  entries) are skipped in the single-sample depth resolve, so DoF/SSAO/SSR
+  and the occlusion test see through them. Recorded degradations on frames
+  with any transparent draw: the GPU cull's indirect records are not consumed
+  (the contiguous indirect list cannot skip transparent slots) and opaque
+  draws fall back to direct draws — pixels unchanged, only the culling saving
+  is lost; transparent wind-flagged materials lose their sway; transparent
+  draws through the instanced queue keep the old unsorted behaviour;
+  transparent texture alpha alone (material alpha fields both 1.0) does not
+  trigger the pass — the opaque alpha-test path is unchanged. A frame with no
+  transparent draws is byte-identical to before (no example uses a transparent
+  material; all 14 verify BMPs cmp-identical to pre-change baselines). Tests:
+  `crates/rusty/tests/coverage_transparency.rs` (6: predicate arms; far-to-near
+  blend identical in both submission orders with both layers visible, and the
+  near-first order failing pre-change; near transparent does not occlude a far
+  one over an opaque backdrop; opaque-only frames unchanged; SSAO pre-pass skip
+  for view and instanced transparent draws, differentially controlled against
+  an opaque ghost that does darken the wall annulus).
 - **Settings persistence + demo `--settings PATH` (plan A5 part 1).**
   `SettingValue` derives serde, and `Settings` round-trips through a
   versioned RON file (`SettingsFile` with `SETTINGS_VERSION` = 1,
