@@ -46,7 +46,7 @@ fn runs_offscreen_and_prints_the_plugin_evidence() {
     );
     let stdout = stdout_of(&out);
 
-    // The per-second evidence line carries all three registrations.
+    // The per-second evidence line carries all four registrations.
     let evidence: Vec<&str> = stdout
         .lines()
         .filter(|l| l.contains("plugin=tint_demo"))
@@ -64,6 +64,10 @@ fn runs_offscreen_and_prints_the_plugin_evidence() {
         );
         assert!(line.contains("loader=txt"), "missing loader in: {line}");
         assert!(line.contains("ticks="), "missing ticks in: {line}");
+        assert!(
+            line.contains("shader=tint_stripes"),
+            "custom shader not registered/live in: {line}"
+        );
     }
     // The totals line proves the pass and the system ran every frame.
     assert!(
@@ -77,6 +81,10 @@ fn runs_offscreen_and_prints_the_plugin_evidence() {
     assert!(
         stdout.contains("ticks=130"),
         "the registered system did not run every frame:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("shader=tint_stripes"),
+        "the totals line does not report the live custom shader:\n{stdout}"
     );
 }
 

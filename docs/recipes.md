@@ -1,13 +1,15 @@
 # Recipes
 
-Two complete, copy-pasteable patterns built only from the engine's public
+Three complete, copy-pasteable patterns built only from the engine's public
 seams. Each is exercised end-to-end by an executable test in
 `crates/rusty/tests/coverage_recipes.rs` — the snippets below use the same
 calls as the test, so if a seam breaks, the test breaks with it. A third,
 shorter recipe covers the platform entry (desktop/Android); real event
 loops cannot run in a unit test, so it is proven by the android-target
 compile checks and exercised on a device run instead (see the recorded
-device note in Recipe 3).
+device note in Recipe 3). A fourth covers custom shader materials,
+proven by `crates/rusty/tests/coverage_custom_shader.rs` and the
+`plugin_demo` example.
 
 - **A gameplay loop** — input → scheduled system → physics body → sensor
   pickup → sound + HUD → save. Proven by
@@ -17,6 +19,10 @@ device note in Recipe 3).
   `dynamic_mesh_recipe_updates_vertices_and_renders`.
 - **Running on Android** — the engine builds the event loop
   (`rusty::platform`); the app cdylib only exports `android_main`.
+- **Custom shader materials** — register WGSL built on
+  `render::custom_shader::PRELUDE`; a `Material` selects the pipeline by
+  handle; invalid/unknown shaders degrade to the forward path. Proven by
+  `coverage_custom_shader.rs` and `examples/plugin_demo`.
 
 ## Recipe 1: a gameplay loop
 
@@ -356,6 +362,114 @@ velocity/params layout now adds `MESH` visibility only when the device
 enabled the feature (`velocity_layout_visibility`); on desktop/CI with
 the feature enabled the layout is unchanged.
 
+## Recipe 4: custom shader materials
+
+Your own WGSL, drawn through the engine's scene pass: register the shader
+once, then point a `Material` at it. Invalid WGSL and unknown handles
+degrade instead of breaking the frame — the material falls back to the
+ordinary forward (lit scene) pipeline.
+
+### 1. Register the shader (plugin or app)
+
+The source you register is the engine prelude
+(`rusty::render::custom_shader::PRELUDE`) plus your own `vs_main` /
+`fs_main`. In a plugin that is one call on the engine the `App` hands
+you (the `plugin_demo` shape):
+
+```rust
+use rusty::render::custom_shader::PRELUDE;
+
+const BODY: &str = r#"
+@vertex
+fn vs_main(@builtin(instance_index) inst: u32, input: VertexInput) -> VertexOutput {
+  return std_vertex(inst, input);
+}
+
+@fragment
+fn fs_main(input: VertexOutput) -> FragmentOutput {
+  var out: FragmentOutput;
+  let band = fract(input.world.z * 0.06);
+  let stripe = select(0.45, 1.15, band < 0.5);
+  out.color = vec4<f32>(material.tint.rgb * stripe * input.color.rgb, 1.0);
+  out.velocity = motion_vector(input.world);
+  return out;
+}
+"#;
+
+// Inside Plugin::build(&self, app: &mut App) — a failed registration
+// registers nothing, so the demo looks the handle up by name later and
+// falls back to a plain material when it is absent:
+let _ = app.engine.register_custom_shader(
+    "tint_stripes", &format!("{PRELUDE}\n{BODY}"));
+```
+
+`Engine::register_custom_shader(name, wgsl)` (delegating to
+`Renderer::register_custom_shader`) validates under wgpu error scopes
+around both the shader module and the pipeline: syntax errors, a missing
+`vs_main`/`fs_main`, or a type/layout mismatch return
+`Err("custom shader '<name>': …")` and register nothing — an existing
+same-name pipeline is left untouched. Re-registering a name that
+succeeded before replaces its pipeline in place and returns the same
+handle. `Engine::custom_shader_handle(name)` / `renderer.custom_shader_handle(name)`
+resolve a name back to its handle.
+
+### 2. Select it on a material
+
+```rust
+let mat = engine.renderer.add_material(
+    Material::new(TexId::Flat)
+        .tinted([1.9, 0.55, 0.18, 1.0])
+        .custom_shader(handle),
+);
+```
+
+The pipeline is built with the scene pipeline's state — same pipeline
+layout, vertex layout, two colour targets (colour + velocity), depth
+state and 4× MSAA — so a custom draw binds the same four groups as a
+scene draw: globals, this material, per-draw params at the draw's
+original slot, and the flag-off instance group.
+
+### 3. What the prelude gives you
+
+- **Uniforms**: `camera` (`view_proj`, `prev_view_proj`, `camera_pos`,
+  `sun_dir`, fog, `time`, resolution, `light_count`), `light_block`
+  (the shadow view-projection and point lights), `material` (`tint`,
+  `roughness`, `metallic`, `emissive`, `alpha`, `splat_flag`,
+  `override_flag`, `wind`, `emissive_rgb`, `uv_transform`),
+  `draw_params` (`velocity` xyz = per-draw translation velocity in
+  units/s with dt in `w`, the column-major `model`, `model_on.x`), and
+  `instance`/`instance_matrices` at group 3 (flag-off for view draws).
+- **Interfaces**: `VertexInput` (pos/normal/uv/tangent/colour at
+  locations 0–4), `VertexOutput` (clip plus world/normal/uv/tangent/
+  light_uv/colour at 0–5) and `FragmentOutput` (`color` at 0,
+  `velocity` at 1 — both targets are always written).
+- **Helpers**: `std_vertex(inst, input)` — the engine's standard vertex
+  path (instance/model transform, clip, light UV), so depth pre-pass,
+  shadow pass and post consumers agree with your colour pass; and
+  `motion_vector(world)` — the scene shader's exact screen-space
+  velocity formula, so TAA reprojects custom draws like scene draws.
+  Write `out.velocity = motion_vector(input.world)`.
+
+### 4. What is NOT supported
+
+- **Blending / the transparent pass.** Valid custom draws are
+  opaque-phase only, in submission order, even when the material sets
+  `blend` or alpha < 1 (`is_transparent` still reports those materials
+  transparent; the routing treats a valid custom draw as opaque and it
+  writes depth). Use `discard` for cutouts.
+- **Wind, mesh-shader and cull-indirect routing.** Custom draws skip
+  those paths (direct `draw_indexed`); when any valid custom draw is
+  present the frame bypasses cull indirect records, like a transparent
+  frame (pixels unchanged, culling saving lost).
+- **Instancing.** The instanced queue ignores `custom_shader` and draws
+  through the scene pipeline.
+- **Custom vertex displacement.** Depth/shadow/SSAO/DoF keep the
+  standard vertex path; displacing beyond `std_vertex` desyncs them.
+- **Lights and textures.** The prelude declares no lighting model and
+  no texture bindings: a custom shader is an unlit/custom effect over
+  `camera`/`material`/`draw_params` and the interpolated vertex output
+  (the uniforms above are there if you want to build your own shading).
+
 ## What proves it
 
 - `crates/rusty/tests/coverage_recipes.rs` —
@@ -374,3 +488,9 @@ the feature enabled the layout is unchanged.
   `rusty` and `walk`, and the walk APK exercised on a Android test device (entry
   symbol exported from `libmain.so`; `walk: t=… grounded=true` lines in
   logcat while alive; screenshot captured).
+- Recipe 4 (custom shaders): `crates/rusty/tests/coverage_custom_shader.rs`
+  (colour/tint/model/depth, invalid-WGSL errors, unknown-handle degrade,
+  blend routing + depth pre-pass, engine lookup/replace, instanced
+  ignore, prelude-formula pin) and `examples/plugin_demo` (the plugin
+  registers `tint_stripes` in `build`; evidence `shader=tint_stripes`;
+  the cube renders striped through the custom pipeline).

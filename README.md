@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="docs/architecture.md"><img src="https://img.shields.io/badge/docs-architecture-C1440E" alt="docs"/></a>
-  <img src="https://img.shields.io/badge/tests-1239%20passing-C1440E" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-1248%20passing-C1440E" alt="tests"/>
   <img src="https://img.shields.io/badge/coverage-95%25%20gated-C1440E" alt="coverage"/>
   <img src="https://img.shields.io/badge/wgpu-31-C1440E" alt="wgpu"/>
 </p>
@@ -36,7 +36,7 @@ engine/
     raytracing/         CPU ray-traced shadows and reflections
     demo/               the showcase: every technology at once
     walk/               the FPS walkthrough (also the Android APK example)
-    plugin_demo/        the plugin seam, end to end (pass + loader + system)
+    plugin_demo/        the plugin seam, end to end (pass + loader + system + custom shader)
   assets/               logo, sample scenes, vendored models + terrain textures (credits per pack)
   scenes/               RON scene files
   docs/                 architecture, ADRs, subsystems and the surface specs
@@ -133,6 +133,7 @@ toggle, scale slider — on the ESC menu's Quality page.
 | GPU skinning (compute pass proven against the CPU `skin()` oracle) | **implemented — compute-only** (`Feature::compute_only`): pass + readback ship and are proven against the CPU oracle; no renderer draw path consumes it — demo/walk skin draws are CPU + dynamic mesh |
 | GPU culling (compute frustum cull into an indirect draw buffer, proven index-set-equal to the CPU frustum test and pixel-identical to direct draws; depth-based occlusion half — fully-hidden draws never reach the list, conservative by construction) | **implemented** — the frame knobs are off by default; per-draw granularity, shadow draws not culled |
 | clustered lighting (compute per-cluster light lists, proven index-set-equal to the CPU cluster-grid reference, un-clamped past the 16-light forward loop) | **implemented** — the frame knob is off by default; the scene shader's flag-gated path replaces the point-light loop |
+| custom shader materials (`render::custom_shader::PRELUDE` + your `vs_main`/`fs_main`, registered by name via `Engine::register_custom_shader`, selected per material with `Material::custom_shader`) | **implemented** — opaque-phase only (no transparent routing, wind, mesh or instancing for custom draws); invalid WGSL returns `Err` and unknown handles degrade to the forward lit pipeline (`docs/recipes.md` §Recipe 4; `plugin_demo` draws its cube through one) |
 
 The capability gate (`render::features`) reports what the hardware supports and
 what the engine actually ships (`Feature::implemented` — 19 features; GPU
@@ -210,11 +211,12 @@ crates/rusty/src/
   chosen, what the alternative was, and why.
 - [docs/subsystems.md](docs/subsystems.md) — the generated content: textures,
   bitmap font, sound effects and the mixer, with verified signatures.
-- [docs/recipes.md](docs/recipes.md) — three copy-pasteable patterns
+- [docs/recipes.md](docs/recipes.md) — four copy-pasteable patterns
   (a gameplay loop, dynamic/streaming meshes — each proven by an executable
-  test in `crates/rusty/tests/coverage_recipes.rs` — and running on
+  test in `crates/rusty/tests/coverage_recipes.rs` — running on
   Android via `rusty::platform`, proven by android-target compile checks
-  and a device run).
+  and a device run, and custom shader materials, proven by
+  `coverage_custom_shader.rs` and `plugin_demo`).
 - [docs/editor-spec.md](docs/editor-spec.md),
   [docs/demo-spec.md](docs/demo-spec.md) and
   [docs/examples-spec.md](docs/examples-spec.md) — the three surfaces.

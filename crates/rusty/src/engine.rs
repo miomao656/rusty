@@ -922,6 +922,29 @@ impl Engine {
         Ok(indices)
     }
 
+    /// Register a custom shader (plan §A2) with the renderer: `wgsl` is
+    /// the full source — conventionally the
+    /// [`crate::render::custom_shader::PRELUDE`] plus the caller's
+    /// `vs_main`/`fs_main` entry points — and `name` is the registry key a
+    /// material later selects through
+    /// [`Material::custom_shader`](crate::render::Material::custom_shader).
+    /// Returns the registration handle; re-registering a name replaces its
+    /// pipeline in place and returns the same handle. Invalid WGSL (or a
+    /// missing entry point) is an `Err` naming the shader, registers
+    /// nothing, and leaves the renderer usable — plugins reach this as
+    /// `app.engine.register_custom_shader(..)`.
+    pub fn register_custom_shader(&mut self, name: &str, wgsl: &str) -> Result<u32, String> {
+        self.renderer.register_custom_shader(name, wgsl)
+    }
+
+    /// The custom-shader handle registered under `name`, if any — the
+    /// value [`Material::custom_shader`](crate::render::Material::custom_shader)
+    /// expects.
+    #[must_use]
+    pub fn custom_shader_handle(&self, name: &str) -> Option<u32> {
+        self.renderer.custom_shader_handle(name)
+    }
+
     /// Take the collision events from the most recent simulation step through
     /// the seam (the backend's pending list; see
     /// `PhysicsBackend::drain_collision_events`). No degrade logging: an

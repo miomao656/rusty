@@ -58,12 +58,19 @@ A11 engine platform entry (`rusty::platform::run_native`/`run_android`,
 `AndroidApp` re-export; walk + demo enter through the engine; proven on the Android test device
 APK) + the renderer fix it surfaced (B1's `MESH` visibility on the
 velocity/params layout panicked non-mesh adapters — now gated on the device
-feature via `velocity_layout_visibility`) — plus the earlier open-cards
+feature via `velocity_layout_visibility`), A2 custom shader material seam
+(`render::custom_shader::PRELUDE` — WGSL contract with `std_vertex`/
+`motion_vector`; `Renderer::register_custom_shader`/`custom_shader_handle`,
+`Material::custom_shader`; opaque-phase custom pipeline routing, unknown
+handles forward, cull indirect bypassed on custom frames, no blend/wind/
+instancing/mesh path; `Engine` wrappers; plugin_demo renders `tint_stripes`
+and `plugin_demo.bmp` is the one intentionally changed baseline) — plus the
+earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.28%, editor 95.14%,
-1239 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.30%, editor 95.14%,
+1248 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -161,7 +168,8 @@ gates under `xvfb-run` with lavapipe; it does **not** wipe
 
 - **Layout:** `crates/rusty/src/` — `engine.rs` (Engine/Capabilities/frame
   loop), `plugin.rs` (extension seam), `ecs/`, `scene/`, `asset/`,
-  `render/` (19 submodules + `text_layout` + `ui` + `shaders/`), `physics/`,
+  `render/` (19 submodules + `text_layout` + `ui` + `custom_shader` +
+  `shaders/`), `physics/`,
   `audio/` (`wav`, `mixer`, `synth`, `backend`), `math/`, `terrain.rs`,
   `player.rs`, `vegetation.rs`, `settings.rs`, `reflect.rs`, `jobs.rs`,
   `time.rs`, `input/` (`mod.rs` + `touch.rs`), `rng.rs`.
@@ -271,13 +279,13 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1239 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1248 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,
-  `coverage_recipes`, `coverage_asset_async`, `coverage_material_library`
-  and the compute/cull/lighting/scaling/asset/gltf/offscreen/vegetation
-  files; the platform entry lives in `crates/rusty/src/platform.rs` (lib
+  `coverage_recipes`, `coverage_asset_async`, `coverage_material_library`,
+  `coverage_custom_shader` and the compute/cull/lighting/scaling/asset/gltf/
+  offscreen/vegetation files; the platform entry lives in `crates/rusty/src/platform.rs` (lib
   unit test for the error wording); editor 189 (+ `offscreen_determinism` +
   `draw_model`); examples cover walk, demo, plugin_demo and the rest. Gate
   tests assert the implemented/unimplemented feature lists

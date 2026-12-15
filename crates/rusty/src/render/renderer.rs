@@ -52,6 +52,33 @@
 //! draw's model translation, so baked world-space meshes (identity model)
 //! sort by their distance to the origin.
 //!
+//! Custom shader materials (plan §A2): an app or plugin registers WGSL
+//! through [`Renderer::register_custom_shader`] (the source is
+//! [`crate::render::custom_shader::PRELUDE`] plus the caller's entry
+//! points) and a [`Material`] selects the resulting pipeline with
+//! [`Material::custom_shader`]. A draw whose material carries a *valid*
+//! custom handle renders in the opaque phase through that pipeline (same
+//! layout/targets/depth/MSAA as the scene pipeline, group 3 flag-off,
+//! per-draw params at the draw's original slot), skipping the mesh-shader,
+//! wind and indirect-cull paths; when any valid custom draw is present the
+//! cull's indirect records are not consumed for the frame, exactly like a
+//! transparent frame (pixels unchanged, only the culling saving is lost).
+//! Custom draws are opaque-phase only: a valid custom material is never
+//! routed to the transparent pass even when [`is_transparent`] reports it
+//! transparent (`blend`/alpha<1) — blending is not supported for custom
+//! materials, and `discard` is the cutout tool. An unknown/out-of-range
+//! handle degrades to the ordinary forward path (the scene pipeline, or
+//! the transparent pass when the material is transparent without the
+//! custom handle) and does not count toward `has_custom`. The depth
+//! pre-pass and shadow pass keep the engine's standard vertex path, so a
+//! custom vertex stage must stay on the prelude's `std_vertex` for depth,
+//! shadows, SSAO, DoF and SSR to agree with the colour pass; the instanced
+//! queue ignores `custom_shader` and always draws through the scene
+//! pipeline. Registration validates through wgpu error scopes: a shader
+//! that fails to compile or link returns `Err` naming it and registers
+//! nothing — the renderer stays usable and the caller never panics on bad
+//! plugin WGSL.
+//!
 //! The HUD is drawn afterwards by [`crate::render::overlay`].
 
 use crate::asset::server::{AssetServer, TextureHandle};
@@ -174,6 +201,14 @@ pub struct Material {
     /// [`Renderer::add_material`] ignores the hookup (the flag stays off and
     /// the material renders its [`TexId`] slots).
     pub overrides: Option<OverrideSpec>,
+    /// The custom-shader pipeline this material draws through: an index
+    /// into [`Renderer::custom_shaders`], as returned by
+    /// [`Renderer::register_custom_shader`]. `None` (the default) is the
+    /// ordinary forward path. A valid handle routes the draw through the
+    /// custom pipeline in the opaque phase (never the transparent pass —
+    /// see the module doc); an unknown/out-of-range handle degrades to the
+    /// forward path. Set through [`Material::custom_shader`].
+    pub custom_shader: Option<u32>,
 }
 
 /// Which texture slots a material override replaces. The pixels travel to the
@@ -203,6 +238,7 @@ impl Material {
             uv_scale: [1.0, 1.0],
             uv_offset: [0.0, 0.0],
             overrides: None,
+            custom_shader: None,
         }
     }
 
@@ -315,6 +351,20 @@ impl Material {
     pub fn uv_transform(mut self, scale: [f32; 2], offset: [f32; 2]) -> Material {
         self.uv_scale = scale;
         self.uv_offset = offset;
+        self
+    }
+
+    /// Draw this material through a registered custom-shader pipeline
+    /// (plan §A2): `handle` is the index [`Renderer::register_custom_shader`]
+    /// returned for the shader's name (resolve a name any time with
+    /// [`Renderer::custom_shader_handle`]). A valid handle routes draws
+    /// through that pipeline in the opaque phase only — `blend`/alpha<1 do
+    /// not route a custom material to the transparent pass, and the
+    /// instanced queue ignores the handle. An unknown handle degrades to
+    /// the forward (scene) pipeline.
+    #[must_use]
+    pub fn custom_shader(mut self, handle: u32) -> Material {
+        self.custom_shader = Some(handle);
         self
     }
 }
@@ -1016,6 +1066,16 @@ pub struct Renderer {
     /// the opaque pass without occluding each other. Routed per draw for
     /// materials [`is_transparent`] reports transparent.
     pub scene_transparent_pipeline: wgpu::RenderPipeline,
+    /// The scene pipeline's layout (globals, material, per-draw params,
+    /// instance group), stored so [`Self::register_custom_shader`] can
+    /// build custom pipelines against the exact bind-group layouts the
+    /// scene pass binds.
+    pub scene_pipeline_layout: wgpu::PipelineLayout,
+    /// The registered custom-shader pipelines, in registration order; a
+    /// material's `custom_shader` field is an index into this list. Empty
+    /// unless an app/plugin registered one — frames without custom
+    /// materials are unchanged.
+    pub custom_shaders: Vec<crate::render::custom_shader::CustomShader>,
     pub shadow_pipeline: wgpu::RenderPipeline,
     pub sky_pipeline: wgpu::RenderPipeline,
     pub composite_pipeline: wgpu::RenderPipeline,
@@ -2228,6 +2288,32 @@ impl Renderer {
                 "shaders/scene.wgsl"
             ))),
         });
+        // The scene pipeline layout, stored on the renderer so custom
+        // shader pipelines (`register_custom_shader`) build against the
+        // exact bind-group layouts the scene pass binds. The wind variant
+        // carries no instance group (instanced draws route to the scene
+        // pipeline — the two features are mutually exclusive).
+        let scene_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("scene"),
+                bind_group_layouts: &[
+                    Some(&global_layout),
+                    Some(&material_layout),
+                    Some(&velocity_layout),
+                    Some(&instance_layout),
+                ],
+                immediate_size: 0,
+            });
+        let scene_wind_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("scene wind"),
+            bind_group_layouts: &[
+                Some(&global_layout),
+                Some(&material_layout),
+                Some(&velocity_layout),
+                None,
+            ],
+            immediate_size: 0,
+        });
         // The scene pipeline is built through a closure so the wind-sway
         // variant (`scene_wind.wgsl` — identical to `scene.wgsl` except for
         // the flag-gated vertex sway) shares every layout, target, blend,
@@ -2235,24 +2321,13 @@ impl Renderer {
         // shader, so their frames stay byte-identical by construction.
         let make_scene_pipeline = |module: &wgpu::ShaderModule,
                                    label: &'static str,
-                                   instance: Option<&wgpu::BindGroupLayout>,
+                                   layout: &wgpu::PipelineLayout,
                                    depth_write_enabled: bool,
                                    depth_compare: wgpu::CompareFunction|
          -> wgpu::RenderPipeline {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(
-                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some(label),
-                        bind_group_layouts: &[
-                            Some(&global_layout),
-                            Some(&material_layout),
-                            Some(&velocity_layout),
-                            instance,
-                        ],
-                        immediate_size: 0,
-                    }),
-                ),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module,
                     entry_point: Some("vs_main"),
@@ -2317,7 +2392,7 @@ impl Renderer {
         let scene_pipeline = make_scene_pipeline(
             &scene_module,
             "scene",
-            Some(&instance_layout),
+            &scene_pipeline_layout,
             true,
             wgpu::CompareFunction::Less,
         );
@@ -2332,7 +2407,7 @@ impl Renderer {
         let scene_wind_pipeline = make_scene_pipeline(
             &scene_wind_module,
             "scene wind",
-            None,
+            &scene_wind_layout,
             true,
             wgpu::CompareFunction::Less,
         );
@@ -2344,7 +2419,7 @@ impl Renderer {
         let scene_transparent_pipeline = make_scene_pipeline(
             &scene_module,
             "scene transparent",
-            Some(&instance_layout),
+            &scene_pipeline_layout,
             false,
             wgpu::CompareFunction::LessEqual,
         );
@@ -3215,6 +3290,8 @@ impl Renderer {
             scene_pipeline,
             scene_wind_pipeline,
             scene_transparent_pipeline,
+            scene_pipeline_layout,
+            custom_shaders: Vec::new(),
             shadow_pipeline,
             sky_pipeline,
             composite_pipeline,
@@ -3563,6 +3640,7 @@ impl Renderer {
             m.def.splat.is_none()
                 && m.def.overrides.is_none()
                 && def.overrides.is_none()
+                && m.def.custom_shader == def.custom_shader
                 && m.def.albedo == def.albedo
                 && m.def.tint == def.tint
         }) {
@@ -3859,6 +3937,135 @@ impl Renderer {
                 .as_ref()
                 .map(|(rgba, w, h)| (rgba.as_slice(), *w, *h)),
         ))
+    }
+
+    /// Register a custom shader (plan §A2): build the pipeline for `wgsl`
+    /// — the full source, conventionally
+    /// `format!("{PRELUDE}\n{body}")` with
+    /// [`crate::render::custom_shader::PRELUDE`] — with the scene
+    /// pipeline's layout, vertex buffers, colour targets (colour +
+    /// velocity), depth state and MSAA, and store it under `name`.
+    /// Returns the registration index a material selects through
+    /// [`Material::custom_shader`].
+    ///
+    /// Semantics are replace-by-name: registering an already-registered
+    /// name swaps its pipeline in place and returns the same index;
+    /// a new name appends. Validation runs under wgpu error scopes around
+    /// both shader-module and pipeline creation, so invalid WGSL, a
+    /// missing `vs_main`/`fs_main` entry point, or a layout mismatch
+    /// returns `Err("custom shader '<name>': <validation error>")`
+    /// instead of the uncaptured-error panic — and registers nothing: an
+    /// existing same-name pipeline is left untouched and the renderer
+    /// stays usable for the next frame.
+    ///
+    /// # Errors
+    ///
+    /// See above: the error message names the shader.
+    pub fn register_custom_shader(&mut self, name: &str, wgsl: &str) -> Result<u32, String> {
+        let device = &self.gpu.device;
+        let module_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(&format!("custom shader '{name}'")),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(wgsl)),
+        });
+        if let Some(err) = pollster::block_on(module_scope.pop()) {
+            return Err(format!("custom shader '{name}': {err}"));
+        }
+        let pipeline_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(&format!("custom shader '{name}'")),
+            layout: Some(&self.scene_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(vertex_layout())],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::SrcAlpha,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rg16Float,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                ],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: self.gpu.depth_format,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: self.gpu.msaa_samples,
+                mask: !0,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: self.pipeline_cache.as_ref(),
+        });
+        if let Some(err) = pollster::block_on(pipeline_scope.pop()) {
+            return Err(format!("custom shader '{name}': {err}"));
+        }
+        if let Some(idx) = self
+            .custom_shaders
+            .iter()
+            .position(|shader| shader.name == name)
+        {
+            self.custom_shaders[idx].pipeline = pipeline;
+            return Ok(idx as u32);
+        }
+        self.custom_shaders
+            .push(crate::render::custom_shader::CustomShader {
+                name: name.to_owned(),
+                pipeline,
+            });
+        Ok((self.custom_shaders.len() - 1) as u32)
+    }
+
+    /// The registration index for a custom shader name, as
+    /// [`Material::custom_shader`] expects — `None` when no shader is
+    /// registered under it.
+    #[must_use]
+    pub fn custom_shader_handle(&self, name: &str) -> Option<u32> {
+        self.custom_shaders
+            .iter()
+            .position(|shader| shader.name == name)
+            .map(|idx| idx as u32)
+    }
+
+    /// The valid custom-shader index a material selects: its handle when
+    /// the handle is in range, `None` for a plain material or an
+    /// unknown/out-of-range handle (which degrades to the forward path).
+    fn custom_pipeline_index(&self, material: &Material) -> Option<u32> {
+        material
+            .custom_shader
+            .filter(|id| (*id as usize) < self.custom_shaders.len())
     }
 
     /// Build one material bind group. A splat material binds its four layer
@@ -4991,12 +5198,18 @@ impl Renderer {
         // records are not consumed anywhere (the indirect list is contiguous
         // and cannot skip transparent slots): opaque draws fall back to
         // direct draws. Pixels are unchanged — the culling knob is a pure
-        // performance feature (see the module doc).
-        let (has_transparent, transparent_order) = {
+        // performance feature (see the module doc). A draw whose material
+        // carries a *valid* custom-shader handle is opaque-phase only: it
+        // never joins the transparent set, even when `is_transparent`
+        // reports the material transparent, and its presence bypasses the
+        // cull's indirect records for the frame exactly like a transparent
+        // draw (`has_custom` below). An unknown handle counts as neither
+        // — the draw degrades to the ordinary forward classification.
+        let (has_transparent, transparent_order, has_custom) = {
             let draw_transparent = |draw: &Draw| -> bool {
-                self.materials
-                    .get(draw.material as usize)
-                    .is_some_and(|m| is_transparent(&m.def))
+                self.materials.get(draw.material as usize).is_some_and(|m| {
+                    is_transparent(&m.def) && self.custom_pipeline_index(&m.def).is_none()
+                })
             };
             let mut order: Vec<usize> = view
                 .draws
@@ -5021,7 +5234,12 @@ impl Renderer {
                         .then_with(|| a.cmp(&b))
                 });
             }
-            (has_transparent, order)
+            let has_custom = view.draws.iter().any(|draw| {
+                self.materials
+                    .get(draw.material as usize)
+                    .is_some_and(|m| self.custom_pipeline_index(&m.def).is_some())
+            });
+            (has_transparent, order, has_custom)
         };
         // The compacted list — (visible count, source slots in compacted
         // order) — read back before the passes; None outside compacted mode.
@@ -5281,10 +5499,9 @@ impl Renderer {
                 // surface. (The cull AABB scratch may still include them;
                 // those records go unused on this frame's direct path.)
                 if has_transparent
-                    && self
-                        .materials
-                        .get(draw.material as usize)
-                        .is_some_and(|m| is_transparent(&m.def))
+                    && self.materials.get(draw.material as usize).is_some_and(|m| {
+                        is_transparent(&m.def) && self.custom_pipeline_index(&m.def).is_none()
+                    })
                 {
                     continue;
                 }
@@ -5303,7 +5520,7 @@ impl Renderer {
                 // variant. The same direct fallback applies when any
                 // transparent draw is present (records are not consumed on a
                 // transparent frame — see the partition above).
-                if culling && !has_transparent && !occlusion && i < MAX_CULL_DRAWS {
+                if culling && !has_transparent && !has_custom && !occlusion && i < MAX_CULL_DRAWS {
                     if compacted {
                         // Compacted: the visible draws only, each at its
                         // compacted position; culled draws issue nothing.
@@ -5565,7 +5782,40 @@ impl Renderer {
                 // Their velocity/params slot stays keyed by `i` there, and
                 // the mesh table (built from all draws) keeps their record
                 // unused. When no transparent draw exists this never fires.
-                if has_transparent && is_transparent(&material.def) {
+                if has_transparent
+                    && is_transparent(&material.def)
+                    && self.custom_pipeline_index(&material.def).is_none()
+                {
+                    continue;
+                }
+                // A valid custom-shader handle draws through its own
+                // pipeline, opaque-phase only: groups 0..=3 exactly as the
+                // scene pipeline binds them (globals, this material,
+                // per-draw params at the original slot `i`, flag-off
+                // instance group), mesh path/wind/cull-indirect skipped,
+                // always a direct draw. An unknown handle never reaches
+                // here (`custom_pipeline_index` is `None`) and degrades to
+                // the ordinary paths below.
+                if let Some(custom_idx) = self.custom_pipeline_index(&material.def) {
+                    if mesh_armed {
+                        self.mesh_report.draws_fallback += 1;
+                    }
+                    pass.set_pipeline(&self.custom_shaders[custom_idx as usize].pipeline);
+                    pass.set_bind_group(0, &self.global_bind_group, &[]);
+                    pass.set_bind_group(
+                        1,
+                        material.bind_group.as_ref().expect("material bind group"),
+                        &[],
+                    );
+                    pass.set_bind_group(
+                        2,
+                        &self.velocity_bind_group,
+                        &[i as u32 * VELOCITY_STRIDE as u32],
+                    );
+                    pass.set_bind_group(3, &self.instance_bind_group, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                     continue;
                 }
                 // The mesh path for this draw: armed, unblocked (not wind —
@@ -5635,8 +5885,11 @@ impl Renderer {
                     pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     // On a transparent frame the cull's indirect records are
                     // not consumed (they cannot skip transparent slots), so
-                    // opaque draws take the direct path below.
-                    if culling && !has_transparent && i < MAX_CULL_DRAWS {
+                    // opaque draws take the direct path below. The same
+                    // bypass applies on a frame with any valid custom draw
+                    // (`has_custom`): the indirect list cannot carry the
+                    // custom pipeline switch.
+                    if culling && !has_transparent && !has_custom && i < MAX_CULL_DRAWS {
                         if compacted {
                             // Compacted: the visible draws only, each at its
                             // compacted position; culled draws issue nothing.

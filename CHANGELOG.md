@@ -7,6 +7,31 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **A2: custom shader material seam** (plan §A2) — apps/plugins register
+  WGSL by name (`Renderer::register_custom_shader`, wrapped as
+  `Engine::register_custom_shader` so a plugin reaches it as
+  `app.engine.register_custom_shader(..)`; `custom_shader_handle` resolves
+  the name back). The source is `render::custom_shader::PRELUDE` — the
+  scene pass's uniform blocks/interfaces copied field for field, plus
+  `std_vertex` (the standard vertex path) and `motion_vector` (the scene
+  shader's exact velocity formula) — followed by the caller's
+  `vs_main`/`fs_main`. The pipeline matches the scene pipeline's layout
+  (now stored as `Renderer::scene_pipeline_layout`), targets, depth and
+  MSAA. `Material::custom_shader(handle)` selects it; re-registering a
+  name replaces its pipeline in place, and invalid WGSL / a missing entry
+  point returns `Err` naming the shader (wgpu error scopes, nothing
+  registered, no panic). Routing: valid custom draws are opaque-phase
+  only (never the transparent pass, even when faded/blended), skip the
+  mesh/wind/cull-indirect paths (a custom frame bypasses cull indirect
+  like a transparent frame), and degrade to the forward pipeline for
+  unknown handles; the instanced queue ignores the handle, and the depth
+  pre-pass/shadow pass keep `std_vertex` semantics. `plugin_demo`'s
+  `TintPlugin` registers `tint_stripes` in `build` and its cube draws
+  through it (evidence `shader=tint_stripes`; `plugin_demo.bmp` is the
+  one intentionally changed baseline, all others byte-identical). Tests:
+  `coverage_custom_shader` 9 + plugin_demo evidence/registry asserts.
+  New `docs/recipes.md` Recipe 4.
+
 - **A11: engine-owned platform entry — Android/desktop event-loop glue in
   `rusty::platform`** (plan §A11) — `run_native(make)` (desktop only:
   `EventLoop::new` → factory → `run_app`) and, on Android,

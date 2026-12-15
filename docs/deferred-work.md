@@ -404,10 +404,19 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   stage visibility on the velocity/params layout panicked renderer creation on
   non-mesh adapters; visibility now gated on the device feature
   (`velocity_layout_visibility`).
+- A2 custom shader seam (round 6) — `render::custom_shader::PRELUDE` (WGSL
+  contract + `std_vertex`/`motion_vector`), `Renderer::register_custom_shader`
+  (validation error scope, replace-by-name) + `custom_shader_handle`,
+  `Material::custom_shader`, opaque-phase custom pipeline routing with the
+  standard bind groups; unknown handles forward to the scene pipeline; custom
+  frames bypass the cull's indirect records; blend/transparent, wind,
+  instancing and the mesh path are unsupported for custom materials (use
+  `std_vertex` so depth/SSAO/shadow stay aligned); `docs/recipes.md` Recipe 4;
+  plugin_demo renders `tint_stripes` (intentional plugin_demo.bmp change).
 
 Still open from the plan (not started; each needs its own card + verify):
-A2 custom shader material seam; A12/B11 CI release workflow. Optional future
-lanes beyond the plan: a GPU particle/skinning draw path; shadow cascades and
+A12/B11 CI release workflow + platform matrix decision. Optional future lanes
+beyond the plan: a GPU particle/skinning draw path; shadow cascades and
 point-light shadows (the current ceiling is documented in A6 above).
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan

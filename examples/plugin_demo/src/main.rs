@@ -1,9 +1,12 @@
 //! plugin_demo — the plugin seam, end to end.
 //!
-//! One plugin ([`TintPlugin`]) registers a render pass, a `.txt` asset loader
-//! and a counting system through the [`App`](rusty::plugin::App) surface, and
-//! the evidence line prints all three every simulated second — the log is the
-//! proof that the seam carried the registrations into the engine.
+//! One plugin ([`TintPlugin`]) registers a render pass, a `.txt` asset loader,
+//! a counting system and a custom shader material through the
+//! [`App`](rusty::plugin::App) surface, and the evidence line prints all
+//! four every simulated second — the log is the proof that the seam carried
+//! the registrations into the engine. The cube draws through the plugin's
+//! custom shader (world-space stripes over its tint); if registration ever
+//! failed, it would fall back to the plain lit material.
 //!
 //! The frame path runs registered render passes at their declared stage
 //! boundaries (documented in `docs/architecture.md`), so the demo's pass runs
@@ -14,7 +17,8 @@
 //! the same flags as every other example; unknown argument → exit 2.
 
 use plugin_demo::{
-    LOADER_EXT, PASS_NAME, PLUGIN_NAME, PLUGIN_VERSION, TintCounters, TintPlugin, version_string,
+    CUSTOM_SHADER_NAME, LOADER_EXT, PASS_NAME, PLUGIN_NAME, PLUGIN_VERSION, TintCounters,
+    TintPlugin, version_string,
 };
 use rusty::asset::texture::TexId;
 use rusty::math::Vec3;
@@ -137,13 +141,24 @@ impl Scene {
             ),
         );
         let ground_mesh = engine.renderer.add_mesh(GpuMesh::new(device, &gm));
-        let cube_mat = engine.renderer.add_material(
-            Material::new(TexId::Rust)
-                .tinted([2.6, 2.1, 1.7, 1.0])
-                .rough(0.35)
-                .metal(0.85)
-                .glow(0.35),
-        );
+        // The cube draws through the plugin's custom shader when the
+        // registration landed (the normal path — `build_plugins` ran
+        // before `Scene::new`); otherwise it degrades to the plain lit
+        // material below, so a failed shader registration never breaks
+        // the demo.
+        let cube_mat =
+            engine
+                .renderer
+                .add_material(match engine.custom_shader_handle(CUSTOM_SHADER_NAME) {
+                    Some(handle) => Material::new(TexId::Flat)
+                        .tinted([1.9, 0.55, 0.18, 1.0])
+                        .custom_shader(handle),
+                    None => Material::new(TexId::Rust)
+                        .tinted([2.6, 2.1, 1.7, 1.0])
+                        .rough(0.35)
+                        .metal(0.85)
+                        .glow(0.35),
+                });
         let ground_mat = engine.renderer.add_material(
             Material::new(TexId::ConcreteFloor)
                 .tinted([0.6, 0.62, 0.68, 1.0])
@@ -199,9 +214,15 @@ impl Scene {
 /// Print the plugin evidence once per simulated second. The threshold is the
 /// frame count (60 steps of 1/60 s), not the accumulated f32 time, so the
 /// line is deterministic even at exactly 60 frames.
-fn print_evidence(counters: &TintCounters, second: u64) {
+fn print_evidence(engine: &Engine, counters: &TintCounters, second: u64) {
+    // Read live from the registry, not from a constant: `shader=none`
+    // would mean the plugin's registration failed and the cube fell
+    // back to the forward material.
+    let shader = engine
+        .custom_shader_handle(CUSTOM_SHADER_NAME)
+        .map_or("none", |_| CUSTOM_SHADER_NAME);
     println!(
-        "{NAME}: t={second}s plugin={PLUGIN_NAME} v{} pass={PASS_NAME} runs={} loader={LOADER_EXT} ticks={}",
+        "{NAME}: t={second}s plugin={PLUGIN_NAME} v{} pass={PASS_NAME} runs={} loader={LOADER_EXT} ticks={} shader={shader}",
         version_string(PLUGIN_VERSION),
         counters.pass_runs.load(Ordering::SeqCst),
         counters.ticks.load(Ordering::SeqCst),
@@ -236,7 +257,7 @@ fn run_offscreen(args: &Args) {
         // The frame path runs the registered pass at its stage boundary.
         engine.render_view(scene.view(&engine, sim_time));
         if frame.is_multiple_of(60) {
-            print_evidence(&counters, frame / 60);
+            print_evidence(&engine, &counters, frame / 60);
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         total_ms += ms;
@@ -249,8 +270,11 @@ fn run_offscreen(args: &Args) {
             .write_screenshot(path)
             .unwrap_or_else(|e| fail(&format!("screenshot: {e}")));
     }
+    let shader = engine
+        .custom_shader_handle(CUSTOM_SHADER_NAME)
+        .map_or("none", |_| CUSTOM_SHADER_NAME);
     println!(
-        "{NAME}: frames={frames} simulated={sim_time:.2}s avg_tick={:.3}ms worst_tick={worst_ms:.3}ms pass_runs={} ticks={}",
+        "{NAME}: frames={frames} simulated={sim_time:.2}s avg_tick={:.3}ms worst_tick={worst_ms:.3}ms pass_runs={} ticks={} shader={shader}",
         total_ms / f64::from(frames),
         counters.pass_runs.load(Ordering::SeqCst),
         counters.ticks.load(Ordering::SeqCst),
@@ -337,7 +361,7 @@ impl ApplicationHandler for App {
         // The frame path runs the registered pass at its stage boundary.
         engine.render_view(scene.view(engine, self.sim_time));
         if self.frame.is_multiple_of(60) {
-            print_evidence(&counters, self.frame / 60);
+            print_evidence(engine, &counters, self.frame / 60);
         }
         if let Some(window) = engine.window.as_ref() {
             window.request_redraw();

@@ -5,7 +5,9 @@
 //! Every test here builds an `Engine`, so construction is serialised — the
 //! suite runs under `RUST_TEST_THREADS=1` like the rest of the workspace.
 
-use plugin_demo::{LOADER_EXT, LOADER_NAME, PASS_NAME, PLUGIN_NAME, PLUGIN_VERSION, TintPlugin};
+use plugin_demo::{
+    CUSTOM_SHADER_NAME, LOADER_EXT, LOADER_NAME, PASS_NAME, PLUGIN_NAME, PLUGIN_VERSION, TintPlugin,
+};
 use rusty::Engine;
 use rusty::asset::loader::AssetLoader;
 use rusty::math::{Vec2, Vec3};
@@ -19,10 +21,11 @@ fn engine() -> Engine {
     Engine::new(None, None, 64, 48, 1.0 / 60.0, 1)
 }
 
-/// The registry holds the plugin before and after the build, and all three
+/// The registry holds the plugin before and after the build, and all four
 /// registrations are live: the renderer's pass list carries the pass, the
-/// asset server's loader registry claims the extension, the loader loads, and
-/// the system ticks with the schedule.
+/// asset server's loader registry claims the extension, the loader loads,
+/// the custom shader is in the renderer's shader registry, and the system
+/// ticks with the schedule.
 #[test]
 fn plugin_registrations_reach_the_engine_and_run() {
     let mut engine = engine();
@@ -46,6 +49,16 @@ fn plugin_registrations_reach_the_engine_and_run() {
         "pass_names: {:?}",
         engine.renderer.pass_names()
     );
+
+    // The custom shader registered through `app.engine` is in the
+    // renderer's registry, resolvable by name to the handle materials use.
+    assert_eq!(
+        engine.custom_shader_handle(CUSTOM_SHADER_NAME),
+        Some(0),
+        "custom shader handle lookup after build"
+    );
+    assert_eq!(engine.renderer.custom_shaders.len(), 1);
+    assert_eq!(engine.renderer.custom_shaders[0].name, CUSTOM_SHADER_NAME);
 
     // The loader is in the asset server's loader registry, and loads.
     assert_eq!(
