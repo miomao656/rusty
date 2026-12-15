@@ -728,14 +728,52 @@ carried per banner as `skin: Option<GpuSkin>` / `gpu_mesh: Option<u32>`:
   the scene draws and the shadow casters — take the chosen `(mesh, model)`
   pair from one helper, so the paths cannot drift apart.
 
+Second and third worked consumers — the animation character and the walk
+herd (card B2-skin-c) — take the same one-time decision from
+`engine.caps.compute` at build time, each with one honest difference:
+
+- **Animation** (`examples/animation/src/main.rs`): the character's rest
+  vertices are the bind-local records the CPU oracle consumes
+  (positions/normals/uvs/tangents, white colour); the skinned mesh
+  registers under the bind-local AABB inflated by the same formula
+  (30%/axis + 10% longest + 4 ups), and the character draws at identity
+  in both the scene and shadow lists through one `draw_mesh()` pair.
+  Per frame on the GPU path: `set_bones(&posed)` + `skin()` only — no
+  CPU skin, no vertex rebuild, no upload. Evidence: a startup
+  `caps compute=` line and `skinning=gpu|cpu` per second and on the
+  final line.
+- **Walk** (`examples/walk/src/animal.rs`): each animal builds its own
+  `GpuSkin` over the local bind pose; the world transform
+  (`translation(pos) * rotation_z(yaw)`, defined once in a
+  `world_matrix` helper) moves from the CPU vertex bake into
+  `Draw.model`, rewritten per frame by `Herd::update` as the animal
+  moves. Bounds are the local bind AABB inflated by the same formula,
+  unit-tested to cover every posed vertex across both clips; animals
+  remain non-shadow-casters, so the bounds feed only the cull.
+  Evidence has the identical shape (`caps compute=` at startup,
+  `skinning=` per second and final).
+- No compute: both examples keep their previous CPU paths unchanged
+  (dynamic mesh + `skin()` oracle; walk's baked world transform,
+  animation's world-space upload; identity draws) — `skinning=cpu`.
+
 Pixel note: the posed geometry is identical either way (the equivalence
 test above; the demo's wide/pool captures are byte-identical with the fit
 held neutral). The one visible delta of the GPU path is indirect:
 registering real bounds admits the banners into the shadow fit (the CPU
 dynamic meshes carry empty bounds), so the fitted shadow box follows the
 banner mounts and the courtyard shadow texel grid shifts — a few percent
-of pixels at shadow edges, measured per BMP in the CHANGELOG. The
-walk/animation examples deliberately stay on the CPU reference path.
+of pixels at shadow edges, measured per BMP in the CHANGELOG. The walk
+and animation consumers (B2-skin-c) follow the same shape: `walk.bmp`
+is byte-identical (animals cast no shadows, so no fit change reaches
+the frame), while `animation.bmp` moves by 25 px (max Δ73, bbox
+x479–493 y345–366 of 960×600, deterministic across captures) — the
+character is a shadow caster whose CPU dynamic mesh carried empty
+bounds, so the fit skipped it and the registered real bounds now frame
+the fitted map; the GPU/CPU pose drift (~1e-4 per vertex from FMA
+contraction — an empty-bounds probe differs from the CPU baseline by
+30 px in the same region, same-surface shadow flips, no silhouette
+pixels) flips the remaining PCF comparisons at the self-shadow
+boundary. Numbers per BMP in the CHANGELOG.
 
 Proven by `crates/rusty/tests/coverage_gpu_skinning_draw.rs`: posed
 skinned frames match the CPU-oracle control bit-for-bit (shadow edges

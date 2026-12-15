@@ -49,8 +49,8 @@
 //!   component for component against the CPU `skin()` oracle, whose
 //!   64-byte-record compute output the renderer also draws directly
 //!   through `Renderer::add_skinned_mesh` with no readback — the demo's
-//!   banners draw through it; the walk/animation examples keep the CPU
-//!   reference path) — and GPU culling
+//!   banners, the animation character and walk's animals draw through it
+//!   (CPU `skin()` fallback where compute is unavailable)) — and GPU culling
 //!   ([`render::cull::GpuCull`], index-set-equal to the CPU frustum test and
 //!   pixel-identical to direct draws, with a conservative depth-based
 //!   occlusion half; the frame knobs are off by default)

@@ -7,6 +7,40 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **B2-skin-c: the walk and animation examples move onto the GPU skinning
+  draw path** — the last CPU-only skinning consumers gone. Both take one
+  decision at build time from `engine.caps.compute`: the animation
+  character and walk's four animals build a `GpuSkin` over their
+  bind-local rest vertices (the exact records the CPU `skin()` oracle
+  consumes), register via `Renderer::add_skinned_mesh` under bounds
+  inflated from the bind-local AABB (30%/axis + 10% longest + 4 ups —
+  the demo banners' formula; the bounds helper is unit-tested in both
+  examples, and walk additionally pins that every posed vertex across
+  both clips stays inside), and pose per frame with `set_bones` +
+  `skin()` only. Draws: animation draws `(skinned_mesh, identity)` in
+  the scene and shadow lists through one `draw_mesh()` helper; walk
+  carries `model = translation(pos) * rotation_z(yaw)` (one shared
+  `world_matrix` helper, rewritten per frame by `Herd::update`) and
+  keeps animals out of `shadow_draws` (the documented trade,
+  unchanged). The CPU fallback is byte-equivalent where compute is
+  unavailable (dynamic mesh + `skin()` oracle; walk's world bake).
+  Evidence in both examples: a startup `caps compute=` line (the demo's
+  shape) and `skinning=gpu|cpu` on the per-second and final lines;
+  integration tests assert `skinning=gpu` iff compute is reported.
+  Tests: animation +3 unit (bounds) +1 integration; walk +4 unit
+  (bounds formula, posed-animals containment, rest vertices ≡ bind,
+  world matrix) +1 integration. Pixel delta (deterministic across
+  captures; manual capture ≡ verify capture): `walk.bmp` byte-identical;
+  `animation.bmp` 25 px differ (max Δ73, bbox x479–493 y345–366 of
+  960×600) — shadow-edge flips only (same-surface shading ratios, no
+  silhouette pixels): the character's real bounds now enter the shadow
+  fit (its CPU dynamic mesh carried empty bounds, so the fit skipped
+  it), and the GPU/CPU pose drift (~1e-4 per vertex from FMA
+  contraction; an empty-bounds probe differs from the CPU baseline by
+  30 px in the same region) flips a few PCF comparisons at the
+  self-shadow boundary. Accepted as the new `animation.bmp` baseline;
+  the other 12 BMPs are byte-identical.
+
 - **VID-POST-ROWS: the seven inert post rows are removed from the Video
   settings page** — `video.reflections`, `video.ssao`, `video.fxaa`,
   `video.dof`, `video.bloom`, `video.exposure` and `video.vignette`

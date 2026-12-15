@@ -417,6 +417,14 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   depth/SSAO/shadow stay aligned); lighting comes from the shared
   `shade_lit` helper (A2-lighting); `docs/recipes.md` Recipe 4; plugin_demo
   renders `tint_stripes` (intentional plugin_demo.bmp change).
+- B2-skin-c walk + animation — both examples choose the GPU skinning draw
+  path when `engine.caps.compute` (bind-local rest vertices, weights from the
+  bind data, `set_bones(&posed)` + `skin()` per frame, `add_skinned_mesh` with
+  inflated bind bounds), CPU `skin()` + dynamic mesh as the fallback; walk
+  animals draw at `Draw.model` (shared world-matrix helper) and remain out of
+  `shadow_draws`; evidence `skinning=gpu|cpu` + `caps compute=`; walk.bmp
+  byte-identical, animation.bmp 25 px shadow-edge delta (real bounds enter the
+  shadow fit + FMA drift), other 12 BMPs identical.
 - VID-POST-ROWS — the seven never-applied post rows removed from
   `VideoGroup`/the Video page (now exactly Fullscreen, Vertical sync, MSAA
   startup-only, Shadows); old settings keys load-and-drop and `get`/`set`
@@ -458,7 +466,8 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   rest vertices + `Draw.model`, inflated `banner_bounds` for the shadow fit,
   CPU dynamic-mesh fallback; evidence `skinning=gpu|cpu`). The shadow fit now
   includes the skinned bounds, shifting five courtyard demo BMPs
-  (deterministic, regenerated); walk/animation stay CPU references.
+  (deterministic, regenerated); B2-skin-c moved walk/animation onto the same
+  path (walk.bmp identical; animation.bmp 25 px shadow-edge delta).
 - B2-part-a GPU particle draw path (engine) — `particles_draw.wgsl` (17th
   shader) expands particle state into camera-facing `Vertex` quads (60 B × 4
   = 240 B/slot, dead slots degenerate); `GpuSim::expand_quads(&Camera)`,
@@ -493,11 +502,10 @@ VID-POST-ROWS (the seven inert post rows removed from the Video page) and
 B2-part-b. `compute_only()` was removed — both GPU
 compute features now have frame paths; the demo's embers and banners draw
 through them on compute-capable devices (CPU fallbacks documented). Optional
-future lanes: switching walk/animation to the skinned draw path (deliberately
-CPU references today); shadow cascades and point-light shadows (the current
-ceiling is documented in A6 above); A2 follow-ups (custom-shader
-wind/instancing, custom material texture bindings beyond the documented
-group-1 slots); a first real tag run of `release.yml` on GitHub.
+future lanes: shadow cascades and point-light shadows (the current ceiling is
+documented in A6 above); A2 follow-ups (custom-shader wind/instancing, custom
+material texture bindings beyond the documented group-1 slots); a first real
+tag run of `release.yml` on GitHub.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):

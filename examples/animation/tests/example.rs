@@ -19,6 +19,13 @@ fn stdout_of(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// The value of `key=` in a line, or `None`.
+fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let start = line.find(&format!("{key}="))? + key.len() + 1;
+    let rest = &line[start..];
+    Some(rest.split_whitespace().next().unwrap_or(rest))
+}
+
 /// The example builds an engine offscreen and runs N frames without panicking.
 #[test]
 fn runs_offscreen_without_panicking() {
@@ -134,5 +141,62 @@ fn evidence_line_reports_a_clip_and_a_blend_factor() {
     assert!(
         stdout.contains("avg_tick="),
         "missing tick timing in:\n{stdout}"
+    );
+}
+
+/// The skinning path (`skinning=gpu|cpu`) matches the caps line's compute
+/// capability on the per-second and final lines: GPU skinning where the
+/// adapter reports compute, the CPU `skin()` fallback where it does not.
+#[test]
+fn skinning_path_matches_compute_capability() {
+    // 130 frames at 1/60 s is 2.17 s, so at least one per-second line and
+    // the final line print.
+    let out = run(&[
+        "--offscreen",
+        "--frames",
+        "130",
+        "--width",
+        "64",
+        "--height",
+        "48",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = stdout_of(&out);
+    let caps = stdout
+        .lines()
+        .find(|l| l.contains("caps compute="))
+        .unwrap_or_else(|| panic!("no caps line in:\n{stdout}"));
+    let expected = match field(caps, "compute") {
+        Some("true") => "gpu",
+        Some("false") => "cpu",
+        other => panic!("unparsable compute capability {other:?} in: {caps}"),
+    };
+    let per_second: Vec<&str> = stdout
+        .lines()
+        .filter(|l| l.contains("animation: t="))
+        .collect();
+    assert!(
+        !per_second.is_empty(),
+        "no per-second evidence lines in:\n{stdout}"
+    );
+    for line in stdout.lines().filter(|l| l.contains("skinning=")) {
+        assert_eq!(
+            field(line, "skinning"),
+            Some(expected),
+            "skinning path does not follow the compute capability: {line}"
+        );
+    }
+    let final_line = stdout
+        .lines()
+        .rfind(|l| l.contains("frames="))
+        .expect("no final evidence line");
+    assert_eq!(
+        field(final_line, "skinning"),
+        Some(expected),
+        "final line lacks the skinning path: {final_line}"
     );
 }

@@ -631,9 +631,9 @@ struct SkinWeights {
 ///
 /// The pass itself is the draw path's producer: call [`GpuSkin::skin`] after
 /// uploading rest/weights/bones, then draw (via `add_skinned_mesh`); the
-/// demo's banners use this path on compute-capable devices and fall back to
-/// the CPU `skin()` + dynamic-mesh path otherwise. The walk/animation
-/// examples keep the CPU reference path (documented).
+/// demo's banners, the animation character and walk's animals use this path
+/// on compute-capable devices and fall back to the CPU `skin()` + dynamic-mesh
+/// path otherwise.
 pub struct GpuSkin {
     device: wgpu::Device,
     queue: wgpu::Queue,

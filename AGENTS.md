@@ -103,7 +103,11 @@ settings-derived `ember_bounds`, GPU alive readback only on the evidence
 cadence; dust field and the non-compute fallback stay CPU bucket meshes;
 evidence `particles=gpu|cpu`) — four courtyard demo BMPs shifted in the ember
 plumes only (2339/2339/3312/446 px, max Δ ≤68, deterministic; pool, landscape
-and the 8 non-demo BMPs identical) — VID-SHADOW-MSAA `video.shadows` toggle (`Renderer::shadows_enabled`, the
+and the 8 non-demo BMPs identical) — B2-skin-c walk + animation draw through
+it too (walk world in `Draw.model`, per-animal skins; `skinning=gpu|cpu` +
+`caps compute=` evidence; walk.bmp byte-identical, animation.bmp 25 px
+shadow-edge delta from the real bounds entering the shadow fit plus shader
+FMA drift — deterministic, regenerated) — VID-SHADOW-MSAA `video.shadows` toggle (`Renderer::shadows_enabled`, the
 camera uniform's `shadows_on` flag in `scene_lighting.wgsl`/`mesh.wgsl`,
 `shadow_attenuation` early-out, shadow pass skipped when off; custom
 `shade_lit` inherits it) and startup MSAA (`Gpu::new_with_msaa`/
@@ -120,8 +124,8 @@ plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.35%, editor 95.14%,
-1305 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.34%, editor 95.14%,
+1314 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -260,8 +264,9 @@ Linux (build + smoke + package) and macOS (build + package) archives via
   features have frame paths**; `Feature::compute_only()` was removed (no
   feature is compute-only). GpuSkinning: `GpuSkin` output is a `VERTEX`
   buffer drawn by `Renderer::add_skinned_mesh` through skinned
-  scene/transparent/depth/shadow pipelines (demo banners use it on
-  compute-capable devices; walk/animation keep the CPU reference).
+  scene/transparent/depth/shadow pipelines (demo banners, the animation
+  character and walk's animals use it on compute-capable devices; CPU
+  `skin()` fallback otherwise).
   GpuParticles: `GpuSim::expand_quads` computes camera-facing quads into a
   `Vertex`-layout buffer (`quad_buffer`, 240 B/slot) drawn by
   `Renderer::add_gpu_mesh` (expansion matches the CPU reference
@@ -342,7 +347,7 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1305 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1314 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,

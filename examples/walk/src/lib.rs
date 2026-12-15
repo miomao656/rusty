@@ -24,8 +24,11 @@
 //! light count, the animal count, the frames any animal walked, an animal
 //! fingerprint and the stream's final wave phase). Four procedural
 //! quadrupeds wander the ground near the path's end on a seeded state
-//! machine ([`animal`]), skinned and animated every
-//! frame. The binary exits non-zero when the run did not produce a convincing
+//! machine ([`animal`]), skinned and animated every frame — through
+//! `GpuSkin` + `Renderer::add_skinned_mesh` where the adapter reports
+//! compute, the CPU `skin()` bake otherwise (`skinning=gpu|cpu` in the
+//! evidence, with a `caps compute=` line at startup; see the `animal`
+//! module). The binary exits non-zero when the run did not produce a convincing
 //! walk (`moved > 400` ups, `jumps >= 1`, grounded fraction `> 0.5`) or a
 //! convincing world (`trees >= 30`, `mountains >= 8`, `animals >= 3`), so the
 //! evidence line is the proof, not a log.
@@ -146,6 +149,7 @@ fn run_offscreen(args: &Args) {
     let mut engine = Engine::new(None, None, args.width, args.height, STEP, 2);
     engine.renderer.ensure_offscreen();
     let mut scene = Scene::new(&mut engine, args.seed);
+    println!("{NAME}: caps compute={}", engine.caps.compute);
     // PlayerController needs concrete RapierWorld access.
     let mut player = if let Some(rapier) = engine.physics_as_rapier() {
         PlayerController::new(rapier, Vec3::ZERO, PlayerConfig::default())
@@ -200,8 +204,8 @@ fn run_offscreen(args: &Args) {
         }
         if sim_time >= next_evidence {
             println!(
-                "{NAME}: t={:.0}s pos=({:.1},{:.1},{:.1}) grounded={}",
-                next_evidence, pos.x, pos.y, pos.z, player.grounded
+                "{NAME}: t={:.0}s pos=({:.1},{:.1},{:.1}) grounded={} skinning={}",
+                next_evidence, pos.x, pos.y, pos.z, player.grounded, scene.animals.skin_path
             );
             next_evidence += 1.0;
         }
@@ -236,7 +240,7 @@ fn run_offscreen(args: &Args) {
         && scene.mountains >= 8
         && scene.animals.count >= 3;
     println!(
-        "{NAME}: moved={moved:.1} ups jumps={jumps} grounded={grounded_frames}/{frames} trees={} stream=on house=on mountains={} treehash={} lights={} animals={} walking={} animalhash={} waterphase={:.2} seed={} evidence={}",
+        "{NAME}: moved={moved:.1} ups jumps={jumps} grounded={grounded_frames}/{frames} trees={} stream=on house=on mountains={} treehash={} lights={} animals={} walking={} animalhash={} waterphase={:.2} skinning={} seed={} evidence={}",
         scene.trees,
         scene.mountains,
         scene.treehash,
@@ -245,6 +249,7 @@ fn run_offscreen(args: &Args) {
         scene.animals.walking_frames,
         scene.animals.hash(args.seed),
         water::water_phase(sim_time),
+        scene.animals.skin_path,
         args.seed,
         if ok { "ok" } else { "insufficient" }
     );
@@ -429,6 +434,7 @@ impl ApplicationHandler for App {
         // through `render_view_with_overlay`.
         engine.build_overlay();
         let scene = Scene::new(&mut engine, self.args.seed);
+        println!("{NAME}: caps compute={}", engine.caps.compute);
         // PlayerController needs concrete RapierWorld access.
         let player = if let Some(rapier) = engine.physics_as_rapier() {
             PlayerController::new(rapier, Vec3::ZERO, PlayerConfig::default())
@@ -509,9 +515,13 @@ impl ApplicationHandler for App {
         }
         if self.sim_time >= self.next_evidence {
             let pos = player.position();
+            let skin_path = self
+                .scene
+                .as_ref()
+                .map_or("cpu", |scene| scene.animals.skin_path);
             println!(
-                "{NAME}: t={:.0}s pos=({:.1},{:.1},{:.1}) grounded={}",
-                self.next_evidence, pos.x, pos.y, pos.z, player.grounded
+                "{NAME}: t={:.0}s pos=({:.1},{:.1},{:.1}) grounded={} skinning={}",
+                self.next_evidence, pos.x, pos.y, pos.z, player.grounded, skin_path
             );
             self.next_evidence += 1.0;
         }

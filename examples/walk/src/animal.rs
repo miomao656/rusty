@@ -10,12 +10,21 @@
 //! to front-right/rear-left, root bob, tail sway), cross-faded by the
 //! animator's 0.25 s blend.
 //!
-//! Per frame the herd follows `examples/animation`'s `pose_skin_upload`
-//! exactly: `pose` → compose posed locals root-first → [`skin`] → bake the
-//! animal's world transform (translation + yaw) into the skinned vertices →
-//! [`GpuMesh::update_vertices`]. The renderer draws with identity matrices,
-//! so the world transform is baked into the upload, like the animation
-//! example's world-space upload.
+//! Per frame the herd poses exactly like `examples/animation`: `pose` →
+//! compose posed locals root-first → skin. On a compute-capable adapter
+//! (`engine.caps.compute`, decided once in [`Herd::build`]) the skinning
+//! runs in the [`GpuSkin`] compute pass over the bind-local rest vertices
+//! and draws through `Renderer::add_skinned_mesh` with
+//! `Draw.model = translation(pos) * rotation_z(yaw)` — the shader applies
+//! the world transform the CPU path used to bake into the vertices. The
+//! herd updates that model every frame as the animal moves. Without
+//! compute the CPU [`skin`] path is unchanged: bake the world transform
+//! into the skinned vertices → [`GpuMesh::update_vertices`], drawn at
+//! identity. The evidence prints which path ran as `skinning=gpu|cpu`
+//! (with a `caps compute=` line at startup). The registered skinned
+//! bounds are the local bind AABB inflated for bone rotations; the cull
+//! transforms them by `Draw.model`, and the shadow fit never sees them
+//! (below).
 //!
 //! **RNG threading:** the herd is built at the *end* of [`crate::scene::Scene::new`]'s
 //! single `Rng` stream (forest → mountains → animals), so tree and mountain
@@ -24,15 +33,19 @@
 //! every random number in the example comes from the one seeded generator.
 //!
 //! **Shadow trade:** animals are *not* shadow casters (they are not in
-//! `shadow_draws`). Four skinned meshes per frame would stretch the 2048²
-//! shadow fit and the casters are small enough that their absence is not
-//! noticeable at the walkthrough's distances; scenery exclusions like the
-//! mountains and foliage already set the precedent.
+//! `shadow_draws`) — on either skinning path. Four skinned meshes per
+//! frame would stretch the 2048² shadow fit and the casters are small
+//! enough that their absence is not noticeable at the walkthrough's
+//! distances; scenery exclusions like the mountains and foliage already
+//! set the precedent. The GPU path's registered bounds therefore feed
+//! only the frustum cull (via `Draw.model`), never the shadow fit, so
+//! the fitted shadow map is unchanged by the path choice.
 
 use crate::scene::Site;
 use rusty::asset::texture::TexId;
+use rusty::math::Aabb;
 use rusty::math::deg;
-use rusty::render::anim::{AnimClip, Animator, Keyframe, Skeleton, skin};
+use rusty::render::anim::{AnimClip, Animator, GpuSkin, Keyframe, Skeleton, skin};
 use rusty::render::mesh::{GpuMesh, MeshBuilder, Vertex};
 use rusty::render::{Draw, Material};
 use rusty::rng::Rng;
@@ -404,6 +417,66 @@ fn build_bind(sk: &Skeleton) -> Bind {
     }
 }
 
+/// An animal's world transform: translation to its ground position and
+/// yaw about Z. The CPU path bakes it into the skinned vertices; the GPU
+/// path carries it in `Draw.model` — one definition here, so the two
+/// paths cannot drift apart.
+fn world_matrix(pos: (f32, f32), yaw: f32) -> Mat4 {
+    Mat4::translation(Vec3::new(pos.0, pos.1, 0.0)) * Mat4::rotation_z(yaw)
+}
+
+/// The GPU path's rest pose: the bind-local `Vertex` records `GpuSkin`
+/// consumes — the same positions/normals/uvs/tangents the CPU [`skin`]
+/// oracle reads from [`Bind`], white colour via `Vertex::new`. The world
+/// transform is NOT baked in; `Draw.model` carries [`world_matrix`].
+fn rest_vertices(bind: &Bind) -> Vec<Vertex> {
+    (0..bind.positions.len())
+        .map(|i| {
+            Vertex::new(
+                Vec3::new(
+                    bind.positions[i][0],
+                    bind.positions[i][1],
+                    bind.positions[i][2],
+                ),
+                Vec3::new(bind.normals[i][0], bind.normals[i][1], bind.normals[i][2]),
+                bind.uvs[i],
+                bind.tangents[i],
+            )
+        })
+        .collect()
+}
+
+/// The bounds a GPU-skinned animal mesh is registered with: the local
+/// bind AABB inflated on every side by 30% of that axis's extent plus
+/// 10% of the longest extent plus a 4-ups pad (the demo banners' and the
+/// animation example's formula — the longest-extent term covers points
+/// a bone rotation swings onto an axis that is thin at rest). The bounds
+/// live in local bind space; the cull transforms them by `Draw.model`
+/// (`translation(pos) * rotation_z(yaw)`), and the shadow fit never sees
+/// them (animals are not shadow casters). Empty input is the zero box
+/// (degrade, never panic).
+fn skinned_bounds(positions: &[[f32; 3]]) -> Aabb {
+    if positions.is_empty() {
+        return Aabb::new(Vec3::ZERO, Vec3::ZERO);
+    }
+    let mut min = Vec3::ONE * f32::INFINITY;
+    let mut max = Vec3::ONE * f32::NEG_INFINITY;
+    for p in positions {
+        let v = Vec3::new(p[0], p[1], p[2]);
+        min = min.min(v);
+        max = max.max(v);
+    }
+    let rest = Aabb::new(min, max);
+    let size = rest.max - rest.min;
+    let longest = size.x.max(size.y).max(size.z);
+    let margin = Vec3::new(
+        size.x * 0.30 + longest * 0.10 + 4.0,
+        size.y * 0.30 + longest * 0.10 + 4.0,
+        size.z * 0.30 + longest * 0.10 + 4.0,
+    );
+    Aabb::new(rest.min - margin, rest.max + margin)
+}
+
 /// True when a wander target `(x, y)` is legal: within [`WANDER_RADIUS`] of
 /// `home` but at least [`WANDER_MIN`] away, outside the animal stream band,
 /// the house footprint, every tree trunk (conservatively [`TRUNK_CLEAR`] ups)
@@ -468,7 +541,17 @@ struct Animal {
     /// Facing, radians; +X forward at 0, toward the travel direction.
     yaw: f32,
     state: State,
+    /// Dynamic mesh the CPU fallback path uploads into (created
+    /// unconditionally; only uploaded to on that path).
     mesh: u32,
+    /// GPU skin pass over `bind`, present only when the device reported
+    /// compute at herd build time.
+    skin: Option<GpuSkin>,
+    /// Mesh registered from the GPU skin output (`add_skinned_mesh`);
+    /// present exactly when `skin` is. Drawn with [`world_matrix`] as its
+    /// model (kept current by [`Herd::update`]); the CPU fallback draws
+    /// `mesh` at identity with the world baked into its vertices.
+    gpu_mesh: Option<u32>,
     bind: Bind,
     /// Per-frame scratch: posed locals, world matrices, skinned output.
     locals: Vec<Mat4>,
@@ -479,9 +562,12 @@ struct Animal {
 }
 
 impl Animal {
-    /// Pose, skin, bake the world transform and upload — the animation
-    /// example's `pose_skin_upload`, with the animal's translation + yaw
-    /// folded into the skinned vertices (the renderer draws identity).
+    /// Pose and skin one frame — the animation example's
+    /// `pose_skin_upload`, with the animal's translation + yaw folded in.
+    /// GPU path: `set_bones` + `skin()` only, and the herd keeps the
+    /// draw's `Draw.model` at [`world_matrix(pos, yaw)`] so the shader
+    /// applies the world transform. CPU fallback: [`skin`], bake
+    /// [`world_matrix`] into the vertices, upload; the draw is identity.
     fn step_and_upload(&mut self, engine: &mut Engine, pos: (f32, f32), yaw: f32) {
         self.anim.pose(&mut self.locals);
         for i in 0..self.sk.bones.len() {
@@ -492,6 +578,11 @@ impl Animal {
                 self.locals[i]
             };
         }
+        if let Some(skin) = &mut self.skin {
+            skin.set_bones(&self.posed);
+            skin.skin();
+            return;
+        }
         skin(
             &self.bind.positions,
             &self.bind.normals,
@@ -501,7 +592,7 @@ impl Animal {
             &mut self.out_pos,
             &mut self.out_nrm,
         );
-        let world = Mat4::translation(Vec3::new(pos.0, pos.1, 0.0)) * Mat4::rotation_z(yaw);
+        let world = world_matrix(pos, yaw);
         let normal_world = world.normal_matrix();
         self.verts.clear();
         for i in 0..self.bind.positions.len() {
@@ -536,17 +627,29 @@ pub struct Herd {
     /// Frames where at least one animal was in its walk state (evidence
     /// `walking=`).
     pub walking_frames: u32,
+    /// Which skinning path the herd took, decided once in `build` from
+    /// `engine.caps.compute`: `"gpu"` when every animal carries a
+    /// `GpuSkin`, `"cpu"` for the dynamic-mesh fallback. Printed as
+    /// `skinning=` in the evidence.
+    pub skin_path: &'static str,
 }
 
 impl Herd {
     /// Build the herd at the end of the scene's rng stream: four animals at
     /// [`HOMES`], each with its own dynamic mesh, Wood-tinted material and
     /// animator playing `idle`. The rest pose is uploaded immediately so the
-    /// first frame already shows the animals.
+    /// first frame already shows the animals. One skinning decision for
+    /// the whole herd, taken here from `engine.caps.compute`: every animal
+    /// builds a `GpuSkin` over the local bind pose and registers a skinned
+    /// mesh (drawn at [`world_matrix`]) when compute runs; otherwise the
+    /// CPU bake-into-vertices path below is used unchanged. The dynamic
+    /// mesh is created unconditionally either way (the GPU path simply
+    /// never uploads to it).
     pub fn build(engine: &mut Engine, rng: &mut Rng, trees: &[(f32, f32)]) -> Herd {
         let sk = build_skeleton();
         let bind = build_bind(&sk);
         let n = bind.positions.len();
+        let use_gpu_skin = engine.caps.compute;
         let mut animals = Vec::with_capacity(HOMES.len());
         let mut draws = Vec::with_capacity(HOMES.len());
         for (i, &home) in HOMES.iter().enumerate() {
@@ -562,6 +665,34 @@ impl Herd {
                 ))
             };
             engine.renderer.meshes[mesh as usize].update_indices(&engine.gpu.queue, &bind.indices);
+            let (skin, gpu_mesh) = if use_gpu_skin {
+                // GPU path: rest pose is the local bind pose (world NOT
+                // baked — `Draw.model` applies `world_matrix`), weights
+                // upload once, and the compute output registers as a
+                // skinned mesh under inflated local bounds. Identity
+                // bones + an initial `skin()` keep the buffer valid
+                // before the first `step_and_upload` poses it (which
+                // runs just below, before the first draw).
+                let mut skin = GpuSkin::new(
+                    &engine.gpu.device,
+                    &engine.gpu.queue,
+                    &engine.caps,
+                    n as u32,
+                    sk.bones.len() as u32,
+                );
+                skin.set_rest(&rest_vertices(&bind));
+                skin.set_weights(&bind.weights, &bind.values);
+                skin.set_bones(&vec![Mat4::IDENTITY; sk.bones.len()]);
+                let gpu_mesh = engine.renderer.add_skinned_mesh(
+                    &bind.indices,
+                    &skin,
+                    skinned_bounds(&bind.positions),
+                );
+                skin.skin();
+                (Some(skin), Some(gpu_mesh))
+            } else {
+                (None, None)
+            };
             let mut anim = Animator::new();
             let idle = anim.add_clip(idle_clip());
             let walk = anim.add_clip(walk_clip());
@@ -578,6 +709,8 @@ impl Herd {
                     timer: rng.range(IDLE_MIN, IDLE_MAX),
                 },
                 mesh,
+                skin,
+                gpu_mesh,
                 bind: bind.clone(),
                 locals: vec![Mat4::IDENTITY; sk.bones.len()],
                 posed: vec![Mat4::IDENTITY; sk.bones.len()],
@@ -586,10 +719,18 @@ impl Herd {
                 verts: Vec::with_capacity(n),
             };
             animal.step_and_upload(engine, home, animal.yaw);
+            // GPU path draws the skinned mesh at the animal's world
+            // transform; the CPU fallback draws the dynamic mesh at
+            // identity (world baked into its vertices). `Herd::update`
+            // keeps the GPU model current as the animal moves.
+            let (draw_mesh, model) = match animal.gpu_mesh {
+                Some(gpu_mesh) => (gpu_mesh, world_matrix(home, animal.yaw)),
+                None => (mesh, Mat4::IDENTITY),
+            };
             draws.push(Draw {
-                mesh,
+                mesh: draw_mesh,
                 material: mat,
-                model: Mat4::IDENTITY,
+                model,
             });
             animals.push(animal);
         }
@@ -600,6 +741,7 @@ impl Herd {
             rng: rng.clone(),
             count: HOMES.len(),
             walking_frames: 0,
+            skin_path: if use_gpu_skin { "gpu" } else { "cpu" },
         }
     }
 
@@ -614,7 +756,7 @@ impl Herd {
     /// state.
     pub fn update(&mut self, engine: &mut Engine, dt: f32) {
         let site = Site::default();
-        for a in self.animals.iter_mut() {
+        for (i, a) in self.animals.iter_mut().enumerate() {
             // Copy the state out so the match arms can reassign it and call
             // back into the herd's rng without borrowing conflicts.
             let state = a.state;
@@ -655,6 +797,12 @@ impl Herd {
             a.state = next;
             a.anim.step(dt);
             a.step_and_upload(engine, a.pos, a.yaw);
+            // GPU path: the draw's model carries the world transform the
+            // CPU bake folds into its vertices, so keep it current with
+            // the animal's new pos/yaw. CPU-path draws stay at identity.
+            if a.gpu_mesh.is_some() {
+                self.draws[i].model = world_matrix(a.pos, a.yaw);
+            }
         }
         if self
             .animals
@@ -786,5 +934,153 @@ mod tests {
         let near_house = (800.0, 500.0);
         assert!(!wander_target_ok(850.0, 560.0, near_house, &site, &trees));
         assert!(wander_target_ok(860.0, 500.0, near_house, &site, &trees));
+    }
+
+    /// Component-wise box comparison with a small epsilon (the inflation
+    /// formula's 0.30/0.10 factors are not exact in binary).
+    fn assert_box(b: &Aabb, min: Vec3, max: Vec3) {
+        let eps = 1e-5;
+        assert!(
+            (b.min.x - min.x).abs() < eps,
+            "min.x {} != {min:?}",
+            b.min.x
+        );
+        assert!(
+            (b.min.y - min.y).abs() < eps,
+            "min.y {} != {min:?}",
+            b.min.y
+        );
+        assert!(
+            (b.min.z - min.z).abs() < eps,
+            "min.z {} != {min:?}",
+            b.min.z
+        );
+        assert!(
+            (b.max.x - max.x).abs() < eps,
+            "max.x {} != {max:?}",
+            b.max.x
+        );
+        assert!(
+            (b.max.y - max.y).abs() < eps,
+            "max.y {} != {max:?}",
+            b.max.y
+        );
+        assert!(
+            (b.max.z - max.z).abs() < eps,
+            "max.z {} != {max:?}",
+            b.max.z
+        );
+    }
+
+    /// `skinned_bounds` inflates the rest AABB by the demo formula (30%
+    /// of each axis extent + 10% of the longest extent + 4 ups a side);
+    /// empty input degrades to the zero box.
+    #[test]
+    fn skinned_bounds_inflate_the_rest_aabb_on_every_axis() {
+        let positions = [[0.0, 0.0, 0.0], [10.0, 20.0, 30.0]];
+        let b = skinned_bounds(&positions);
+        // Extents (10, 20, 30), longest 30 → margins (10, 13, 16).
+        assert_box(
+            &b,
+            Vec3::new(-10.0, -13.0, -16.0),
+            Vec3::new(20.0, 33.0, 46.0),
+        );
+        for p in &positions {
+            assert!(
+                b.contains(Vec3::new(p[0], p[1], p[2])),
+                "rest point outside"
+            );
+        }
+        assert_eq!(skinned_bounds(&[]), Aabb::new(Vec3::ZERO, Vec3::ZERO));
+    }
+
+    /// The registered bounds cover the animals as posed: every bind
+    /// position, and every position the CPU `skin()` oracle produces
+    /// across the idle and walk clips, stays inside — so the cull (which
+    /// transforms the bounds by `Draw.model`) never hides a live animal
+    /// whose posed vertices are on screen.
+    #[test]
+    fn skinned_bounds_cover_the_posed_animals() {
+        let sk = build_skeleton();
+        let bind = build_bind(&sk);
+        let bounds = skinned_bounds(&bind.positions);
+        for p in &bind.positions {
+            assert!(
+                bounds.contains(Vec3::new(p[0], p[1], p[2])),
+                "bind point {p:?} outside {bounds:?}"
+            );
+        }
+        let nb = sk.bones.len();
+        let mut locals = vec![Mat4::IDENTITY; nb];
+        let mut posed = vec![Mat4::IDENTITY; nb];
+        let mut out_pos = Vec::new();
+        let mut out_nrm = Vec::new();
+        for clip in [idle_clip(), walk_clip()] {
+            for step in 0..=8 {
+                let t = clip.duration * step as f32 / 8.0;
+                // Mirror `Animator::pose`'s identity reset before sampling.
+                locals.iter_mut().for_each(|m| *m = Mat4::IDENTITY);
+                clip.sample(t, &mut locals);
+                for i in 0..nb {
+                    let parent = sk.bones[i].parent;
+                    posed[i] = if parent >= 0 {
+                        posed[parent as usize] * locals[i]
+                    } else {
+                        locals[i]
+                    };
+                }
+                skin(
+                    &bind.positions,
+                    &bind.normals,
+                    &bind.weights,
+                    &bind.values,
+                    &posed,
+                    &mut out_pos,
+                    &mut out_nrm,
+                );
+                for p in &out_pos {
+                    assert!(
+                        bounds.contains(Vec3::new(p[0], p[1], p[2])),
+                        "posed vertex {p:?} outside {bounds:?} at t={t}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The GPU rest pose carries the bind data verbatim (pos/normal/uv/
+    /// tangent per vertex, white colour) — the same records the CPU
+    /// oracle consumes, so GPU≡CPU by construction (proven end-to-end in
+    /// `coverage_gpu_skinning_draw`).
+    #[test]
+    fn rest_vertices_match_the_bind_data() {
+        let bind = build_bind(&build_skeleton());
+        let rest = rest_vertices(&bind);
+        assert_eq!(rest.len(), bind.positions.len());
+        for (i, v) in rest.iter().enumerate() {
+            assert_eq!(v.pos, bind.positions[i], "pos {i}");
+            assert_eq!(v.normal, bind.normals[i], "normal {i}");
+            assert_eq!(v.uv, bind.uvs[i], "uv {i}");
+            assert_eq!(
+                v.tangent,
+                [bind.tangents[i].x, bind.tangents[i].y, bind.tangents[i].z],
+                "tangent {i}"
+            );
+            assert_eq!(v.color, [1.0, 1.0, 1.0, 1.0], "colour {i}");
+        }
+    }
+
+    /// The shared world transform is exactly `translation(pos) *
+    /// rotation_z(yaw)` — the CPU bake and the GPU `Draw.model` agree.
+    #[test]
+    fn world_matrix_is_translation_times_yaw() {
+        let m = world_matrix((10.0, 20.0), std::f32::consts::FRAC_PI_2);
+        let expect = Mat4::translation(Vec3::new(10.0, 20.0, 0.0))
+            * Mat4::rotation_z(std::f32::consts::FRAC_PI_2);
+        assert_eq!(m, expect);
+        let p = m.transform_point(Vec3::new(1.0, 0.0, 0.0));
+        assert!((p.x - 10.0).abs() < 1e-5, "x {} != 10", p.x);
+        assert!((p.y - 21.0).abs() < 1e-5, "y {} != 21", p.y);
+        assert!(p.z.abs() < 1e-5, "z {} != 0", p.z);
     }
 }

@@ -1,10 +1,23 @@
-//! animation — a skeletal animation demonstration on the CPU reference path.
+//! animation — a skeletal animation demonstration.
 //!
 //! A skeleton is built in code: a spine of five bones plus two arms. Two clips
 //! are authored (idle and wave) and cross-faded every two seconds. A simple
 //! box mesh is skinned to the bones: every vertex is weighted to one bone, and
 //! each frame the animator's blended pose is composed into world matrices and
-//! [`rusty::render::anim::skin`] transforms the vertices.
+//! the vertices are skinned.
+//!
+//! On a compute-capable adapter (`engine.caps.compute`) the skinning runs in
+//! the [`rusty::render::anim::GpuSkin`] compute pass over the bind-local rest
+//! vertices and draws through `Renderer::add_skinned_mesh` (posed by
+//! `set_bones` + `skin()` only, no CPU vertex upload); without compute the
+//! CPU [`rusty::render::anim::skin`] oracle into a dynamic mesh is the
+//! fallback, identical in its math. The decision is taken once in
+//! `State::new`; a `caps compute=` line prints it at startup and the
+//! evidence prints which path ran as `skinning=gpu|cpu`. The registered
+//! skinned bounds are the bind-local AABB inflated for bone rotations;
+//! unlike the CPU dynamic mesh's empty bounds they are real, so on the GPU
+//! path they enter the shadow fit — the character is a shadow caster on
+//! both paths.
 //!
 //! The clip name and the cross-fade blend factor are printed each simulated
 //! second.
@@ -12,7 +25,8 @@
 use rusty::asset::texture::TexId;
 use rusty::ecs::World;
 use rusty::jobs::Scheduler;
-use rusty::render::anim::{AnimClip, Animator, Keyframe, Skeleton, skin};
+use rusty::math::Aabb;
+use rusty::render::anim::{AnimClip, Animator, GpuSkin, Keyframe, Skeleton, skin};
 use rusty::render::mesh::{GpuMesh, Vertex};
 use rusty::render::{Camera, Draw, Material, SceneView};
 use rusty::{Engine, Mat4, Vec3};
@@ -308,7 +322,20 @@ struct State {
     wave: usize,
     sim_time: f32,
     next_switch: f32,
+    /// Dynamic mesh the CPU fallback path uploads into (created
+    /// unconditionally; only uploaded to on that path).
     mesh: u32,
+    /// GPU skin pass over the bind data, present only when the device
+    /// reported compute at build time.
+    skin: Option<GpuSkin>,
+    /// Mesh registered from the GPU skin output (`add_skinned_mesh`);
+    /// present exactly when `skin` is.
+    gpu_mesh: Option<u32>,
+    /// Which skinning path this `State` took, decided once in `new` from
+    /// `engine.caps.compute`: `"gpu"` when the character is posed by
+    /// `GpuSkin`, `"cpu"` for the dynamic-mesh fallback. Printed as
+    /// `skinning=` in the evidence.
+    skin_path: &'static str,
     mat: u32,
     /// Bind-pose data for skinning: per-vertex local position, normal, weights.
     positions: Vec<[f32; 3]>,
@@ -326,6 +353,39 @@ struct State {
     verts: Vec<Vertex>,
     last_clip: String,
     last_blend: f32,
+}
+
+/// The posed-geometry bounds a skinned character mesh is registered with:
+/// the bind-local AABB inflated on every side by 30% of that axis's extent
+/// plus 10% of the longest extent plus a 4-ups pad (the demo banners'
+/// formula — the longest-extent term covers points a bone rotation swings
+/// onto an axis that is thin at rest). The bounds live in skin-output
+/// space (the bind-local positions the posed rotations act on), which the
+/// identity `Draw.model` leaves unchanged for the shadow fit and the
+/// cull. Registering real bounds admits the character into the shadow
+/// fit (the CPU dynamic mesh carries empty bounds); that is the intended
+/// fit, and the GPU path's only pixel delta (see CHANGELOG). Empty input
+/// is the zero box (degrade, never panic).
+fn skinned_bounds(positions: &[[f32; 3]]) -> Aabb {
+    if positions.is_empty() {
+        return Aabb::new(Vec3::ZERO, Vec3::ZERO);
+    }
+    let mut min = Vec3::ONE * f32::INFINITY;
+    let mut max = Vec3::ONE * f32::NEG_INFINITY;
+    for p in positions {
+        let v = Vec3::new(p[0], p[1], p[2]);
+        min = min.min(v);
+        max = max.max(v);
+    }
+    let rest = Aabb::new(min, max);
+    let size = rest.max - rest.min;
+    let longest = size.x.max(size.y).max(size.z);
+    let margin = Vec3::new(
+        size.x * 0.30 + longest * 0.10 + 4.0,
+        size.y * 0.30 + longest * 0.10 + 4.0,
+        size.z * 0.30 + longest * 0.10 + 4.0,
+    );
+    Aabb::new(rest.min - margin, rest.max + margin)
 }
 
 impl State {
@@ -420,6 +480,49 @@ impl State {
                 .metal(0.7),
         );
 
+        // One skinning decision for the whole example, taken here from the
+        // adapter's compute capability: GPU when compute runs, CPU
+        // fallback otherwise. `skin_path` carries the choice into the
+        // evidence. The CPU fallback mesh above is created
+        // unconditionally; on the GPU path it never gets an upload.
+        let use_gpu_skin = engine.caps.compute;
+        let (skin, gpu_mesh) = if use_gpu_skin {
+            // GPU path: rest pose is the bind-local pose the CPU `skin()`
+            // oracle consumes (`positions`/`normals`/`uvs`/`tangents`,
+            // white colour via `Vertex::new`); weights upload once, the
+            // compute output registers as a skinned mesh under inflated
+            // bind-local bounds, and identity bones + an initial `skin()`
+            // keep the buffer valid before the first pose upload poses it.
+            let rest: Vec<Vertex> = (0..n)
+                .map(|i| {
+                    Vertex::new(
+                        Vec3::new(positions[i][0], positions[i][1], positions[i][2]),
+                        Vec3::new(normals[i][0], normals[i][1], normals[i][2]),
+                        uvs[i],
+                        tangents[i],
+                    )
+                })
+                .collect();
+            let mut skin = GpuSkin::new(
+                device,
+                &engine.gpu.queue,
+                &engine.caps,
+                n as u32,
+                sk.bones.len() as u32,
+            );
+            skin.set_rest(&rest);
+            skin.set_weights(&weights, &values);
+            skin.set_bones(&vec![Mat4::IDENTITY; sk.bones.len()]);
+            let gpu_mesh =
+                engine
+                    .renderer
+                    .add_skinned_mesh(&indices, &skin, skinned_bounds(&positions));
+            skin.skin();
+            (Some(skin), Some(gpu_mesh))
+        } else {
+            (None, None)
+        };
+
         let mut anim = Animator::new();
         let idle = anim.add_clip(idle_clip());
         let wave = anim.add_clip(wave_clip());
@@ -434,6 +537,9 @@ impl State {
             sim_time: 0.0,
             next_switch: SWITCH_EVERY,
             mesh,
+            skin,
+            gpu_mesh,
+            skin_path: if use_gpu_skin { "gpu" } else { "cpu" },
             mat,
             positions,
             normals,
@@ -452,21 +558,33 @@ impl State {
         }
     }
 
+    /// The `(mesh, model)` the character draws with: the GPU path draws
+    /// the registered skinned mesh over the bind-local skin output; the
+    /// CPU path draws the dynamic mesh the posed vertices were uploaded
+    /// into. Both at identity — neither path carries a model transform.
+    fn draw_mesh(&self) -> (u32, Mat4) {
+        match self.gpu_mesh {
+            Some(mesh) => (mesh, Mat4::IDENTITY),
+            None => (self.mesh, Mat4::IDENTITY),
+        }
+    }
+
     fn scene_view(&self, engine: &Engine) -> SceneView {
+        let (mesh, model) = self.draw_mesh();
         SceneView {
             camera: engine.camera,
             sun_dir: Vec3::new(-0.5, -0.4, -0.75).normalized(),
             fog_color: [0.10, 0.11, 0.14],
             fog_density: 0.00006,
             draws: vec![Draw {
-                mesh: self.mesh,
+                mesh,
                 material: self.mat,
-                model: Mat4::IDENTITY,
+                model,
             }],
             shadow_draws: vec![Draw {
-                mesh: self.mesh,
+                mesh,
                 material: self.mat,
-                model: Mat4::IDENTITY,
+                model,
             }],
             lights: vec![],
             time: self.sim_time,
@@ -474,9 +592,13 @@ impl State {
     }
 }
 
-/// Compose the blended pose, skin the mesh and upload it. Takes a direct
+/// Compose the blended pose and skin the mesh. Takes a direct
 /// `&mut State` so the per-field borrows inside are disjoint-field borrows
-/// rather than repeated derefs of a mutex guard.
+/// rather than repeated derefs of a mutex guard. On the GPU path the
+/// posed bones are the whole per-frame upload (the compute pass rewrites
+/// the registered mesh's vertex buffer in place); on the CPU fallback the
+/// `skin()` oracle's output is rebuilt into vertices and uploaded into
+/// the dynamic mesh.
 fn pose_skin_upload(s: &mut State, engine: &mut Engine) {
     s.anim.pose(&mut s.locals);
     for i in 0..s.sk.bones.len() {
@@ -486,6 +608,13 @@ fn pose_skin_upload(s: &mut State, engine: &mut Engine) {
         } else {
             s.locals[i]
         };
+    }
+    if let Some(skin) = &mut s.skin {
+        skin.set_bones(&s.posed);
+        skin.skin();
+        s.last_clip = s.anim.clips[s.anim.current].name.clone();
+        s.last_blend = s.anim.blend;
+        return;
     }
     skin(
         &s.positions,
@@ -535,8 +664,8 @@ fn anim_system(state: Arc<Mutex<State>>) -> impl Fn(&mut World, f32, &mut Schedu
 
 fn print_anim(state: &State, second: f32) {
     println!(
-        "animation: t={second:.0}s clip={} blend={:.3}",
-        state.last_clip, state.last_blend
+        "animation: t={second:.0}s clip={} blend={:.3} skinning={}",
+        state.last_clip, state.last_blend, state.skin_path
     );
 }
 
@@ -551,6 +680,7 @@ fn run_offscreen(args: &Args) {
     let mut engine = Engine::new(None, None, args.width, args.height, STEP, 2);
     engine.renderer.ensure_offscreen();
     let state = Arc::new(Mutex::new(State::new(&mut engine)));
+    println!("{NAME}: caps compute={}", engine.caps.compute);
     engine
         .world
         .schedule_system("animation", vec![], anim_system(Arc::clone(&state)));
@@ -587,11 +717,12 @@ fn run_offscreen(args: &Args) {
     }
     let s = state.lock().unwrap();
     println!(
-        "{NAME}: frames={frames} simulated={:.2}s avg_tick={:.3}ms worst_tick={worst_ms:.3}ms clip={} blend={:.3}",
+        "{NAME}: frames={frames} simulated={:.2}s avg_tick={:.3}ms worst_tick={worst_ms:.3}ms clip={} blend={:.3} skinning={}",
         s.sim_time,
         total_ms / f64::from(frames),
         s.last_clip,
-        s.last_blend
+        s.last_blend,
+        s.skin_path
     );
 }
 
@@ -633,6 +764,7 @@ impl ApplicationHandler for App {
         );
         engine.resize(size.width.max(1), size.height.max(1));
         let state = Arc::new(Mutex::new(State::new(&mut engine)));
+        println!("{NAME}: caps compute={}", engine.caps.compute);
         engine
             .world
             .schedule_system("animation", vec![], anim_system(Arc::clone(&state)));
@@ -704,5 +836,106 @@ fn main() {
         run_offscreen(&args);
     } else {
         run_windowed(&args);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Component-wise box comparison with a small epsilon (the inflation
+    /// formula's 0.30/0.10 factors are not exact in binary).
+    fn assert_box(b: &Aabb, min: Vec3, max: Vec3) {
+        let eps = 1e-5;
+        assert!(
+            (b.min.x - min.x).abs() < eps,
+            "min.x {} != {min:?}",
+            b.min.x
+        );
+        assert!(
+            (b.min.y - min.y).abs() < eps,
+            "min.y {} != {min:?}",
+            b.min.y
+        );
+        assert!(
+            (b.min.z - min.z).abs() < eps,
+            "min.z {} != {min:?}",
+            b.min.z
+        );
+        assert!(
+            (b.max.x - max.x).abs() < eps,
+            "max.x {} != {max:?}",
+            b.max.x
+        );
+        assert!(
+            (b.max.y - max.y).abs() < eps,
+            "max.y {} != {max:?}",
+            b.max.y
+        );
+        assert!(
+            (b.max.z - max.z).abs() < eps,
+            "max.z {} != {max:?}",
+            b.max.z
+        );
+    }
+
+    /// `skinned_bounds` inflates the bind-local AABB by the demo formula
+    /// (30% of each axis extent + 10% of the longest extent + 4 ups a
+    /// side) and therefore contains every rest point with room to spare.
+    #[test]
+    fn skinned_bounds_inflate_the_rest_aabb_on_every_axis() {
+        let positions = [[0.0, 0.0, 0.0], [10.0, 20.0, 30.0]];
+        let b = skinned_bounds(&positions);
+        // Extents (10, 20, 30), longest 30 → margins (10, 13, 16).
+        assert_box(
+            &b,
+            Vec3::new(-10.0, -13.0, -16.0),
+            Vec3::new(20.0, 33.0, 46.0),
+        );
+        for p in &positions {
+            assert!(
+                b.contains(Vec3::new(p[0], p[1], p[2])),
+                "rest point outside"
+            );
+        }
+    }
+
+    /// Empty input degrades to the zero box; a single point inflates by
+    /// the 4-ups pad alone (zero extents, zero longest term).
+    #[test]
+    fn skinned_bounds_of_empty_and_single_point() {
+        assert_eq!(skinned_bounds(&[]), Aabb::new(Vec3::ZERO, Vec3::ZERO));
+        let one = skinned_bounds(&[[5.0, -2.0, 7.0]]);
+        assert_box(&one, Vec3::new(1.0, -6.0, 3.0), Vec3::new(9.0, 2.0, 11.0));
+    }
+
+    /// A cube's corners rotated a quarter turn about any coordinate axis
+    /// stay inside the inflated bounds — bone rotations swing bind-local
+    /// points about the origin, and the inflation must cover the swing.
+    #[test]
+    fn skinned_bounds_cover_quarter_turn_rotations() {
+        let h = 10.0;
+        let mut pts = Vec::new();
+        for x in [-h, h] {
+            for y in [-h, h] {
+                for z in [-h, h] {
+                    pts.push([x, y, z]);
+                }
+            }
+        }
+        let b = skinned_bounds(&pts);
+        for p in &pts {
+            let v = Vec3::new(p[0], p[1], p[2]);
+            for r in [
+                Vec3::new(v.x, -v.z, v.y),
+                Vec3::new(v.x, v.z, -v.y),
+                Vec3::new(-v.z, v.y, v.x),
+                Vec3::new(v.z, v.y, -v.x),
+                Vec3::new(v.y, v.x, v.z),
+                Vec3::new(-v.y, -v.x, v.z),
+            ] {
+                assert!(b.contains(r), "{r:?} outside {b:?}");
+            }
+        }
     }
 }

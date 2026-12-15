@@ -394,3 +394,45 @@ fn evidence_reports_waterphase_and_stays_deterministic() {
         "line lacks evidence=ok: {line}"
     );
 }
+
+/// 14. The herd's skinning path (`skinning=gpu|cpu`) follows the caps
+///     line's compute capability on the per-second and final lines: the
+///     animals pose through `GpuSkin` where compute runs, the CPU
+///     bake-into-vertices path where it does not.
+#[test]
+fn skinning_path_matches_compute_capability() {
+    let stdout = run_checked(&["--offscreen", "--frames", "300"]);
+    let caps = stdout
+        .lines()
+        .find(|l| l.contains("caps compute="))
+        .unwrap_or_else(|| panic!("no caps line in:\n{stdout}"));
+    let expected = match field(caps, "compute") {
+        Some("true") => "gpu",
+        Some("false") => "cpu",
+        other => panic!("unparsable compute capability {other:?} in: {caps}"),
+    };
+    let per_second: Vec<&str> = stdout.lines().filter(|l| l.contains("walk: t=")).collect();
+    assert!(
+        !per_second.is_empty(),
+        "no per-second evidence lines in:\n{stdout}"
+    );
+    for line in stdout.lines().filter(|l| l.contains("skinning=")) {
+        assert_eq!(
+            field(line, "skinning"),
+            Some(expected),
+            "skinning path does not follow the compute capability: {line}"
+        );
+    }
+    assert_eq!(
+        field(final_line(&stdout), "skinning"),
+        Some(expected),
+        "final line lacks the skinning path: {}",
+        final_line(&stdout)
+    );
+    // The pre-existing evidence still passes alongside.
+    assert!(
+        final_line(&stdout).contains("evidence=ok"),
+        "line lacks evidence=ok: {}",
+        final_line(&stdout)
+    );
+}
