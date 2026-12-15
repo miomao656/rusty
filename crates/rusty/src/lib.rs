@@ -44,8 +44,9 @@
 //!   dynamic mesh), GPU skinning ([`render::anim::GpuSkin`], proven
 //!   component for component against the CPU `skin()` oracle, whose
 //!   64-byte-record compute output the renderer also draws directly
-//!   through `Renderer::add_skinned_mesh` with no readback — demos still
-//!   skin on the CPU for now) — and GPU culling
+//!   through `Renderer::add_skinned_mesh` with no readback — the demo's
+//!   banners draw through it; the walk/animation examples keep the CPU
+//!   reference path) — and GPU culling
 //!   ([`render::cull::GpuCull`], index-set-equal to the CPU frustum test and
 //!   pixel-identical to direct draws, with a conservative depth-based
 //!   occlusion half; the frame knobs are off by default)

@@ -546,6 +546,33 @@ module docs):
 - Any skinned draw bypasses the cull's indirect records for the frame
   (direct draws, pixels unchanged).
 
+Worked example and the CPU fallback pattern — the demo's two courtyard
+banners (`examples/demo/src/main.rs`, card B2-skin-b) do exactly this, with
+the decision taken once at build time from `engine.caps.compute` and
+carried per banner as `skin: Option<GpuSkin>` / `gpu_mesh: Option<u32>`:
+
+- Compute available: `rest` is the strip's local bind pose (the mount is
+  **not** baked in), `add_skinned_mesh` registers it under bounds inflated
+  from the rest AABB (30% of each axis extent + 10% of the longest extent
+  + 4 ups per side — the flat-in-Y strip needs the longest-extent term to
+  cover its Y bend), and each frame is `set_bones(&posed)` + `skin()` with
+  the draw carrying `Draw { mesh: gpu_mesh, model }`. The demo prints
+  `skinning=gpu` in its evidence line.
+- No compute: the same `posed` matrices feed the CPU `skin()` oracle into
+  a dynamic mesh with `model` baked into the vertices, drawn at
+  `Mat4::IDENTITY` (`skinning=cpu`). Both lists that consume the banner —
+  the scene draws and the shadow casters — take the chosen `(mesh, model)`
+  pair from one helper, so the paths cannot drift apart.
+
+Pixel note: the posed geometry is identical either way (the equivalence
+test above; the demo's wide/pool captures are byte-identical with the fit
+held neutral). The one visible delta of the GPU path is indirect:
+registering real bounds admits the banners into the shadow fit (the CPU
+dynamic meshes carry empty bounds), so the fitted shadow box follows the
+banner mounts and the courtyard shadow texel grid shifts — a few percent
+of pixels at shadow edges, measured per BMP in the CHANGELOG. The
+walk/animation examples deliberately stay on the CPU reference path.
+
 Proven by `crates/rusty/tests/coverage_gpu_skinning_draw.rs`: posed
 skinned frames match the CPU-oracle control bit-for-bit (shadow edges
 aside), moving bones move the render, models/depth/shadows/transparency

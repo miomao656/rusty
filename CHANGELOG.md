@@ -7,6 +7,30 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **B2-skin-b: demo banners skin on the GPU when compute is available** —
+  both courtyard banners now build a `GpuSkin` over their local bind pose
+  (`set_rest`/`set_weights` once), register it via
+  `Renderer::add_skinned_mesh` with bounds inflated from the rest AABB
+  (30% of each axis extent + 10% of the longest extent + 4 ups/side, so the
+  flat strip's Y bend is covered), and pose per frame with
+  `set_bones` + `skin()` only — no CPU `skin()`, no vertex bake; the mount
+  transform rides in `Draw.model` for the scene and shadow draws alike.
+  The path is chosen once in `Demo::new` from `engine.caps.compute`
+  (`skinning=gpu|cpu` in the evidence line); without compute the previous
+  CPU dynamic-mesh path runs unchanged. The walk/animation examples stay
+  on the CPU reference. Tests: demo integration asserts `skinning=`
+  matches the caps line's `compute=` (gpu on compute-capable adapters, cpu
+  where there is none) on the per-second and final lines, plus unit tests
+  for the bounds inflation and the `(mesh, model)` draw selection.
+  Pixels: with the shadow fit held neutral the GPU captures are
+  byte-identical to the CPU baseline (wide/pool probed); the registered
+  bounds themselves admit the banners into `fit_shadow_matrix` (the CPU
+  dynamic meshes carry empty bounds), shifting the shadow texel grid —
+  measured vs `/tmp/baseline-skin-b`: wide 7055 px (1.2%, max Δ59),
+  pool 14208 (2.5%, Δ76), colonnade 4674 (0.8%, Δ73), overlay 7055 (1.2%,
+  Δ59), nopost 2325 (0.4%, Δ72), landscape identical; all other BMPs
+  untouched.
+
 - **B2-skin-a: GPU skinning wired into the frame draw path** — `GpuSkin`'s
   record is now the shared 64-byte `SkinVertex` (pos/normal transformed,
   uv/tangent/colour copied through; colour alpha reads 1.0):

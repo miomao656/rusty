@@ -429,8 +429,10 @@ closed (status table in §F), plus the A12b release-packaging follow-up and
 the beyond-plan B2-skin-a GPU skinning draw path (engine; `GpuSkin` output is
 a vertex buffer drawn by `Renderer::add_skinned_mesh` through skinned
 scene/transparent/depth/shadow pipelines, GPU-vs-CPU pixels bit-identical;
-`compute_only()` is now exactly GPU particles). Optional future lanes: a GPU
-particle draw path; demo/walk wiring for the skinned draw path (next card);
+`compute_only()` is now exactly GPU particles; the demo's banners draw through
+it when `engine.caps.compute`, CPU fallback otherwise; walk/animation keep the
+CPU reference path). Optional future lanes: a GPU particle draw path; switching
+walk/animation to the skinned draw path (deliberately CPU references today);
 shadow cascades and point-light shadows (the current ceiling is documented in
 A6 above); runtime `video.msaa`; A2 follow-ups (blending for custom
 materials, custom lighting in the prelude); a first real tag run of

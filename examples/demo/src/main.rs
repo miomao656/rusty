@@ -96,8 +96,18 @@
 //!   buckets, each bucket drawn with its own tinted material. There is no GPU
 //!   particle path.
 //! - [`rusty::render::anim`] skins two banners: an [`Animator`] cross-fades
-//!   between the idle and gust clips and [`rusty::render::anim::skin`] writes
-//!   the posed vertices every frame.
+//!   between the idle and gust clips every frame. When the adapter reports
+//!   compute (`engine.caps.compute`), the banners are the GPU-skinning worked
+//!   example: each banner's rest pose, weights and per-frame posed bones go
+//!   through [`rusty::render::anim::GpuSkin`], the compute output is
+//!   registered with `Renderer::add_skinned_mesh` (local rest vertices, the
+//!   mount transform carried by `Draw.model`), and no vertex ever reaches
+//!   the CPU. Without compute the demo degrades to the CPU reference path —
+//!   [`rusty::render::anim::skin`] into a dynamic mesh with the model baked
+//!   into the vertices, drawn at identity — so the banner behaviour (and
+//!   the walk/animation examples, which stay on the CPU skinning reference
+//!   path) is unchanged wherever `GpuSkin` cannot run. The evidence line
+//!   prints which path ran as `skinning=gpu|cpu`.
 //! - [`rusty::physics`] settles the crates and spheres in rapier and drives the
 //!   kinematic platform, so the physics boundary runs every frame.
 //! - [`rusty::render::raytrace`] builds one BLAS per distinct mesh and one TLAS
@@ -163,7 +173,7 @@ use rusty::input::{Button, InputState, Key};
 use rusty::jobs::Scheduler;
 use rusty::math::{Aabb, Mat4, Ray, Vec2, Vec3, Vec4};
 use rusty::player::{PlayerConfig, PlayerController};
-use rusty::render::anim::{AnimClip, Animator, Keyframe, Skeleton, skin};
+use rusty::render::anim::{AnimClip, Animator, GpuSkin, Keyframe, Skeleton, skin};
 use rusty::render::cluster::{ClusterGrid, ClusterSettings};
 use rusty::render::mesh::{GpuMesh, MeshBuilder, Vertex};
 use rusty::render::meshlet::{self, MeshletData};
@@ -810,6 +820,7 @@ impl Demo {
             column_mat: u32::MAX,
             banners: Vec::new(),
             banner_mat: u32::MAX,
+            skin_path: "cpu",
             skeleton: Skeleton::new(),
             animator: Animator::new(),
             clip_epoch: 0.0,
@@ -883,18 +894,63 @@ struct Column {
 struct Banner {
     /// World transform of the strip's mount point.
     model: Mat4,
-    /// Local-space bind-pose vertices and skin weights.
+    /// Local-space bind-pose vertices and skin weights. `base` is also the
+    /// GPU path's rest pose (uploaded once via `GpuSkin::set_rest`); no
+    /// separate rest copy is kept.
     base: Vec<Vertex>,
     weights: Vec<[u32; 4]>,
     weight_values: Vec<[f32; 4]>,
     indices: Vec<u32>,
-    /// Dynamic mesh the posed strip is uploaded into.
+    /// Dynamic mesh the posed strip is uploaded into (CPU fallback path;
+    /// created unconditionally, only uploaded to on that path).
     mesh: u32,
+    /// GPU skin pass over `base`/`weights`, present only when the device
+    /// reported compute at build time.
+    skin: Option<GpuSkin>,
+    /// Mesh registered from the GPU skin output (`add_skinned_mesh`);
+    /// present exactly when `skin` is.
+    gpu_mesh: Option<u32>,
     /// Composed per-bone world matrices, in the strip's local space.
     posed: Vec<Mat4>,
     /// Skinned output.
     skinned_pos: Vec<[f32; 3]>,
     skinned_nrm: Vec<[f32; 3]>,
+}
+
+impl Banner {
+    /// The `(mesh, model)` this banner draws with: the GPU path draws the
+    /// registered skinned mesh at `model` over the local rest vertices; the
+    /// CPU path draws the dynamic mesh at identity because its vertices
+    /// already carry the baked model.
+    fn draw_mesh(&self) -> (u32, Mat4) {
+        match self.gpu_mesh {
+            Some(mesh) => (mesh, self.model),
+            None => (self.mesh, Mat4::IDENTITY),
+        }
+    }
+}
+
+/// The posed-geometry bounds a skinned banner mesh is registered with: the
+/// local rest AABB inflated on every side by 30% of that axis's extent plus
+/// 10% of the strip's longest extent (200 ups, so 20 ups) plus a 4-ups pad.
+/// The longest-extent term matters because the strip is flat at rest (zero
+/// Y extent) yet bends in Y as the bones rotate about X — a purely per-axis
+/// percentage would leave Y essentially uncovered. The bounds are local:
+/// the shadow fit and the cull scratch transform them by `Draw.model`,
+/// which carries the mount transform on the GPU path. Registering real
+/// bounds also admits the banners (whose CPU dynamic meshes carry empty
+/// bounds) into the shadow fit, so the fitted ortho box — and with it the
+/// shadow texel grid — follows the banners' mounts; that is the intended
+/// fit, and the only pixel delta of the GPU path (see CHANGELOG).
+fn banner_bounds(rest: &Aabb) -> Aabb {
+    let size = rest.max - rest.min;
+    let longest = size.x.max(size.y).max(size.z);
+    let margin = Vec3::new(
+        size.x * 0.30 + longest * 0.10 + 4.0,
+        size.y * 0.30 + longest * 0.10 + 4.0,
+        size.z * 0.30 + longest * 0.10 + 4.0,
+    );
+    Aabb::new(rest.min - margin, rest.max + margin)
 }
 
 /// The shape of a rapier prop.
@@ -946,6 +1002,12 @@ struct Demo {
     column_mat: u32,
     banners: Vec<Banner>,
     banner_mat: u32,
+    /// Which banner skinning path this `Demo` took, decided once in
+    /// `new` from `engine.caps.compute`: `"gpu"` when both banners carry a
+    /// `GpuSkin`, `"cpu"` for the dynamic-mesh fallback. Printed as
+    /// `skinning=` in the evidence. The landscape preset has no banners
+    /// and records `"cpu"`.
+    skin_path: &'static str,
     /// The rest skeleton both banners are skinned to; its parent chain is what
     /// composes the posed bone matrices.
     skeleton: Skeleton,
@@ -1309,15 +1371,49 @@ impl Demo {
             (-220.0f32, -COLUMN_ROW - 42.0, 0.0f32),
             (220.0, COLUMN_ROW + 42.0, std::f32::consts::PI),
         ];
+        // One skinning decision for the whole demo, taken here from the
+        // adapter's compute capability: both banners go GPU or both stay
+        // CPU. `skin_path` carries the choice into the evidence line.
+        let use_gpu_skin = engine.caps.compute;
         let mut banners = Vec::new();
         for (i, &(cx, cy, yaw)) in mounts.iter().enumerate() {
             let model =
                 Mat4::translation(Vec3::new(cx, cy, COLUMN_TOP - 12.0)) * Mat4::rotation_z(yaw);
+            // The CPU fallback mesh is created unconditionally; on the GPU
+            // path it simply never gets an upload (see `upload_banners`).
             let mesh = engine.renderer.add_mesh(GpuMesh::dynamic(
                 &device,
                 u64::from(banner_mb.vertex_count()),
                 u64::from(banner_mb.index_count()),
             ));
+            // GPU path: rest pose is the local bind pose (`base`, model NOT
+            // baked — `Draw.model` applies it), weights upload once, and
+            // the compute output registers as a normal skinned mesh. The
+            // first `upload_banners` re-poses it before the first draw;
+            // the identity bones + initial `skin()` below just keep the
+            // buffer valid if a draw ever preceded an upload.
+            let (skin, gpu_mesh) = if use_gpu_skin {
+                let rest = banner_mb.vertices.clone();
+                let mut skin = GpuSkin::new(
+                    &device,
+                    &engine.gpu.queue,
+                    &engine.caps,
+                    rest.len() as u32,
+                    BANNER_BONES as u32,
+                );
+                skin.set_rest(&rest);
+                skin.set_weights(&weights, &weight_values);
+                skin.set_bones(&[Mat4::IDENTITY; BANNER_BONES]);
+                let gpu_mesh = engine.renderer.add_skinned_mesh(
+                    &banner_mb.indices,
+                    &skin,
+                    banner_bounds(&banner_mb.bounds()),
+                );
+                skin.skin();
+                (Some(skin), Some(gpu_mesh))
+            } else {
+                (None, None)
+            };
             spawn_node(
                 engine,
                 &format!("banner_{i}"),
@@ -1330,6 +1426,8 @@ impl Demo {
                 weight_values: weight_values.clone(),
                 indices: banner_mb.indices.clone(),
                 mesh,
+                skin,
+                gpu_mesh,
                 posed: vec![Mat4::IDENTITY; BANNER_BONES],
                 skinned_pos: Vec::new(),
                 skinned_nrm: Vec::new(),
@@ -1558,6 +1656,7 @@ impl Demo {
             column_mat,
             banners,
             banner_mat,
+            skin_path: if use_gpu_skin { "gpu" } else { "cpu" },
             skeleton: banner_skeleton(),
             animator,
             clip_epoch: 0.0,
@@ -1688,7 +1787,9 @@ impl Demo {
         self.visible_clusters = total_visible;
     }
 
-    /// Pose, skin and upload both banners.
+    /// Pose both banners and skin them: on the GPU path that is a bone
+    /// upload plus the compute pass; on the CPU fallback it is the
+    /// `skin()` oracle into the dynamic mesh with `model` baked in.
     fn upload_banners(&mut self, engine: &mut Engine) {
         let queue = engine.gpu.queue.clone();
         let mut locals = vec![Mat4::IDENTITY; BANNER_BONES];
@@ -1707,6 +1808,17 @@ impl Demo {
                     banner.posed[parent as usize] * *local
                 };
             }
+            // GPU path: the posed bones are the whole per-frame upload —
+            // the compute pass rewrites the registered mesh's vertex
+            // buffer in place, and `Draw.model` applies the mount
+            // transform at draw time. No CPU skin, no vertex bake.
+            if let Some(skin) = &mut banner.skin {
+                skin.set_bones(&banner.posed);
+                skin.skin();
+                continue;
+            }
+            // CPU fallback: skin on the CPU, bake `model` into the
+            // vertices, upload into the dynamic mesh (drawn at identity).
             let positions: Vec<[f32; 3]> = banner.base.iter().map(|v| v.pos).collect();
             let normals: Vec<[f32; 3]> = banner.base.iter().map(|v| v.normal).collect();
             skin(
@@ -1921,11 +2033,11 @@ impl Demo {
         }
         let mut draws = Vec::with_capacity(64);
         let mut shadow_draws = Vec::with_capacity(48);
-        let mut push = |mesh: u32, material: u32, casts: bool| {
+        let mut push = |mesh: u32, material: u32, model: Mat4, casts: bool| {
             let d = Draw {
                 mesh,
                 material,
-                model: Mat4::IDENTITY,
+                model,
             };
             draws.push(d);
             if casts {
@@ -1933,20 +2045,27 @@ impl Demo {
             }
         };
         // The floor and the pool never cast: they would darken the whole map.
-        push(self.floor_mesh, self.floor_mat, false);
-        push(self.wet_mesh, self.wet_mat, false);
-        push(self.pool_bed_mesh, self.pool_bed_mat, false);
-        push(self.water_mesh, self.water_mat, false);
-        push(self.coping_mesh, self.coping_mat, true);
-        push(self.brazier_mesh, self.brazier_mat, true);
+        // Everything but the banners draws at identity: their vertices are
+        // already in world space.
+        push(self.floor_mesh, self.floor_mat, Mat4::IDENTITY, false);
+        push(self.wet_mesh, self.wet_mat, Mat4::IDENTITY, false);
+        push(self.pool_bed_mesh, self.pool_bed_mat, Mat4::IDENTITY, false);
+        push(self.water_mesh, self.water_mat, Mat4::IDENTITY, false);
+        push(self.coping_mesh, self.coping_mat, Mat4::IDENTITY, true);
+        push(self.brazier_mesh, self.brazier_mat, Mat4::IDENTITY, true);
         for column in &self.columns {
-            push(column.mesh, self.column_mat, true);
+            push(column.mesh, self.column_mat, Mat4::IDENTITY, true);
         }
         for banner in &self.banners {
-            push(banner.mesh, self.banner_mat, true);
+            // The chosen mesh/model pair: GPU banners draw their skinned
+            // mesh with `model` applied (and cast through the skinned
+            // shadow pipeline); CPU banners draw the dynamic mesh whose
+            // vertices already carry the baked model, at identity.
+            let (mesh, model) = banner.draw_mesh();
+            push(mesh, self.banner_mat, model, true);
         }
         for prop in self.props.iter().chain(self.platform.iter()) {
-            push(prop.mesh, prop.material, true);
+            push(prop.mesh, prop.material, Mat4::IDENTITY, true);
         }
         for b in 0..PARTICLE_BUCKETS {
             draws.push(Draw {
@@ -2977,7 +3096,7 @@ fn print_evidence(
         return;
     }
     println!(
-        "demo: {tag}={}s reflections={} shadows=ortho({}x{}) particles=embers={} dust={} anim=banner {} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} light_grid={} light_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
+        "demo: {tag}={}s reflections={} shadows=ortho({}x{}) particles=embers={} dust={} anim=banner {} skinning={} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} light_grid={} light_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
         sim_time,
         demo.reflection_path,
         shadow_size,
@@ -2985,6 +3104,7 @@ fn print_evidence(
         demo.embers_alive(),
         demo.last_dust,
         demo.clip_name,
+        demo.skin_path,
         demo.animator.blend,
         demo.body_count,
         demo.collider_count,
@@ -4083,6 +4203,67 @@ mod tests {
         demo.upload_banners(&mut engine);
         demo.upload_props(&mut engine);
         demo.cull_and_measure(&mut engine);
+    }
+
+    /// The registered skinned bounds cover the rest strip and inflate it
+    /// on every axis — Y included, although the rest strip is flat in Y —
+    /// by 30% of the axis extent plus 10% of the longest extent (200 ups)
+    /// plus a 4-ups pad, so the bending pose stays inside at build time.
+    #[test]
+    fn banner_bounds_inflate_the_rest_strip_on_every_axis() {
+        let rest = banner_builder().0.bounds();
+        let bounds = banner_bounds(&rest);
+        for corner in [
+            rest.min,
+            rest.max,
+            Vec3::new(rest.min.x, rest.max.y, rest.min.z),
+            Vec3::new(rest.max.x, rest.min.y, rest.max.z),
+        ] {
+            assert!(bounds.contains(corner), "bounds {bounds:?} miss {corner:?}");
+        }
+        // Rest strip: x ±65, y 0, z -200..0 (size 130 x 0 x 200).
+        assert!(
+            (bounds.min.x + 128.0).abs() < 1e-4,
+            "min.x {}",
+            bounds.min.x
+        );
+        assert!(
+            (bounds.max.x - 128.0).abs() < 1e-4,
+            "max.x {}",
+            bounds.max.x
+        );
+        assert!((bounds.min.y + 24.0).abs() < 1e-4, "min.y {}", bounds.min.y);
+        assert!((bounds.max.y - 24.0).abs() < 1e-4, "max.y {}", bounds.max.y);
+        assert!(
+            (bounds.min.z + 284.0).abs() < 1e-4,
+            "min.z {}",
+            bounds.min.z
+        );
+        assert!((bounds.max.z - 84.0).abs() < 1e-4, "max.z {}", bounds.max.z);
+    }
+
+    /// The draw selection follows the path that was built: no GPU mesh ⇒
+    /// the dynamic CPU mesh at identity (model baked into its vertices);
+    /// a registered GPU mesh ⇒ that mesh at the banner's model.
+    #[test]
+    fn banner_draw_mesh_follows_the_built_path() {
+        let model = Mat4::translation(Vec3::new(10.0, 20.0, 30.0));
+        let mut banner = Banner {
+            model,
+            base: Vec::new(),
+            weights: Vec::new(),
+            weight_values: Vec::new(),
+            indices: Vec::new(),
+            mesh: 7,
+            skin: None,
+            gpu_mesh: None,
+            posed: Vec::new(),
+            skinned_pos: Vec::new(),
+            skinned_nrm: Vec::new(),
+        };
+        assert_eq!(banner.draw_mesh(), (7, Mat4::IDENTITY));
+        banner.gpu_mesh = Some(9);
+        assert_eq!(banner.draw_mesh(), (9, model));
     }
 
     /// The orbit-eye clamp lifts a below-terrain eye to the clearance height

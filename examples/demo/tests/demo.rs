@@ -420,7 +420,9 @@ fn the_particle_sim_reports_alive_particles_and_goes_zero_after_the_lifetime() {
     );
 }
 
-/// 6. The animator reports a clip name and a blend factor in 0..1.
+/// 6. The animator reports a clip name and a blend factor in 0..1, and the
+///    banners' skinning path (`skinning=gpu|cpu`) matches the caps line's
+///    compute capability (gpu on this compute-capable machine).
 #[test]
 fn the_animator_reports_a_clip_name_and_a_blend_factor_in_range() {
     let stdout = run_checked(&[
@@ -434,12 +436,38 @@ fn the_animator_reports_a_clip_name_and_a_blend_factor_in_range() {
     ]);
     let lines = evidence_lines(&stdout);
     assert!(!lines.is_empty(), "no evidence lines in:\n{stdout}");
+    // The banner skinning path follows the adapter's compute capability,
+    // read off the caps line the same run printed.
+    let caps = stdout
+        .lines()
+        .find(|l| l.contains("demo: caps "))
+        .unwrap_or_else(|| panic!("no capability line in:\n{stdout}"));
+    let compute = field(caps, "compute").and_then(|v| v.parse::<bool>().ok());
     let mut names = HashSet::new();
     for line in &lines {
         assert!(
             line.contains("anim=banner "),
             "missing clip name in: {line}"
         );
+        // GPU-skinned draws where compute runs; the CPU dynamic-mesh
+        // fallback (skinning=cpu) where the adapter has no compute.
+        let skinning = field(line, "skinning");
+        match compute {
+            Some(true) => assert_eq!(
+                skinning,
+                Some("gpu"),
+                "compute-capable adapter must GPU-skin the banners: {line}"
+            ),
+            Some(false) => assert_eq!(
+                skinning,
+                Some("cpu"),
+                "compute-less adapter must CPU-skin the banners: {line}"
+            ),
+            None => assert!(
+                matches!(skinning, Some("gpu" | "cpu")),
+                "missing or unknown skinning path in: {line}"
+            ),
+        }
         let blend = field(line, "blend").and_then(|v| v.parse::<f32>().ok());
         let blend = blend.unwrap_or_else(|| panic!("unparsable blend factor in: {line}"));
         assert!(
@@ -460,6 +488,16 @@ fn the_animator_reports_a_clip_name_and_a_blend_factor_in_range() {
     assert!(
         names.contains("idle") && names.contains("gust"),
         "clips played: {names:?}"
+    );
+    // The closing evidence line (tag `final`, same format) names the
+    // skinning path too.
+    let final_line = stdout
+        .lines()
+        .find(|l| l.contains("demo: final=") && l.contains("anim=banner "))
+        .unwrap_or_else(|| panic!("no final evidence line in:\n{stdout}"));
+    assert!(
+        matches!(field(final_line, "skinning"), Some("gpu" | "cpu")),
+        "final line lacks the skinning path: {final_line}"
     );
 }
 

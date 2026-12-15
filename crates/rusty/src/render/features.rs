@@ -253,8 +253,10 @@ impl Feature {
     /// pass: demo/walk particle draws are the CPU simulations uploaded as
     /// dynamic meshes. GPU skinning (`render::anim::GpuSkin`) is NOT
     /// compute-only any more: its output buffer draws through the
-    /// renderer's skinned pipelines (`Renderer::add_skinned_mesh`), even
-    /// though the demos still skin on the CPU. `active()` semantics are
+    /// renderer's skinned pipelines (`Renderer::add_skinned_mesh`) — the
+    /// demo's banners use it on compute-capable devices (CPU fallback
+    /// otherwise); the walk/animation examples keep the CPU reference path.
+    /// `active()` semantics are
     /// unchanged (a compute-only feature is active where `caps.compute`
     /// holds) — this predicate exists so docs, logs and callers can say
     /// "compute-only" instead of implying a draw path.
