@@ -372,10 +372,27 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   with canonical entity order, component data and parent links, custom
   components; strict validation (versions, unknown/unparsable components,
   parent indices, duplicates). Not the scene graph or physics state.
+- A9/A4 recipes (round 4) — `docs/recipes.md` (gameplay loop through the
+  schedule/input/physics-events/audio/UI/save seams; dynamic-mesh recipe) and
+  `crates/rusty/tests/coverage_recipes.rs` proving both end-to-end.
 
 Still open from the plan (not started; each needs its own card + verify):
 A3 async asset upload queue; B6b `MaterialLibrary` / `AlphaMode::Blend`
 wiring; B2 GPU particles/skinning draw path (or an honest gate); A2 custom
 shader material seam; A6/B7 shadow cascades-or-delete decision + point-light
-shadows; A11 Android engine entry; A12/B11 CI release workflow; A9/A4 docs
-recipes.
+shadows; A11 Android engine entry; A12/B11 CI release workflow.
+
+Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
+lanes, follow-ups if they matter):
+- Kinematic bodies moved by position against fixed colliders emit no
+  collision events in rapier 0.36 (verified against raw rapier with
+  `ChannelEventCollector`; the wrapper is not at fault). Dynamic bodies do;
+  character/kinematic gameplay should use the character controller queries or
+  dynamic bodies for triggers. Documented in `docs/recipes.md`.
+- Transparent draws: any transparent draw in a frame bypasses the cull's
+  indirect records for the opaque phase (pixel-identical, culling saving
+  lost); transparent wind loses sway; instanced transparent draws stay
+  unsorted; `is_transparent` cannot see albedo-texture alpha.
+- `video.msaa` stays registry-only (renderer MSAA is fixed at 4x).
+- World snapshots cover ECS components + parent links only; scene graph and
+  physics bindings are re-bound by the app after load.

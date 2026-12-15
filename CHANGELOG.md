@@ -7,6 +7,26 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **A9+A4: recipes — gameplay loop + dynamic/streaming meshes, proven
+  end-to-end** (plan §A9 + §A4) — new `docs/recipes.md` (linked from the
+  README docs list) teaches the two patterns with snippets that use the
+  same calls as the new executable proof
+  `crates/rusty/tests/coverage_recipes.rs` (2 tests): input (held/edge/
+  text/gamepad/touch) → `schedule_system` → dynamic body + sensor pickup
+  (`Started` pair by engine handle) → `play_sfx` recorded on the audio
+  seam → `render::ui` button over `OverlayCmds` rendered via
+  `render_view_with_overlay` → `World::to_ron`/`from_ron_with` and
+  `Settings::to_ron`/`from_ron` byte-identical round-trips; and
+  `GpuMesh::dynamic` allocated once, rewritten per frame
+  (`update_vertices`/`update_indices`/`set_index_count`), drawn at
+  identity — the rendered cube follows two rewrites. Measured limit,
+  documented in the recipe: kinematic-position-based bodies emit no
+  collision events against fixed colliders in rapier 0.36 (verified
+  against raw `rapier3d` with `set_next_kinematic_position`, no wrapper
+  involved), so event-driven triggers use a dynamic body and kinematic
+  bodies stay on the character-query path. Docs + tests only; no engine
+  code change, no offscreen pixel moves.
+
 - **A5b: ECS world snapshot save seam — `World` ↔ RON** (plan §A5 part 2) —
   `World::to_ron` writes a versioned RON document (`WorldSnapshot`,
   `WORLD_SNAPSHOT_VERSION` = 1: per entity, `(name, component RON)` pairs
