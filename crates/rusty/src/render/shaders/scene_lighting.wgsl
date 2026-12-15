@@ -1,14 +1,17 @@
 // Shared scene-lighting chunk: the group(0) interface and the lit
-// shading math, in ONE place. This is not a standalone shader module:
+// shading math plus the shared wind-sway vertex helper, in ONE place.
+// This is not a standalone shader module:
 // it is prepended (string concatenation at build time) to
 // `scene.wgsl` and `scene_wind.wgsl` by the renderer
 // (`concat!(include_str!("shaders/scene_lighting.wgsl"), ...)` in
 // `renderer.rs`) and to the custom-shader prelude
 // (`render::custom_shader::PRELUDE`). The 17 shader modules in this
 // directory keep their one-module-per-file shape; this chunk is the
-// 18th file and the single source of truth for the scene lighting,
-// so a custom fragment shader calling `shade_lit` is lit exactly
-// like a standard material and the three consumers cannot drift.
+// 18th file and the single source of truth for the scene lighting
+// and the wind displacement, so a custom shader calling `shade_lit`
+// is lit exactly like a standard material, a custom shader opting
+// into `std_vertex_wind`/`wind_displace` sways exactly like the
+// standard wind material, and the three consumers cannot drift.
 //
 // Everything below needs the scene pipeline layout's group(0):
 // bindings 0..=10 (camera, light block, shadow map/sampler, IBL
@@ -161,6 +164,24 @@ fn fog_amount(world : vec3<f32>) -> f32 {
 fn screen_uv(clip : vec4<f32>) -> vec2<f32> {
   // Texture space: v = 0 is the top row, so the NDC y axis is flipped.
   return vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+}
+
+// The wind displacement, in ONE place — the single source of truth the
+// standard wind vertex stage (`scene_wind.wgsl`) and the custom-shader
+// prelude's `std_vertex_wind` both call, so they cannot drift.
+// `wind` is the material's whole wind vec4 (`material.wind`: x enabled
+// flag, y amplitude in world ups, z frequency in Hz, w pad); callers
+// gate on `wind.x > 0.5` before calling, and this helper applies the
+// unconditional displacement for the given amplitude/frequency at
+// `camera.time`. A per-vertex phase hash of the world position
+// decorrelates neighbouring instances; the amplitude carries the
+// height factor (a grass material sways more than a tree). The
+// expression order is the original `scene_wind.wgsl` inline block's,
+// verbatim, so the refactor is arithmetic-identical.
+fn wind_displace(world : vec3<f32>, wind : vec4<f32>) -> vec3<f32> {
+  let h = fract(sin(dot(world.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+  let sway = wind.y * sin(camera.time * wind.z + h * 6.2831853);
+  return vec3<f32>(world.x + sway, world.y + sway * 0.6, world.z);
 }
 
 // The full lit-fragment calculation, exactly as the scene pass runs it:

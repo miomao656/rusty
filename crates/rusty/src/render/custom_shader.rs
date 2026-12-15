@@ -40,7 +40,7 @@
 //! phase. `discard` in `fs_main` remains the cutout tool.
 //!
 //! Limitations, by design: the instanced queue and the
-//! mesh-shader/wind/cull-indirect paths ignore `custom_shader`, and the
+//! mesh-shader/cull-indirect paths ignore `custom_shader`, and the
 //! depth pre-pass, shadow pass and
 //! post consumers keep using the engine's standard vertex path — so a
 //! custom vertex stage must stay on [`std_vertex`] (in WGSL terms) for
@@ -53,8 +53,16 @@
 //! — or stay unlit/custom. The prelude declares no texture bindings of
 //! its own, but a custom shader may declare the material group's albedo
 //! /normal/sampler slots itself (group 1, bindings 0/1/2 — the scene
-//! pipeline layout binds them). What it still cannot do: wind, mesh
-//! shaders, instancing, or lights beyond the engine's own.
+//! pipeline layout binds them). Wind is opt-in (A2-wind): routing keeps
+//! a custom material on the custom pipeline even when
+//! [`Material::wind`](super::renderer::Material::wind) is set, so the
+//! shader applies the sway itself by calling `std_vertex_wind` instead
+//! of `std_vertex` (or `wind_displace` from its own `vs_main`); the
+//! enabled flag/amplitude/frequency come from the material, and the
+//! displacement is the shared chunk's single-source `wind_displace` —
+//! the standard wind material's exact sway. Like the standard wind
+//! pipeline, the shadow pass does not sway. What it still cannot do:
+//! mesh shaders, instancing, or lights beyond the engine's own.
 
 /// One registered custom shader: its registration name and the pipelines
 /// built from its WGSL. The registration index is the handle a
@@ -77,14 +85,22 @@ pub struct CustomShader {
 
 /// The WGSL contract every custom shader starts from: the shared
 /// scene-lighting chunk (`shaders/scene_lighting.wgsl` — group-0 structs
-/// and bindings 0..=10, `shadow_attenuation`/`fog_amount`/`screen_uv` and
+/// and bindings 0..=10, `shadow_attenuation`/`fog_amount`/`screen_uv`,
+/// `wind_displace` (the shared wind sway) and
 /// `shade_lit`, the exact lit-fragment calculation the scene pass runs),
 /// followed by the remaining uniform blocks and vertex/fragment
 /// interfaces of `shaders/scene.wgsl`, copied field for field so layouts
-/// agree byte for byte, plus the two helpers a custom entry point is
+/// agree byte for byte, plus the helpers a custom entry point is
 /// expected to use — `std_vertex` (the engine's standard vertex path:
 /// instance/draw-model transform, clip position, shadow-map light UV,
-/// uv/colour passthrough) and `motion_vector` (the scene fragment
+/// uv/colour passthrough), `std_vertex_wind` (the same path plus the
+/// shared chunk's `wind_displace` sway gated on `material.wind.x`: a
+/// custom material whose [`Material::wind`](super::renderer::Material::wind)
+/// is set should call it instead of `std_vertex` — routing keeps custom
+/// materials on the custom pipeline, so the shader must apply the sway
+/// itself; authors writing their own `vs_main` can call
+/// `wind_displace(world, material.wind)` directly) and
+/// `motion_vector` (the scene fragment
 /// stage's exact screen-space velocity formula, so TAA reprojection
 /// treats custom draws like scene draws).
 ///
@@ -115,8 +131,9 @@ pub const PRELUDE: &str = concat!(
 // contract. Define vs_main/fs_main below; do not redeclare these names.
 // The shared scene-lighting chunk above declares the group-0 structs and
 // bindings 0..=10 and provides `shade_lit`, `shadow_attenuation`,
-// `fog_amount` and `screen_uv`: call `shade_lit(...)` to be lit exactly
-// like a standard material, or ignore it and shade custom/unlit.
+// `fog_amount`, `screen_uv` and `wind_displace`: call `shade_lit(...)`
+// to be lit exactly like a standard material, or ignore it and shade
+// custom/unlit.
 
 struct MaterialParams {
   tint : vec4<f32>,
@@ -206,7 +223,47 @@ fn std_vertex(inst : u32, input : VertexInput) -> VertexOutput {
   return out;
 }
 
-// `screen_uv` comes from the shared scene-lighting chunk above.
+// The wind opt-in: std_vertex plus the standard wind sway. Call this
+// instead of std_vertex when the material's `Material::wind(...)` is
+// set — routing keeps custom materials on the custom pipeline, so the
+// shader applies the sway itself. The flag/amplitude/frequency come
+// from the material (`material.wind`); with the flag off this is
+// exactly std_vertex. Authors writing their own vs_main can call
+// `wind_displace(world, material.wind)` (shared chunk, gated on
+// `material.wind.x > 0.5` the same way) directly instead. Like the
+// standard wind pipeline, shadows/depth do not sway.
+fn std_vertex_wind(inst : u32, input : VertexInput) -> VertexOutput {
+  var out : VertexOutput;
+  var world = input.pos;
+  var normal = input.normal;
+  var tangent = input.tangent;
+  if (instance.enabled > 0.5) {
+    let x = instance_matrices[inst];
+    world = (x * vec4<f32>(input.pos, 1.0)).xyz;
+    normal = (x * vec4<f32>(input.normal, 0.0)).xyz;
+    tangent = (x * vec4<f32>(input.tangent, 0.0)).xyz;
+  } else if (draw_params.model_on.x > 0.5) {
+    let m = draw_params.model;
+    world = (m * vec4<f32>(input.pos, 1.0)).xyz;
+    normal = (m * vec4<f32>(input.normal, 0.0)).xyz;
+    tangent = (m * vec4<f32>(input.tangent, 0.0)).xyz;
+  }
+  if (material.wind.x > 0.5) {
+    world = wind_displace(world, material.wind);
+  }
+  out.world = world;
+  out.normal = normal;
+  out.uv = input.uv;
+  out.tangent = tangent;
+  out.color = input.color;
+  out.clip = camera.view_proj * vec4<f32>(world, 1.0);
+  let lp = light_block.shadow_view_proj * vec4<f32>(world, 1.0);
+  out.light_uv = vec4<f32>(lp.xyz * 0.5 + vec3<f32>(0.5), lp.w);
+  return out;
+}
+
+// `screen_uv` and `wind_displace` come from the shared scene-lighting
+// chunk above.
 
 // The scene fragment stage's velocity formula, verbatim: the current world
 // position through the current view-projection minus the previous world
@@ -227,7 +284,8 @@ fn motion_vector(world : vec3<f32>) -> vec2<f32> {
 
 // Lighting a custom shader like a standard material: call `shade_lit`
 // (from the shared chunk) with your albedo, the final shaded normal, the
-// world position and light UV from `std_vertex`, and the material's
+// world position and light UV from `std_vertex` (or `std_vertex_wind`
+// when the material opts into wind), and the material's
 // roughness/metallic/emission scalars. For a `TexId::Flat` material with
 // no normal-map effect this reproduces the standard material exactly:
 //

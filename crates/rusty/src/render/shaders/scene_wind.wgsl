@@ -1,7 +1,8 @@
 // This file is assembled AFTER the shared chunk
 // `shaders/scene_lighting.wgsl` (group-0 structs/bindings,
 // `cluster_depth_to_slice`, `shadow_attenuation`, `fog_amount`,
-// `screen_uv`, `shade_lit`), which the renderer prepends via
+// `screen_uv`, `wind_displace`, `shade_lit`), which the renderer
+// prepends via
 // `concat!(include_str!("shaders/scene_lighting.wgsl"), ...)`;
 // it does not declare those names itself.
 
@@ -112,7 +113,9 @@ struct FragmentOutput {
 };
 
 // Wind variant of the scene vertex stage: identical to `scene.wgsl`'s
-// vs_main except for the flag-gated sway below. The renderer routes only
+// vs_main except for the flag-gated sway below, which calls the shared
+// chunk's `wind_displace` (the single source of truth, also used by the
+// custom-shader prelude's `std_vertex_wind`). The renderer routes only
 // materials whose `wind` flag is on through this pipeline, so every
 // off-flag draw keeps running the untouched `scene.wgsl` — byte-identical
 // frames, by construction. Shadows do not sway (shadow.wgsl untouched).
@@ -129,12 +132,7 @@ fn vs_main(input : VertexInput) -> VertexOutput {
     tangent = (m * vec4<f32>(input.tangent, 0.0)).xyz;
   }
   if (material.wind.x > 0.5) {
-    // A per-vertex phase hash of the rest position decorrelates
-    // neighbouring instances; the amplitude carries the height factor
-    // (a grass material sways more than a tree).
-    let h = fract(sin(dot(world.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453);
-    let sway = material.wind.y * sin(camera.time * material.wind.z + h * 6.2831853);
-    world = vec3<f32>(world.x + sway, world.y + sway * 0.6, world.z);
+    world = wind_displace(world, material.wind);
   }
   out.world = world;
   out.normal = normal;

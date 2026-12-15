@@ -70,7 +70,10 @@ per-shader transparent pipeline (depth write off, LessEqual); A2-lighting
 shares the scene lighting chunk (`shaders/scene_lighting.wgsl`, included by
 scene/scene_wind/prelude) and exposes `shade_lit(...)` so custom shaders are
 lit like a standard material — exact plain-branch reproduction is
-bit-identical in coverage; still no wind/instancing/mesh path; `Engine`
+bit-identical in coverage; A2-wind adds the opt-in sway (`wind_displace` in
+the shared chunk, `std_vertex_wind` in the prelude; a custom shader using it
+reproduces the standard wind material bit-identically); still no
+instancing/mesh path; `Engine`
 wrappers; plugin_demo renders `tint_stripes`
 and `plugin_demo.bmp` is the one intentionally changed baseline), A12+B11
 release workflow + platform matrix (`tools/package_release.sh`,
@@ -124,8 +127,8 @@ plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.34%, editor 95.14%,
-1314 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.35%, editor 95.14%,
+1320 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -347,15 +350,15 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1314 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1320 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,
   `coverage_recipes`, `coverage_asset_async`, `coverage_material_library`,
   `coverage_custom_shader`, `coverage_custom_shader_lit`,
-  `coverage_gpu_skinning_draw`, `coverage_gpu_particles_draw`,
-  `coverage_video_rows` and the compute/cull/lighting/scaling/asset/gltf/
-  offscreen/vegetation files; the platform entry lives in `crates/rusty/src/platform.rs` (lib
+  `coverage_custom_shader_wind`, `coverage_gpu_skinning_draw`,
+  `coverage_gpu_particles_draw`, `coverage_video_rows` and the
+  compute/cull/lighting/scaling/asset/gltf/offscreen/vegetation files; the platform entry lives in `crates/rusty/src/platform.rs` (lib
   unit test for the error wording); editor 189 (+ `offscreen_determinism` +
   `draw_model`); examples cover walk, demo, plugin_demo and the rest. Gate
   tests assert the implemented/unimplemented feature lists
@@ -442,11 +445,13 @@ GPU particles/skinning/culling/clustered lighting); what remains:
    cross-process). **GPU-driven draw compaction** (fixed-slot records today)
    remains, recorded, not blocking.
 
-**Closed decisions — do not reopen** (all six recorded in
+**Closed decisions — do not reopen** (all seven recorded in
 `docs/deferred-work.md`): resolve-target load ops N/A; MSAA depth → Discard;
 DoF before bloom extract (+0.3…+0.5/255 mean-byte shift, accepted);
 `PostChain` stays a description; FXAA is the console-quality family; pipeline
-cache is feature-gated and degradable.
+cache is feature-gated and degradable; **the shadow ceiling is accepted** —
+one fitted 2048² map (1024² Low), no cascades, no point-light shadows
+(`SHADOW-CEILING` records why; `video.shadows` can disable shadows).
 
 ## Known stale docs — do not trust these without checking
 

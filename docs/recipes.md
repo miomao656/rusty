@@ -9,7 +9,8 @@ loops cannot run in a unit test, so it is proven by the android-target
 compile checks and exercised on a device run instead (see the recorded
 device note in Recipe 3). A fourth covers custom shader materials,
 proven by `crates/rusty/tests/coverage_custom_shader.rs`,
-`crates/rusty/tests/coverage_custom_shader_lit.rs` and the
+`crates/rusty/tests/coverage_custom_shader_lit.rs`,
+`crates/rusty/tests/coverage_custom_shader_wind.rs` and the
 `plugin_demo` example.
 
 - **A gameplay loop** — input → scheduled system → physics body → sensor
@@ -22,8 +23,10 @@ proven by `crates/rusty/tests/coverage_custom_shader.rs`,
   (`rusty::platform`); the app cdylib only exports `android_main`.
 - **Custom shader materials** — register WGSL built on
   `render::custom_shader::PRELUDE`; a `Material` selects the pipeline by
-  handle; invalid/unknown shaders degrade to the forward path. Proven by
-  `coverage_custom_shader.rs`, `coverage_custom_shader_lit.rs` and
+  handle; invalid/unknown shaders degrade to the forward path; wind is
+  opt-in in-shader (`std_vertex_wind`). Proven by
+  `coverage_custom_shader.rs`, `coverage_custom_shader_lit.rs`,
+  `coverage_custom_shader_wind.rs` and
   `examples/plugin_demo`.
 - **GPU skinning** — pose a mesh on the GPU (`GpuSkin`) and draw its
   compute output directly, with no CPU readback. Proven by
@@ -556,10 +559,15 @@ params at the draw's original slot, and the flag-off instance group.
   `velocity` at 1 — both targets are always written).
 - **Helpers**: `std_vertex(inst, input)` — the engine's standard vertex
   path (instance/model transform, clip, light UV), so depth pre-pass,
-  shadow pass and post consumers agree with your colour pass; and
+  shadow pass and post consumers agree with your colour pass;
+  `std_vertex_wind(inst, input)` — the same path plus the standard
+  wind sway, gated on `material.wind.x` (see §4); and
   `motion_vector(world)` — the scene shader's exact screen-space
   velocity formula, so TAA reprojects custom draws like scene draws.
-  Write `out.velocity = motion_vector(input.world)`.
+  Write `out.velocity = motion_vector(input.world)`. Writing your own
+  `vs_main` instead? Call the chunk's `wind_displace(world,
+  material.wind)` yourself (gated on `material.wind.x > 0.5` the same
+  way) to opt into exactly the standard sway.
 - **Lighting**: `shade_lit(albedo, world, normal, light_uv, roughness,
   metallic, emission)` — the engine's full lit-fragment calculation
   (IBL/hemisphere ambient, sun lambert + specular, clustered-or-forward
@@ -568,7 +576,9 @@ params at the draw's original slot, and the flag-off instance group.
   pieces. The chunk is the single source of truth: `scene.wgsl`,
   `scene_wind.wgsl` and this prelude all assemble from
   `shaders/scene_lighting.wgsl`, so a custom shader calling `shade_lit`
-  cannot drift from the standard material's math. The sun-shadow term
+  cannot drift from the standard material's math — and the chunk's
+  `wind_displace` is likewise the one wind displacement both
+  `scene_wind.wgsl` and `std_vertex_wind` call. The sun-shadow term
   follows the renderer's runtime toggle (`Renderer::shadows_enabled`,
   the camera block's `shadows_on` flag): off means no shadow
   contribution for custom and standard materials alike. The lit pattern for a
@@ -611,21 +621,35 @@ params at the draw's original slot, and the flag-off instance group.
   skipped in the depth pre-pass like ordinary transparent draws. An
   opaque custom material stays in the opaque phase (submission order,
   depth writes on). Use `discard` for cutouts.
-- **Wind, mesh-shader and cull-indirect routing.** Custom draws skip
-  those paths (direct `draw_indexed`); when any valid custom draw is
+- **Wind (§A2-wind).** Routing skips the wind pipeline for custom
+  draws — a custom material stays on its custom pipeline even when
+  `Material::wind(amplitude, frequency)` is set, so the *shader*
+  applies the sway: call `std_vertex_wind(inst, input)` instead of
+  `std_vertex`, or `wind_displace(world, material.wind)` from your own
+  `vs_main`. The enabled flag, amplitude and frequency come from the
+  material (`material.wind`); with the flag off, `std_vertex_wind` is
+  exactly `std_vertex`. The displacement is the shared chunk's
+  `wind_displace` — the standard wind material's exact sway (proven
+  bit-identical in `coverage_custom_shader_wind`, including under a
+  per-draw model). Like the standard wind pipeline, shadows do not
+  sway (the shadow pass keeps the unswayed vertex path).
+- **Mesh-shader and cull-indirect routing.** Custom draws skip those
+  paths (direct `draw_indexed`); when any valid custom draw is
   present — or any transparent draw — the frame bypasses cull indirect
   records, like a transparent frame (pixels unchanged, culling saving
   lost).
 - **Instancing.** The instanced queue ignores `custom_shader` and draws
   through the scene pipeline.
 - **Custom vertex displacement.** Depth/shadow/SSAO/DoF keep the
-  standard vertex path; displacing beyond `std_vertex` desyncs them.
+  standard vertex path; displacing beyond `std_vertex` (or the
+  sanctioned `std_vertex_wind`/`wind_displace` sway) desyncs them.
 - **Lights and textures.** Lighting is the engine's, via `shade_lit`
   (§3 above) — sun, point/clustered lights, IBL, shadows and fog all
   come from the shared chunk. What is *not* supported: lights of your
   own beyond the engine's scene lights (no extra shadow-casting lights,
-  no per-material light lists), and the wind/mesh/instancing paths
-  (above). The prelude declares no texture bindings of its own, but the
+  no per-material light lists), and the mesh/instancing paths
+  (above; wind is opt-in in-shader, also above). The prelude declares
+  no texture bindings of its own, but the
   material group's texture slots are bound by the pipeline layout, so a
   custom shader may declare its own —
   `@group(1) @binding(0) var albedo_tex : texture_2d<f32>;`,

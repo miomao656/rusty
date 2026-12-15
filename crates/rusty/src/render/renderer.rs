@@ -76,7 +76,8 @@
 //! back-to-front by model translation, like ordinary transparent draws —
 //! and renders through the custom transparent pipeline with depth writes
 //! off, so the WGSL fragment alpha is the blend alpha. Both paths skip
-//! the mesh-shader, wind and indirect-cull paths; when any valid custom
+//! the mesh-shader, built-in wind and indirect-cull paths (a custom shader
+//! can still apply the shared `wind_displace` sway itself); when any valid custom
 //! draw is present (or any transparent draw) the cull's indirect records
 //! are not consumed for the frame (pixels unchanged, only the culling
 //! saving is lost), and transparent custom draws are skipped in the
@@ -86,7 +87,8 @@
 //! the transparent pass when the material is transparent without the
 //! custom handle) and does not count toward `has_custom`. The depth
 //! pre-pass and shadow pass keep the engine's standard vertex path, so a
-//! custom vertex stage must stay on the prelude's `std_vertex` for depth,
+//! custom vertex stage must use the prelude's `std_vertex` (or
+//! `std_vertex_wind` when it wants the opt-in sway) for depth,
 //! shadows, SSAO, DoF and SSR to agree with the colour pass; the instanced
 //! queue ignores `custom_shader` and always draws through the scene
 //! pipeline. Registration validates through wgpu error scopes: a shader

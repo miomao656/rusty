@@ -7,6 +7,26 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **A2-wind: custom shader materials can opt into the engine's wind
+  sway** — the wind displacement moves into the shared scene chunk as
+  `wind_displace(world, wind)` (the whole `material.wind` vec4; callers
+  gate on `wind.x > 0.5`, the helper reads `camera.time` — the single
+  source of truth `scene_wind.wgsl`'s vertex stage and the custom
+  prelude both call, with the original sway arithmetic verbatim, so
+  the standard wind frames are byte-identical). The prelude gains
+  `std_vertex_wind(inst, input)`: `std_vertex`'s exact body plus the
+  gated sway, for a custom material whose `Material::wind(...)` is set
+  (routing keeps custom materials on the custom pipeline, so the
+  shader applies the sway itself; authors with their own `vs_main` can
+  call `wind_displace` directly). `std_vertex` is unchanged. Proven
+  bit-identical to the standard wind material in
+  `coverage_custom_shader_wind` (6 tests: exact wind match incl.
+  wind-off controls, sway over time subject-masked against the
+  time-drifting sky, amplitude/frequency response, direct
+  `wind_displace` use, draw-model composition, single-source pin).
+  Still unsupported for custom draws: instancing and the mesh path;
+  shadows do not sway, like the standard wind pipeline.
+
 - **B2-skin-c: the walk and animation examples move onto the GPU skinning
   draw path** — the last CPU-only skinning consumers gone. Both take one
   decision at build time from `engine.caps.compute`: the animation
