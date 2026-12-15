@@ -10,8 +10,9 @@
 //! - [`reflect`] the reflection layer the editor's inspector is built on.
 //! - [`scene`] the scene graph, RON serialisation and glTF import.
 //! - [`asset`] the asset server: typed handles, procedural and file texture
-//!   sources (PNG import with a cached, hot-reloaded path) and hot
-//!   reloading through a filesystem watcher.
+//!   sources (PNG import with a cached, hot-reloaded path, plus async
+//!   worker-thread prefetch with placeholder handles) and hot reloading
+//!   through a filesystem watcher.
 //! - [`render`] the wgpu 31 renderer: one orthographic shadow map with PCF,
 //!   flat forward lighting (up to 16 lights), an atmospheric sky whose colours
 //!   and sun come from `SkySettings` — the same settings build the irradiance

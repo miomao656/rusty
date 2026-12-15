@@ -44,6 +44,7 @@ impl TextureData {
 
 pub fn albedo(id: TexId, size: u32) -> TextureData;   // size ∈ {64, 128, 256}
 pub fn normal(id: TexId, size: u32) -> TextureData;
+pub fn placeholder() -> TextureData;                  // 4x4 magenta/black, async-pending slots
 pub fn noise(size: u32) -> TextureData;
 pub fn generate_all(size: u32) -> Vec<(TexId, TextureData, TextureData)>;
 ```
@@ -171,3 +172,16 @@ and clips. `add_procedural_texture`, `add_rgba_texture`, `add_mesh` and
 `add_clip` populate it; `load_png` and the glTF importer add content from disk.
 Handles are plain newtypes over `u32`, so they are cheap to store in scenes and
 stable across a hot reload.
+
+File textures load synchronously through `load_file_texture`/
+`load_file_image` (cached by canonicalized path), or by prefetch through
+`load_file_texture_async`/`load_file_image_async` (plan §A3): the call
+registers a slot at once with `placeholder()` pixels, spawns one worker
+thread running the same decode, and returns; `poll_async` (per frame) or
+`wait_async(handle, timeout)` collects the result, after which the slot is a
+normal file texture (hot reload included) and the app uploads it on its next
+frame. A failed prefetch keeps the placeholder, reports its message through
+`async_error`, and stays cached under its canonical key — for all three
+states (pending, ready, failed) a path prefetches/loads exactly once per
+server. Only file-texture decode is async; mesh and sound import stay on the
+calling thread.

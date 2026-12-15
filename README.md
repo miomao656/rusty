@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="docs/architecture.md"><img src="https://img.shields.io/badge/docs-architecture-C1440E" alt="docs"/></a>
-  <img src="https://img.shields.io/badge/tests-1221%20passing-C1440E" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-1231%20passing-C1440E" alt="tests"/>
   <img src="https://img.shields.io/badge/coverage-95%25%20gated-C1440E" alt="coverage"/>
   <img src="https://img.shields.io/badge/wgpu-31-C1440E" alt="wgpu"/>
 </p>
@@ -85,8 +85,9 @@ transform composition down the chain, RON serialisation that round-trips, and
 glTF import that converts meshes and node hierarchies into scene nodes.
 
 **Assets** — a typed asset server with stable handles, lazy procedural
-generation, PNG and glTF loading, and hot reloading through a filesystem
-watcher.
+generation, PNG and glTF loading (synchronous, or async worker-thread
+prefetch with placeholder handles collected by poll/wait), and hot reloading
+through a filesystem watcher.
 
 **Renderer** — wgpu 31. What runs today:
 

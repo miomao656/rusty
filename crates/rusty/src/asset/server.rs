@@ -6,8 +6,21 @@
 //! Procedural textures are generated lazily — on the first [`AssetServer::texture`]
 //! call, not at registration — so registering a hundred materials at startup
 //! costs nothing until something actually samples one.
+//!
+//! File textures can also be prefetched asynchronously
+//! ([`AssetServer::load_file_texture_async`], plan §A3): the call registers a
+//! slot immediately — [`texture::placeholder`] pixels, valid handle — spawns
+//! one worker thread running the same read+decode as the synchronous loader,
+//! and returns without touching the disk. The caller collects the decode with
+//! [`AssetServer::poll_async`] (per frame) or [`AssetServer::wait_async`]
+//! (blocking, with a timeout); on success the slot becomes a normal file
+//! texture, on failure it keeps the placeholder and
+//! [`AssetServer::async_error`] names the problem. Only file-texture decode
+//! is async: mesh and sound import stay on the calling thread.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use crate::asset::hot_reload::{HotChangeKind, HotReloader};
 use crate::asset::texture::{self, TexId, TextureData};
@@ -56,6 +69,16 @@ enum TextureSource {
     /// reports changes in those terms - while `key` is the canonicalized path
     /// the import cache is keyed on.
     Png { path: String, key: String },
+    /// An async prefetch whose worker decode has not been collected yet.
+    /// Carries the same `path`/`key` pair as [`TextureSource::Png`]; the
+    /// slot's `data` holds the placeholder while this lasts.
+    Pending { path: String, key: String },
+    /// An async prefetch whose worker decode failed. `error` is the message
+    /// the synchronous loader would have returned (it names the path); the
+    /// slot keeps the placeholder pixels. The failure is sticky: the
+    /// canonical-path cache keeps returning this slot (see
+    /// `load_file_texture`).
+    Failed { key: String, error: String },
     /// Pixels an importer already decoded (the glTF image path): handed out
     /// as-is, never regenerated and never re-read from disk.
     Bytes { data: TextureData },
@@ -95,17 +118,28 @@ pub struct AssetServer {
     meshes: Vec<MeshSlot>,
     clips: Vec<ClipSlot>,
     reloader: HotReloader,
+    /// Sends one tagged result per async prefetch worker. The server keeps
+    /// its own sender clone, so the channel stays open (never reports
+    /// disconnected) for as long as the server lives; dropping the server
+    /// drops the receiver with it and a late worker's `send` simply fails.
+    async_sender: mpsc::Sender<(u32, Result<TextureData, String>)>,
+    /// Completed async decodes, tagged with their slot index, collected by
+    /// `poll_async`/`wait_async`.
+    async_receiver: mpsc::Receiver<(u32, Result<TextureData, String>)>,
     /// Plugin-registered loaders, keyed by file extension.
     pub loaders: crate::asset::loader::LoaderRegistry,
 }
 
 impl Default for AssetServer {
     fn default() -> Self {
+        let (async_sender, async_receiver) = mpsc::channel();
         let mut server = AssetServer {
             textures: Vec::new(),
             meshes: Vec::new(),
             clips: Vec::new(),
             reloader: HotReloader::new(),
+            async_sender,
+            async_receiver,
             loaders: crate::asset::loader::LoaderRegistry::new(),
         };
         // The PNG loader ships with the server: `.png` (case-insensitive)
@@ -141,6 +175,11 @@ impl AssetServer {
                 srgb: true,
             },
             TextureSource::Png { path, .. } => read_png(path).ok()?,
+            // A pending or failed prefetch resolves to the placeholder. In
+            // practice `texture()` never reaches here for those states (the
+            // slot already carries the placeholder), but generation stays
+            // total rather than panicking on an unexpected `data: None`.
+            TextureSource::Pending { .. } | TextureSource::Failed { .. } => texture::placeholder(),
             TextureSource::Bytes { data } => data.clone(),
         };
         GENERATED.fetch_add(1, Ordering::SeqCst);
@@ -204,13 +243,21 @@ impl AssetServer {
     /// terms the watch was started with - while the cache keys on the
     /// canonical form.
     ///
+    /// The cache covers all three file-texture states: a path already
+    /// registered by [`AssetServer::load_file_texture_async`] returns its
+    /// existing handle whether that prefetch is still pending (placeholder
+    /// pixels), has completed, or has failed (placeholder pixels plus an
+    /// [`AssetServer::async_error`] message). A failed prefetch is therefore
+    /// sticky for this server: re-issuing the synchronous load does not retry
+    /// the decode; use a fresh `AssetServer` (or fix the file and restart) to
+    /// retry.
+    ///
     /// # Errors
     ///
     /// Returns a message naming the problem when the file cannot be read or
     /// decoded; a failed import registers no slot.
     pub fn load_file_texture(&mut self, path: &str) -> Result<TextureHandle, String> {
-        let key = std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path));
-        let key = key.to_string_lossy().into_owned();
+        let key = canonical_key(path);
         if let Some(i) = self.png_slot_by_key(&key) {
             return Ok(TextureHandle(i as u32));
         }
@@ -225,6 +272,188 @@ impl AssetServer {
             data: Some(data),
         });
         Ok(handle)
+    }
+
+    /// Read an image file in the background and register it as a texture.
+    ///
+    /// The async twin of [`AssetServer::load_file_image`], with the same
+    /// format sniffing. Delegates to
+    /// [`AssetServer::load_file_texture_async`].
+    pub fn load_file_image_async(&mut self, path: &str) -> TextureHandle {
+        self.load_file_texture_async(path)
+    }
+
+    /// Prefetch a file texture (PNG) in the background, returning a valid
+    /// handle immediately (plan §A3).
+    ///
+    /// The path is canonicalized exactly as in
+    /// [`AssetServer::load_file_texture`]. If a slot already exists for that
+    /// canonical key — ready, pending, or failed — its handle is returned and
+    /// no new decode starts. Otherwise a slot is registered at once with
+    /// [`texture::placeholder`] pixels and one worker thread is spawned to
+    /// run the same read+decode as the synchronous loader; the worker sends
+    /// its `Result` back over a channel tagged with the slot index. The call
+    /// never blocks on I/O and never fails: a missing or corrupt file is
+    /// reported later through [`AssetServer::async_error`], after
+    /// [`AssetServer::poll_async`]/[`AssetServer::wait_async`] collects the
+    /// job (the slot then reads as failed, keeping the placeholder).
+    ///
+    /// Until the job is collected the slot is *pending*
+    /// ([`AssetServer::is_async_pending`]) — including after the worker has
+    /// finished but before collection, so the state is deterministic. On
+    /// collection the source becomes a plain file texture
+    /// (`TextureSource::Png`), so `texture()` and hot reload apply as usual.
+    /// Dropping the server while a worker runs is safe: the worker's send
+    /// simply fails and the thread exits.
+    pub fn load_file_texture_async(&mut self, path: &str) -> TextureHandle {
+        let key = canonical_key(path);
+        if let Some(i) = self.png_slot_by_key(&key) {
+            return TextureHandle(i as u32);
+        }
+        let index = self.textures.len() as u32;
+        self.textures.push(TextureSlot {
+            name: name_of_path(path),
+            source: TextureSource::Pending {
+                path: path.to_string(),
+                key: key.clone(),
+            },
+            data: Some(texture::placeholder()),
+        });
+        let sender = self.async_sender.clone();
+        let worker_path = path.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("rusty-asset-decode".to_string())
+            .spawn(move || {
+                let result = read_png(&worker_path);
+                // A dropped server drops the receiver; the send failing is
+                // the correct, silent end for a late worker.
+                let _ = sender.send((index, result));
+            });
+        if let Err(e) = spawned {
+            self.textures[index as usize].source = TextureSource::Failed {
+                key,
+                error: format!("could not start texture decode for {path}: {e}"),
+            };
+        }
+        TextureHandle(index)
+    }
+
+    /// Whether `handle` is an async prefetch that has not been collected yet.
+    ///
+    /// A completed worker job stays "pending" until [`AssetServer::poll_async`]
+    /// or [`AssetServer::wait_async`] collects it, so callers see one
+    /// deterministic transition. Unknown handles are not pending.
+    pub fn is_async_pending(&self, handle: TextureHandle) -> bool {
+        matches!(
+            self.textures.get(handle.0 as usize).map(|s| &s.source),
+            Some(TextureSource::Pending { .. })
+        )
+    }
+
+    /// The failure message of a failed async prefetch, if any.
+    ///
+    /// The wording is the same message the synchronous loader returns
+    /// (`read_png` names the path and the problem). `None` for ready,
+    /// pending, unknown, and non-file textures.
+    pub fn async_error(&self, handle: TextureHandle) -> Option<&str> {
+        match self.textures.get(handle.0 as usize).map(|s| &s.source) {
+            Some(TextureSource::Failed { error, .. }) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Install one collected worker result into its slot.
+    ///
+    /// Success turns the slot into a plain file texture with the decoded
+    /// pixels and returns its handle; failure turns it into the failed state
+    /// recorded in [`AssetServer::async_error`] and returns `None`. A result
+    /// for a slot that is no longer pending (defensive: one job per slot, so
+    /// this cannot happen through the public API) is dropped.
+    fn apply_async_completion(
+        &mut self,
+        index: u32,
+        result: Result<TextureData, String>,
+    ) -> Option<TextureHandle> {
+        let i = index as usize;
+        let (path, key) = match &self.textures.get(i)?.source {
+            TextureSource::Pending { path, key } => (path.clone(), key.clone()),
+            _ => return None,
+        };
+        match result {
+            Ok(data) => {
+                let slot = &mut self.textures[i];
+                slot.source = TextureSource::Png { path, key };
+                slot.data = Some(data);
+                Some(TextureHandle(index))
+            }
+            Err(error) => {
+                self.textures[i].source = TextureSource::Failed { key, error };
+                None
+            }
+        }
+    }
+
+    /// Collect every async decode that has completed, without blocking.
+    ///
+    /// Each success installs its pixels (the slot becomes a normal file
+    /// texture) and its handle is returned here, once; each failure installs
+    /// the failed state (placeholder pixels kept, message in
+    /// [`AssetServer::async_error`]) and is *not* returned — only successes
+    /// are reported by this call. Handles that are still decoding stay
+    /// pending and are reported by a later call.
+    pub fn poll_async(&mut self) -> Vec<TextureHandle> {
+        let mut ready = Vec::new();
+        while let Ok((index, result)) = self.async_receiver.try_recv() {
+            if let Some(handle) = self.apply_async_completion(index, result) {
+                ready.push(handle);
+            }
+        }
+        ready
+    }
+
+    /// Block until `handle`'s prefetch completes or `timeout` elapses.
+    ///
+    /// Returns `true` when the texture is ready: a handle that decodes during
+    /// the wait, and any already-ready (non-pending, non-failed) handle —
+    /// including one already collected — return `true` immediately. Returns
+    /// `false` for an unknown handle, a failed prefetch (whenever it failed),
+    /// and on timeout while still pending (the job keeps running and a later
+    /// `poll_async`/`wait_async` can still collect it). Completions for other
+    /// handles that arrive during the wait are collected on the way, exactly
+    /// as [`AssetServer::poll_async`] would, so waiting on one handle never
+    /// starves or loses another. A zero timeout collects an already-queued
+    /// completion (via one non-blocking drain) and otherwise returns at once.
+    pub fn wait_async(&mut self, handle: TextureHandle, timeout: Duration) -> bool {
+        if !self.is_async_pending(handle) {
+            return self.textures.get(handle.0 as usize).is_some()
+                && self.async_error(handle).is_none();
+        }
+        let started = Instant::now();
+        loop {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            match self.async_receiver.recv_timeout(remaining) {
+                Ok((index, result)) => {
+                    let collected = self.apply_async_completion(index, result);
+                    if index == handle.0 {
+                        return collected.is_some();
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // A result may have been queued as the deadline passed
+                    // (and a zero timeout never blocks in `recv_timeout`):
+                    // drain once non-blocking before answering.
+                    self.poll_async();
+                    return !self.is_async_pending(handle) && self.async_error(handle).is_none();
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    // Unreachable while the server holds its sender clone,
+                    // but degrade to the slot's actual state, never panic.
+                    return !self.is_async_pending(handle)
+                        && self.async_error(handle).is_none()
+                        && self.textures.get(handle.0 as usize).is_some();
+                }
+            }
+        }
     }
 
     /// Register already-decoded RGBA8 texels — the in-memory source the glTF
@@ -252,8 +481,11 @@ impl AssetServer {
 
     /// The pixels of a texture, generating them on the first call.
     ///
-    /// Returns `None` for an unknown handle, or for a PNG whose file has gone
-    /// missing since it was registered.
+    /// A pending or failed async prefetch returns its
+    /// [`texture::placeholder`] pixels (collection through
+    /// [`AssetServer::poll_async`]/[`AssetServer::wait_async`] swaps in the
+    /// decoded bytes). Returns `None` for an unknown handle, or for a PNG
+    /// whose file has gone missing since it was registered.
     pub fn texture(&mut self, handle: TextureHandle) -> Option<&TextureData> {
         let i = handle.0 as usize;
         if self.textures.get(i).map(|s| s.data.is_none()) == Some(true) {
@@ -420,11 +652,17 @@ impl AssetServer {
 
     /// Index of the PNG texture whose canonicalized cache key is `key`, if
     /// any. This is the import cache lookup; `png_slot_for` matches the
-    /// as-given path the watcher reports instead.
+    /// as-given path the watcher reports instead. All three file-texture
+    /// states key here — ready (`Png`), still-decoding (`Pending`), and
+    /// failed (`Failed`) — so a path loads (or prefetches) exactly once per
+    /// server however it is spelled.
     fn png_slot_by_key(&self, key: &str) -> Option<usize> {
-        self.textures
-            .iter()
-            .position(|s| matches!(&s.source, TextureSource::Png { key: k, .. } if k == key))
+        self.textures.iter().position(|s| match &s.source {
+            TextureSource::Png { key: k, .. }
+            | TextureSource::Pending { key: k, .. }
+            | TextureSource::Failed { key: k, .. } => k == key,
+            _ => false,
+        })
     }
 
     /// Index of the in-memory texture registered under `name`, if any.
@@ -460,6 +698,16 @@ fn read_png(path: &str) -> Result<TextureData, String> {
         has_alpha,
         srgb: true,
     })
+}
+
+/// The canonicalized cache key of a file path: the canonical form when the
+/// path resolves, the path as given when it does not (a missing file keys on
+/// its given spelling, for the sync and async loaders alike).
+fn canonical_key(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| std::path::PathBuf::from(path))
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The file stem of a path, used as the texture's name.

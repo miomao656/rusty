@@ -620,6 +620,30 @@ pub fn noise(size: u32) -> TextureData {
     }
 }
 
+/// The placeholder handed out for a texture whose pixels are not ready yet
+/// (an async prefetch still pending or failed — see
+/// `AssetServer::load_file_texture_async`): a 4x4 magenta/black checker,
+/// deliberately unmistakable so a missing texture never masquerades as art.
+pub fn placeholder() -> TextureData {
+    let mut rgba = Vec::with_capacity(4 * 4 * 4);
+    for y in 0..4u32 {
+        for x in 0..4u32 {
+            if (x + y) % 2 == 0 {
+                rgba.extend_from_slice(&[255, 0, 255, 255]);
+            } else {
+                rgba.extend_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+    }
+    TextureData {
+        width: 4,
+        height: 4,
+        rgba,
+        has_alpha: false,
+        srgb: true,
+    }
+}
+
 /// Generate every albedo+normal pair for every [`TexId`] at the given size.
 pub fn generate_all(size: u32) -> Vec<(TexId, TextureData, TextureData)> {
     TexId::ALL

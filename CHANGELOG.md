@@ -7,6 +7,30 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **A3: async asset decode queue for file textures** (plan §A3) —
+  `AssetServer::load_file_texture_async`/`load_file_image_async` register a
+  slot and return a valid handle immediately (canonical-path cache, exactly
+  like the sync pair), spawn one worker thread per prefetch running the same
+  `read_png` decode on a background thread, and hand out
+  `texture::placeholder()` pixels (4x4 magenta/black checker) until the job
+  is collected. `poll_async` (non-blocking, per frame) and
+  `wait_async(handle, timeout)` (blocking; collects other completions on the
+  way; already-ready ⇒ `true`, unknown/failed/timeout ⇒ `false`) install the
+  decoded bytes as a plain file texture, so the usual `texture()`/hot-reload
+  paths apply afterwards; the GPU upload stays the app's step
+  (`assets.texture(handle)` → `Renderer::add_material_override`), proven
+  next-frame by `coverage_asset_async` (placeholder frame → wait → re-upload
+  → green-dominant frame). Failures are sticky per server: the slot keeps the
+  placeholder, `async_error` names the path/problem (sync-loader wording),
+  later sync/async loads of the same canonical path return the same handle,
+  and `poll_async` reports successes only. Pending is deterministic — a
+  finished worker still reads pending until collected — and dropping the
+  server under a running worker is safe (its send simply fails). Only
+  file-texture decode is async; mesh and sound import stay synchronous. The
+  sync loader, cache, and hot reload are unchanged; no new dependencies
+  (`std::thread`/`std::sync::mpsc` only), no pixel moves. Tests:
+  `coverage_asset_async` 10.
+
 - **A9+A4: recipes — gameplay loop + dynamic/streaming meshes, proven
   end-to-end** (plan §A9 + §A4) — new `docs/recipes.md` (linked from the
   README docs list) teaches the two patterns with snippets that use the

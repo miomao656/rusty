@@ -43,12 +43,15 @@ snapshot (`World::to_ron`/`from_ron`/`from_ron_with`, `register_component`,
 scene graph or physics state — documented), A9+A4 recipes (`docs/recipes.md`:
 gameplay loop + dynamic meshes; `coverage_recipes` proves the combined seams
 end-to-end; rapier kinematic-vs-fixed sensor events emit nothing — documented
-limit) — plus the earlier open-cards
+limit), A3 async texture decode queue (`load_file_texture_async`/`image_async`,
+placeholder slot, `is_async_pending`/`poll_async`/`wait_async`/`async_error`;
+worker decode → poll → app upload; mesh/sound stay sync) — plus the earlier
+open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.39%, editor 95.14%,
-1221 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.35%, editor 95.14%,
+1231 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -249,12 +252,12 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1221 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1231 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,
-  `coverage_recipes` and the compute/cull/lighting/scaling/asset/gltf/
-  offscreen/vegetation files; editor 189 (+ `offscreen_determinism` +
+  `coverage_recipes`, `coverage_asset_async` and the compute/cull/lighting/
+  scaling/asset/gltf/offscreen/vegetation files; editor 189 (+ `offscreen_determinism` +
   `draw_model`); examples cover walk, demo, plugin_demo and the rest. Gate
   tests assert the implemented/unimplemented feature lists
   (`tests/coverage_core.rs`, `features.rs`) — they move with every feature

@@ -375,12 +375,17 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
 - A9/A4 recipes (round 4) — `docs/recipes.md` (gameplay loop through the
   schedule/input/physics-events/audio/UI/save seams; dynamic-mesh recipe) and
   `crates/rusty/tests/coverage_recipes.rs` proving both end-to-end.
+- A3 async texture decode queue (round 5) — `AssetServer::load_file_texture_async`/
+  `load_file_image_async` (placeholder slot + worker decode), `is_async_pending`,
+  `poll_async`, `wait_async(handle, timeout)`, `async_error`; canonical cache
+  spans pending/ready/failed; `texture::placeholder()`; next-frame upload proof
+  in `coverage_asset_async`. Mesh/sound decode stay synchronous.
 
 Still open from the plan (not started; each needs its own card + verify):
-A3 async asset upload queue; B6b `MaterialLibrary` / `AlphaMode::Blend`
-wiring; B2 GPU particles/skinning draw path (or an honest gate); A2 custom
-shader material seam; A6/B7 shadow cascades-or-delete decision + point-light
-shadows; A11 Android engine entry; A12/B11 CI release workflow.
+B6b `MaterialLibrary` / `AlphaMode::Blend` wiring; B2 GPU particles/skinning
+draw path (or an honest gate); A2 custom shader material seam; A6/B7 shadow
+cascades-or-delete decision + point-light shadows; A11 Android engine entry;
+A12/B11 CI release workflow.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):
