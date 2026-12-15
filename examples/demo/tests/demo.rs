@@ -421,8 +421,9 @@ fn the_particle_sim_reports_alive_particles_and_goes_zero_after_the_lifetime() {
 }
 
 /// 6. The animator reports a clip name and a blend factor in 0..1, and the
-///    banners' skinning path (`skinning=gpu|cpu`) matches the caps line's
-///    compute capability (gpu on this compute-capable machine).
+///    banners' skinning path (`skinning=gpu|cpu`) and the embers' particle
+///    path (`particles=gpu|cpu`) match the caps line's compute capability
+///    (gpu on this compute-capable machine).
 #[test]
 fn the_animator_reports_a_clip_name_and_a_blend_factor_in_range() {
     let stdout = run_checked(&[
@@ -468,6 +469,27 @@ fn the_animator_reports_a_clip_name_and_a_blend_factor_in_range() {
                 "missing or unknown skinning path in: {line}"
             ),
         }
+        // The ember particle path follows the same compute capability:
+        // GPU-simulated, GPU-expanded embers where compute runs; the CPU
+        // age-bucket path (embers and dust alike) where it does not. The
+        // dust field stays on the CPU bucket path either way.
+        let particles = field(line, "particles");
+        match compute {
+            Some(true) => assert_eq!(
+                particles,
+                Some("gpu"),
+                "compute-capable adapter must GPU-simulate the embers: {line}"
+            ),
+            Some(false) => assert_eq!(
+                particles,
+                Some("cpu"),
+                "compute-less adapter must CPU-simulate the embers: {line}"
+            ),
+            None => assert!(
+                matches!(particles, Some("gpu" | "cpu")),
+                "missing or unknown particle path in: {line}"
+            ),
+        }
         let blend = field(line, "blend").and_then(|v| v.parse::<f32>().ok());
         let blend = blend.unwrap_or_else(|| panic!("unparsable blend factor in: {line}"));
         assert!(
@@ -490,7 +512,7 @@ fn the_animator_reports_a_clip_name_and_a_blend_factor_in_range() {
         "clips played: {names:?}"
     );
     // The closing evidence line (tag `final`, same format) names the
-    // skinning path too.
+    // skinning and particle paths too.
     let final_line = stdout
         .lines()
         .find(|l| l.contains("demo: final=") && l.contains("anim=banner "))
@@ -499,6 +521,22 @@ fn the_animator_reports_a_clip_name_and_a_blend_factor_in_range() {
         matches!(field(final_line, "skinning"), Some("gpu" | "cpu")),
         "final line lacks the skinning path: {final_line}"
     );
+    match compute {
+        Some(true) => assert_eq!(
+            field(final_line, "particles"),
+            Some("gpu"),
+            "final line must GPU-simulate the embers here: {final_line}"
+        ),
+        Some(false) => assert_eq!(
+            field(final_line, "particles"),
+            Some("cpu"),
+            "final line must CPU-simulate the embers here: {final_line}"
+        ),
+        None => assert!(
+            matches!(field(final_line, "particles"), Some("gpu" | "cpu")),
+            "final line lacks the particle path: {final_line}"
+        ),
+    }
 }
 
 /// 7. The physics world reports the bodies and colliders it was given, and a

@@ -337,17 +337,37 @@ Notes and limits:
   state and may be called any number of times between steps.
 - **Size/colour over the life**: size and colour (rgb + alpha) ramp
   smoothly from `size_start`/`color_start` to `size_end`/`color_end`
-  per particle — unlike the demo's CPU path, which buckets ages into
-  three materials. The vertex colour multiplies albedo incl. alpha,
-  so an opaque material only cuts out near alpha 0 while a
-  `blended()`/`faded` material fades — pick the material for the
-  look; there is no additive pipeline (`ParticleSettings::additive`
-  is read only by the CPU demo path).
+  per particle — unlike a CPU bucket expansion, which approximates
+  the ramp with one tinted material per age bucket. The vertex colour
+  multiplies albedo incl. alpha, so an opaque material only cuts out
+  near alpha 0 while a `blended()`/`faded` material fades — pick the
+  material for the look; there is no additive pipeline
+  (`ParticleSettings::additive` is read only by the CPU demo path).
+- **The demo is the worked example** (`examples/demo`): when
+  `engine.caps.compute` holds, each brazier column runs a `GpuSim`
+  (initial burst `emit(origin, Vec3::Z, 1)`, as the CPU path does),
+  registers `sim.quad_buffer()` + `sim.quad_indices()` once, steps per
+  frame and calls `expand_quads(&engine.camera)` in its upload; the
+  four meshes draw at identity through one shared material tinted
+  white, so the expansion's vertex colour is the fire. The dust field
+  stays on the CPU in the same frame — a `ParticleSim` expanded into
+  the three age-bucket dynamic meshes — so GPU and CPU particles
+  coexist per system, not per app. Bounds are derived from the
+  settings, not picked: `speed × lifetime + ½|gravity|·lifetime² +
+  size_start` on every side of the emitter (drag only shrinks travel,
+  so the no-drag term is conservative; the demo's numbers give
+  ≈255 ups against a true ≈70-up max rise). Alive counts for evidence
+  come from `GpuSim::alive()` readbacks on the evidence cadence (once
+  per simulated second, refreshed again when evidence prints), never
+  per frame.
 - **Fallback**: without compute, stay on the CPU reference —
-  `ParticleSim` + `GpuMesh::dynamic` rewritten per frame (§2 above,
-  the demo's current ember path). The two paths are proven
-  slot-identical (`coverage_compute.rs`) and their expanded quads
-  render bit-identically (`coverage_gpu_particles_draw.rs`).
+  `ParticleSim` + `GpuMesh::dynamic` rewritten per frame (§2 above);
+  the demo's fallback is exactly its pre-GPU path (embers and dust in
+  the bucket meshes, no `GpuSim` created), chosen once at build time
+  from `caps.compute` and reported as `particles=cpu` vs
+  `particles=gpu`. The two paths are proven slot-identical
+  (`coverage_compute.rs`) and their expanded quads render
+  bit-identically (`coverage_gpu_particles_draw.rs`).
 
 ## Recipe 3: running on Android
 

@@ -438,8 +438,13 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   `quad_buffer`, `quad_indices`, `max_particles`; `Renderer::add_gpu_mesh`
   draws a GPU-generated mesh through the ordinary pipelines (empty CPU mirror,
   bounds feed cull/shadow fit); expansion matches the CPU reference
-  bit-identically in coverage; `Feature::compute_only()` removed. Demo embers
-  switch next card.
+  bit-identically in coverage; `Feature::compute_only()` removed.
+- B2-part-b demo embers — `engine.caps.compute` selects one `GpuSim` per
+  ember column drawn through `expand_quads` + `add_gpu_mesh` (shared ember
+  material, settings-derived `ember_bounds`), dust field and the non-compute
+  fallback stay CPU bucket meshes, evidence `particles=gpu|cpu`, GPU alive
+  readback only on the evidence cadence; ember plumes shifted in the four
+  courtyard presets (smooth per-particle colour vs 3 buckets), regenerated.
 - A12/B11 release workflow (round 6) — `tools/package_release.sh`,
   `.github/workflows/release.yml` (tag `v*`/dispatch → linux smoke+package and
   macOS build-only archives, upload-artifact, `contents: read`, no
@@ -456,12 +461,13 @@ closed (status table in §F), plus beyond-plan work: A12b (release packaging),
 B2-skin-a/b (GPU skinning draw path + demo banners), B2-part-a (GPU particle
 draw path engine; expansion bit-identical to the CPU reference) and A2-blend
 (custom shader transparent pass). `compute_only()` was removed — both GPU
-compute features now have frame paths. Optional future lanes: demo embers
-wiring for the GPU particle draw path (next card); switching walk/animation to
-the skinned draw path (deliberately CPU references today); shadow cascades and
-point-light shadows (the current ceiling is documented in A6 above); runtime
-`video.msaa`; A2 follow-ups (custom lighting in the prelude, custom-shader
-wind/instancing); a first real tag run of `release.yml` on GitHub.
+compute features now have frame paths; the demo's embers and banners draw
+through them on compute-capable devices (CPU fallbacks documented). Optional
+future lanes: switching walk/animation to the skinned draw path (deliberately
+CPU references today); shadow cascades and point-light shadows (the current
+ceiling is documented in A6 above); runtime `video.msaa`; A2 follow-ups
+(custom lighting in the prelude, custom-shader wind/instancing); a first real
+tag run of `release.yml` on GitHub.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):

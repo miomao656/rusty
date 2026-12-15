@@ -90,13 +90,19 @@ camera-facing quads into a 240 B/slot vertex buffer in `Vertex` layout;
 `quad_buffer`/`quad_indices`/`max_particles`; `Renderer::add_gpu_mesh` draws
 a GPU-generated mesh through the ordinary pipelines; expansion matches the
 CPU reference bit-identically in the coverage test; `Feature::compute_only()`
-removed — both GPU compute features now have frame paths; demo wiring next
-card; 17 shaders now with `particles_draw.wgsl`) — plus the earlier open-cards
+removed — both GPU compute features now have frame paths; 17 shaders now with
+`particles_draw.wgsl`); B2-part-b demo embers draw through `GpuSim::expand_quads`
++ `Renderer::add_gpu_mesh` when `engine.caps.compute` (shared ember material,
+settings-derived `ember_bounds`, GPU alive readback only on the evidence
+cadence; dust field and the non-compute fallback stay CPU bucket meshes;
+evidence `particles=gpu|cpu`) — four courtyard demo BMPs shifted in the ember
+plumes only (2339/2339/3312/446 px, max Δ ≤68, deterministic; pool, landscape
+and the 8 non-demo BMPs identical) — plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
 `./verify.sh` → **21/21 PASS** (rusty line coverage 96.35%, editor 95.14%,
-1283 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+1286 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -240,7 +246,8 @@ Linux (build + smoke + package) and macOS (build + package) archives via
   GpuParticles: `GpuSim::expand_quads` computes camera-facing quads into a
   `Vertex`-layout buffer (`quad_buffer`, 240 B/slot) drawn by
   `Renderer::add_gpu_mesh` (expansion matches the CPU reference
-  bit-identically in coverage; demo embers switch in the next card).
+  bit-identically in coverage; the demo's embers use it on compute-capable
+  devices, with the dust field and fallback on the CPU bucket path).
   Compute since P7a (`render/compute.rs` + `shaders/particles.wgsl`,
   `particles_draw.wgsl`, `skin.wgsl`, `cull.wgsl`, `lightgrid.wgsl`).
 - **Adding a technology** = new `Feature` variant + `requires()` + optional
@@ -315,7 +322,7 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1283 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1286 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,

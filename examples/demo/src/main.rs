@@ -91,10 +91,21 @@
 //!   enables the renderer's `ibl_enabled` knob, so the irradiance and
 //!   prefiltered cubemaps the renderer builds from its sky settings are
 //!   sampled there.
-//! - [`rusty::render::particles`] runs four ember emitters and one dust field
-//!   on the CPU, with colour-over-life and size-over-life expressed by age
-//!   buckets, each bucket drawn with its own tinted material. There is no GPU
-//!   particle path.
+//! - [`rusty::render::particles`] runs four ember emitters and one dust field.
+//!   On a compute-capable adapter (`engine.caps.compute`) the embers are the
+//!   GPU-particles worked example: each column's `GpuSim` simulates on the
+//!   GPU, `expand_quads` expands its slots into camera-facing quads (smooth
+//!   per-particle size and colour/alpha over the life), the quad buffer is
+//!   registered once with `Renderer::add_gpu_mesh` under bounds covering the
+//!   plume, and the shared ember material is un-tinted so the expansion's
+//!   vertex colour carries the ramp. The dust field stays on the CPU:
+//!   `ParticleSim` expanded into the three age-bucket dynamic meshes (each
+//!   bucket its own tinted material), sharing that path with nothing else in
+//!   GPU mode — `sims` then holds only the dust sim. Without compute the
+//!   embers degrade to that same CPU bucket path (every ember column plus
+//!   the dust in `sims`, no `GpuSim` created), so the fallback is exactly
+//!   the pre-GPU demo. The
+//!   evidence line prints which path ran as `particles=gpu|cpu`.
 //! - [`rusty::render::anim`] skins two banners: an [`Animator`] cross-fades
 //!   between the idle and gust clips every frame. When the adapter reports
 //!   compute (`engine.caps.compute`), the banners are the GPU-skinning worked
@@ -178,7 +189,7 @@ use rusty::render::cluster::{ClusterGrid, ClusterSettings};
 use rusty::render::mesh::{GpuMesh, MeshBuilder, Vertex};
 use rusty::render::meshlet::{self, MeshletData};
 use rusty::render::overlay::{Overlay, OverlayCmds};
-use rusty::render::particles::{ParticleSettings, ParticleSim};
+use rusty::render::particles::{GpuSim, ParticleSettings, ParticleSim};
 use rusty::render::post::{PostSettings, Tonemap};
 use rusty::render::profiler::{ProfileScope, Profiler};
 use rusty::render::raytrace::{self, TlasData};
@@ -827,10 +838,16 @@ impl Demo {
             clip_name: String::new(),
             sims: Vec::new(),
             dust_index: 0,
+            gpu_sims: Vec::new(),
+            ember_meshes: Vec::new(),
+            ember_mat: u32::MAX,
+            particle_path: "cpu",
             particle_meshes: Vec::new(),
             particle_mats: Vec::new(),
             particle_verts: Vec::new(),
             last_alive: 0,
+            last_embers: 0,
+            embers_epoch: 0,
             last_dust: 0,
             dust_epoch: 0,
             props: Vec::new(),
@@ -1015,13 +1032,48 @@ struct Demo {
     clip_epoch: f32,
     clip_name: String,
     // Particles.
+    /// CPU particle sims expanded into the age-bucket meshes every frame:
+    /// the dust field always, plus every ember column on the CPU fallback
+    /// path. On the GPU path this holds only the dust sim (at index 0).
     sims: Vec<ParticleSim>,
-    /// Index of the dust system in `sims`; every earlier entry is an ember.
+    /// Index of the dust system in `sims`; every earlier entry is an ember
+    /// (CPU fallback only — on the GPU path the embers are `gpu_sims` and
+    /// the dust sits at index 0).
     dust_index: usize,
+    /// GPU ember sims, one per column, present only when the adapter
+    /// reported compute at build time (empty on the CPU fallback and in
+    /// the landscape preset). Stepped in `simulate`, expanded in
+    /// `upload_particles`, drawn through `ember_meshes`.
+    gpu_sims: Vec<GpuSim>,
+    /// Meshes registered from each GPU sim's quad buffer
+    /// (`Renderer::add_gpu_mesh`); parallel to `gpu_sims`, empty exactly
+    /// when `gpu_sims` is.
+    ember_meshes: Vec<u32>,
+    /// The shared GPU-ember material (Sand, un-tinted — the expansion's
+    /// per-particle vertex colour carries the fire ramp); `u32::MAX` when
+    /// there are no GPU embers to draw with it.
+    ember_mat: u32,
+    /// Which particle path this `Demo` took, decided once in `new` from
+    /// `engine.caps.compute` via `particle_path_name`: `"gpu"` when the
+    /// embers run on `GpuSim`, `"cpu"` for the all-CPU bucket path.
+    /// Printed as `particles=` in the evidence. The landscape preset has
+    /// no particles and records `"cpu"`.
+    particle_path: &'static str,
     particle_meshes: Vec<u32>,
     particle_mats: Vec<u32>,
     particle_verts: Vec<Vec<Vertex>>,
+    /// Total alive as of the last `upload_particles` (embers + dust on the
+    /// CPU path; on the GPU path the dust count plus the cached ember
+    /// count, since reading the GPU back every frame is the thing the
+    /// cached count exists to avoid).
     last_alive: usize,
+    /// GPU ember alive count as last read back — refreshed once per
+    /// simulated second in `simulate` (the evidence cadence) and by
+    /// `embers_alive` when evidence is printed, never per frame.
+    /// Unused on the CPU path (the count is computed live there).
+    last_embers: usize,
+    /// Whole simulated seconds elapsed for the `last_embers` refresh.
+    embers_epoch: u32,
     last_dust: usize,
     dust_epoch: u32,
     // Physics.
@@ -1241,6 +1293,36 @@ fn ember_settings() -> ParticleSettings {
     }
 }
 
+/// The evidence name for a particle-path decision taken from the
+/// adapter's compute capability: `"gpu"` when the embers run on
+/// `GpuSim`, `"cpu"` for the CPU bucket fallback.
+fn particle_path_name(use_gpu: bool) -> &'static str {
+    if use_gpu { "gpu" } else { "cpu" }
+}
+
+/// The bounds a GPU ember mesh is registered with: a cube around the
+/// emitter covering every point any particle (or quad corner) can reach
+/// over its life under `ember_settings`. The travel term is the
+/// no-drag upper bound — `speed × lifetime` of travel at the birth
+/// speed (drag only shrinks displacements, so ignoring it is
+/// conservative) plus `½|gravity|·lifetime²` for the displacement the
+/// downward acceleration can add — and the pad adds `size_start` so a
+/// quad corner (at most `size_start/2` along each of right/up) stays
+/// inside too. For the shipped settings that evaluates to
+/// 78 × 2.4 + ½·18·2.4² + 16 ≈ 255 ups on every side: far beyond the
+/// true max rise (≈70 ups with drag at 0.55) and lateral drift
+/// (≈23 ups), so the frustum cull never hides a live plume. The
+/// bounds are generous by construction and are re-derived from the
+/// settings here, so a settings change moves the box with it (the
+/// unit test pins the derivation).
+fn ember_bounds(origin: Vec3) -> Aabb {
+    let s = ember_settings();
+    let travel = s.speed * s.lifetime + 0.5 * s.gravity.length() * s.lifetime * s.lifetime;
+    let pad = travel + s.size_start;
+    let extent = Vec3::new(pad, pad, pad);
+    Aabb::new(origin - extent, origin + extent)
+}
+
 /// Dust mote settings: a slow drift through the light shafts.
 fn dust_settings() -> ParticleSettings {
     ParticleSettings {
@@ -1435,19 +1517,70 @@ impl Demo {
         }
 
         // ---- particles --------------------------------------------------
+        // One particle-path decision for the whole demo, taken here from
+        // the adapter's compute capability (the same decision the banner
+        // skinning path takes): on a compute-capable device every ember
+        // column runs on a `GpuSim` whose expanded quads register as a
+        // GPU mesh and draw through one shared un-tinted material; the
+        // dust field alone stays on the CPU bucket path. Without compute
+        // nothing GPU is created and the embers join the dust in `sims`,
+        // exactly as before. `particle_path` carries the choice into the
+        // evidence line.
+        let use_gpu_particles = engine.caps.compute;
         let mut sims = Vec::new();
+        let mut gpu_sims = Vec::new();
+        let mut ember_meshes = Vec::new();
+        let ember_mat = if use_gpu_particles {
+            engine.renderer.add_material(
+                Material::new(TexId::Sand)
+                    .tinted([1.0, 1.0, 1.0, 1.0])
+                    .rough(1.0)
+                    .glow(2.6),
+            )
+        } else {
+            u32::MAX
+        };
+        // The embers' alive count starts at the initial burst's (one
+        // particle per column); the per-second refresh in `simulate`
+        // owns it from here.
+        let mut last_embers = 0usize;
         for &cx in &COLUMN_X {
             let origin = Vec3::new(cx, -COLUMN_ROW, EMBER_Z);
-            let mut sim = ParticleSim::new(ember_settings());
-            sim.emit(origin, Vec3::Z, 1);
-            sims.push(sim);
+            if use_gpu_particles {
+                let mut sim =
+                    GpuSim::new(&device, &engine.gpu.queue, &engine.caps, ember_settings());
+                sim.emit(origin, Vec3::Z, 1);
+                let indices = sim.quad_indices();
+                let mesh =
+                    engine
+                        .renderer
+                        .add_gpu_mesh(sim.quad_buffer(), &indices, ember_bounds(origin));
+                // Keep the buffer valid before the first upload expands
+                // it (the first `upload_particles` re-expands against
+                // the live camera anyway).
+                sim.expand_quads(&engine.camera);
+                last_embers += 1;
+                ember_meshes.push(mesh);
+                gpu_sims.push(sim);
+            } else {
+                let mut sim = ParticleSim::new(ember_settings());
+                sim.emit(origin, Vec3::Z, 1);
+                sims.push(sim);
+            }
         }
         let dust_index = sims.len();
         let mut dust = ParticleSim::new(dust_settings());
         dust.emit(Vec3::new(0.0, 0.0, 180.0), Vec3::Z, DUST_BURST);
         sims.push(dust);
 
-        let total_particles = (EMBER_MAX * sims.len() as u32 - EMBER_MAX + DUST_MAX) as usize;
+        // The bucket meshes hold whatever the CPU sims emit: every ember
+        // plus the dust on the fallback path, only the dust on the GPU
+        // path (sized for the dust field alone there).
+        let total_particles = if use_gpu_particles {
+            DUST_MAX as usize
+        } else {
+            (EMBER_MAX * sims.len() as u32 - EMBER_MAX + DUST_MAX) as usize
+        };
         let mut particle_meshes = Vec::new();
         let mut particle_mats = Vec::new();
         let mut particle_verts = Vec::new();
@@ -1663,10 +1796,16 @@ impl Demo {
             clip_name: String::from("idle"),
             sims,
             dust_index,
+            gpu_sims,
+            ember_meshes,
+            ember_mat,
+            particle_path: particle_path_name(use_gpu_particles),
             particle_meshes,
             particle_mats,
             particle_verts,
             last_alive: 0,
+            last_embers,
+            embers_epoch: 0,
             last_dust: 0,
             dust_epoch: 0,
             props,
@@ -1715,8 +1854,18 @@ impl Demo {
             let next = usize::from(self.animator.current == 0);
             self.animator.play(next);
         }
+        for sim in &mut self.gpu_sims {
+            sim.step(dt);
+        }
         for sim in &mut self.sims {
             sim.step(dt);
+        }
+        // The GPU embers' alive count is a readback: refresh the cache
+        // once per simulated second (the evidence cadence), never per
+        // frame. `embers_alive` refreshes it again when evidence prints.
+        if !self.gpu_sims.is_empty() && self.sim_time >= (self.embers_epoch as f32 + 1.0) {
+            self.embers_epoch += 1;
+            self.last_embers = self.gpu_sims.iter_mut().map(GpuSim::alive).sum();
         }
         // The dust field is a burst: re-arm it every DUST_PERIOD so the
         // courtyard always has motes, with a dead window in between.
@@ -1739,7 +1888,27 @@ impl Demo {
     }
 
     /// How many ember particles are alive, excluding the dust field.
-    fn embers_alive(&self) -> usize {
+    /// This is the authoritative count the evidence lines print: on the
+    /// GPU path it reads the GPU sims back (a `GpuSim::alive` readback
+    /// per column) and refreshes the `last_embers` cache, so callers
+    /// must be evidence-rate, never per-frame. On the CPU path it counts
+    /// the CPU sims live, as always.
+    fn embers_alive(&mut self) -> usize {
+        if self.gpu_sims.is_empty() {
+            return self.embers_alive_cached();
+        }
+        let alive: usize = self.gpu_sims.iter_mut().map(GpuSim::alive).sum();
+        self.last_embers = alive;
+        alive
+    }
+
+    /// The ember alive count without any readback: computed live on the
+    /// CPU path, the cached per-second count on the GPU path. This is
+    /// what the per-frame overlay prints.
+    fn embers_alive_cached(&self) -> usize {
+        if !self.gpu_sims.is_empty() {
+            return self.last_embers;
+        }
         self.sims
             .iter()
             .enumerate()
@@ -1855,12 +2024,20 @@ impl Demo {
         }
     }
 
-    /// Rebuild every particle age bucket from the live particles and upload.
-    /// The landscape Demo never creates particle meshes, so the call is a
-    /// no-op there — the windowed frame path runs these uploads unconditionally.
+    /// Expand the GPU embers and rebuild every CPU particle age bucket
+    /// from the live particles, then upload. The landscape Demo never
+    /// creates particle meshes, so the call is a no-op there — the
+    /// windowed frame path runs these uploads unconditionally. On the
+    /// GPU path the ember expansion is the whole upload for the embers
+    /// (no CPU vertices, no readback — the alive cache is refreshed in
+    /// `simulate`/`embers_alive`, not here) and the buckets below carry
+    /// only the dust field the CPU sims still hold.
     fn upload_particles(&mut self, engine: &mut Engine) {
         if self.particle_meshes.is_empty() {
             return;
+        }
+        for sim in &mut self.gpu_sims {
+            sim.expand_quads(&engine.camera);
         }
         let right = engine.camera.right();
         let up = engine.camera.up();
@@ -1903,7 +2080,13 @@ impl Demo {
             mesh.update_vertices(queue, &verts);
             mesh.set_index_count(count as u32 * 6);
         }
-        self.last_alive = alive;
+        self.last_alive = if self.gpu_sims.is_empty() {
+            alive
+        } else {
+            // `alive` counted only the CPU sims above (the dust alone on
+            // this path); the embers contribute their cached count.
+            dust + self.last_embers
+        };
         self.last_dust = dust;
     }
 
@@ -2066,6 +2249,18 @@ impl Demo {
         }
         for prop in self.props.iter().chain(self.platform.iter()) {
             push(prop.mesh, prop.material, Mat4::IDENTITY, true);
+        }
+        // GPU embers: one identity draw per column mesh through the
+        // shared material (empty on the CPU fallback, whose buckets
+        // below then carry the embers too). Never shadow casters — the
+        // ember bounds stay out of the shadow fit, as the CPU bucket
+        // meshes' empty bounds did.
+        for &mesh in &self.ember_meshes {
+            draws.push(Draw {
+                mesh,
+                material: self.ember_mat,
+                model: Mat4::IDENTITY,
+            });
         }
         for b in 0..PARTICLE_BUCKETS {
             draws.push(Draw {
@@ -2978,7 +3173,7 @@ fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
         y,
         &format!(
             "particles embers={} dust={} anim={} blend={:.2}",
-            demo.embers_alive(),
+            demo.embers_alive_cached(),
             demo.last_dust,
             demo.clip_name,
             demo.animator.blend
@@ -3071,7 +3266,7 @@ fn landscape_post_chain(renderer: &Renderer) -> String {
 
 /// The per-second and final evidence line.
 fn print_evidence(
-    demo: &Demo,
+    demo: &mut Demo,
     renderer: &Renderer,
     frames: u32,
     sim_time: f32,
@@ -3095,13 +3290,18 @@ fn print_evidence(
         );
         return;
     }
+    // The authoritative ember count first: on the GPU path this is the
+    // once-per-evidence-line readback (and it refreshes the cache the
+    // overlay reads).
+    let embers = demo.embers_alive();
     println!(
-        "demo: {tag}={}s reflections={} shadows=ortho({}x{}) particles=embers={} dust={} anim=banner {} skinning={} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} light_grid={} light_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
+        "demo: {tag}={}s reflections={} shadows=ortho({}x{}) particles={} embers={} dust={} anim=banner {} skinning={} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} light_grid={} light_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
         sim_time,
         demo.reflection_path,
         shadow_size,
         shadow_size,
-        demo.embers_alive(),
+        demo.particle_path,
+        embers,
         demo.last_dust,
         demo.clip_name,
         demo.skin_path,
@@ -3317,10 +3517,10 @@ fn run_offscreen(args: &Args) {
         );
         done += 1;
         {
-            let s = state.lock().unwrap();
+            let mut s = state.lock().unwrap();
             if sim_time >= next_evidence {
                 print_evidence(
-                    &s,
+                    &mut s,
                     &engine.renderer,
                     done,
                     sim_time,
@@ -3342,9 +3542,9 @@ fn run_offscreen(args: &Args) {
             .write_screenshot(path)
             .unwrap_or_else(|e| fail(&format!("screenshot: {e}")));
     }
-    let s = state.lock().unwrap();
+    let mut s = state.lock().unwrap();
     print_evidence(
-        &s,
+        &mut s,
         &engine.renderer,
         frames,
         sim_time,
@@ -4020,7 +4220,7 @@ impl ApplicationHandler for App {
                     0.0
                 };
                 print_evidence(
-                    &s,
+                    &mut s,
                     &engine.renderer,
                     self.frames,
                     self.sim_time,
@@ -4264,6 +4464,117 @@ mod tests {
         assert_eq!(banner.draw_mesh(), (7, Mat4::IDENTITY));
         banner.gpu_mesh = Some(9);
         assert_eq!(banner.draw_mesh(), (9, model));
+    }
+
+    /// The registered ember bounds cover the emitter and every point a
+    /// particle can reach under `ember_settings`: the no-drag travel
+    /// bound (`speed × lifetime` plus the gravity displacement term)
+    /// along every axis, quad corners included. The box is exactly the
+    /// derived pad, so a settings change moves it — and this test's
+    /// recomputation — together.
+    #[test]
+    fn ember_bounds_cover_the_emitter_and_the_max_reach() {
+        let s = ember_settings();
+        let travel = s.speed * s.lifetime + 0.5 * s.gravity.length() * s.lifetime * s.lifetime;
+        for &cx in &COLUMN_X {
+            let origin = Vec3::new(cx, -COLUMN_ROW, EMBER_Z);
+            let bounds = ember_bounds(origin);
+            assert!(bounds.contains(origin), "bounds miss the emitter");
+            for corner in [
+                origin + Vec3::Z * travel,
+                origin - Vec3::Z * travel,
+                origin + Vec3::X * travel,
+                origin - Vec3::Y * travel,
+                origin + Vec3::new(travel, travel, travel),
+                origin - Vec3::new(travel, travel, travel),
+                // A max-size quad corner at the farthest rise point.
+                origin + Vec3::new(0.0, 0.0, travel + s.size_start * 0.5),
+            ] {
+                assert!(
+                    bounds.contains(corner),
+                    "bounds {bounds:?} miss reachable {corner:?}"
+                );
+            }
+            let pad = travel + s.size_start;
+            assert!(
+                (bounds.max.z - origin.z - pad).abs() < 1e-3,
+                "pad {} vs derived {pad}",
+                bounds.max.z - origin.z
+            );
+            assert!(
+                (origin.z - bounds.min.z - pad).abs() < 1e-3,
+                "lower pad {} vs derived {pad}",
+                origin.z - bounds.min.z
+            );
+        }
+    }
+
+    /// The evidence name follows the one compute decision exactly.
+    #[test]
+    fn particle_path_name_follows_the_compute_decision() {
+        assert_eq!(particle_path_name(true), "gpu");
+        assert_eq!(particle_path_name(false), "cpu");
+    }
+
+    /// The courtyard builds the particle path the adapter supports:
+    /// GPU embers (one `GpuSim` + registered mesh per column, dust alone
+    /// on the CPU) where compute runs, the all-CPU bucket layout where
+    /// it does not — and either way the sims step, upload and draw, with
+    /// the ember meshes never among the shadow casters.
+    #[test]
+    fn courtyard_demo_builds_the_particle_path_the_adapter_supports() {
+        let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+        let args = Args {
+            offscreen: true,
+            frames: 1,
+            width: 320,
+            height: 240,
+            screenshot: None,
+            seed: 0,
+            preset: Preset::Wide,
+            no_post: false,
+            save_scene: None,
+            load_scene: None,
+            quality: None,
+            fps: false,
+            settings: None,
+            frames_given: false,
+        };
+        let mut demo = Demo::new(&mut engine, &args);
+        if engine.caps.compute {
+            assert_eq!(demo.particle_path, "gpu");
+            assert_eq!(demo.gpu_sims.len(), COLUMN_X.len());
+            assert_eq!(demo.ember_meshes.len(), COLUMN_X.len());
+            assert_ne!(demo.ember_mat, u32::MAX);
+            assert_eq!(demo.sims.len(), 1, "only the dust sim stays on CPU");
+            assert_eq!(demo.dust_index, 0);
+            assert!(demo.last_embers > 0, "the initial burst is alive");
+        } else {
+            assert_eq!(demo.particle_path, "cpu");
+            assert!(demo.gpu_sims.is_empty() && demo.ember_meshes.is_empty());
+            assert_eq!(demo.ember_mat, u32::MAX);
+            assert_eq!(demo.sims.len(), COLUMN_X.len() + 1);
+            assert_eq!(demo.dust_index, COLUMN_X.len());
+        }
+        for _ in 0..30 {
+            demo.simulate(STEP);
+        }
+        demo.upload_particles(&mut engine);
+        assert!(demo.last_dust > 0, "dust died in half a second");
+        let alive = demo.embers_alive();
+        assert!(alive > 0, "embers died in half a second");
+        assert_eq!(demo.embers_alive_cached(), alive);
+        let view = demo.scene_view(&engine);
+        for &mesh in &demo.ember_meshes {
+            assert!(
+                view.draws.iter().any(|d| d.mesh == mesh),
+                "ember mesh {mesh} not drawn"
+            );
+            assert!(
+                view.shadow_draws.iter().all(|d| d.mesh != mesh),
+                "ember mesh {mesh} casts shadows"
+            );
+        }
     }
 
     /// The orbit-eye clamp lifts a below-terrain eye to the clearance height

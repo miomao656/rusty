@@ -42,8 +42,9 @@
 //!   reference, whose expanded billboard quads
 //!   (`GpuSim::expand_quads` → `Renderer::add_gpu_mesh`) draw as an
 //!   ordinary mesh — proven GPU≡CPU in
-//!   `tests/coverage_gpu_particles_draw.rs`; demo/walk particle draws
-//!   are still CPU + dynamic mesh, demo wiring is a follow-up card),
+//!   `tests/coverage_gpu_particles_draw.rs`; the demo's embers use it on
+//!   compute-capable devices, its dust and the fallback stay CPU + dynamic
+//!   mesh),
 //!   GPU skinning ([`render::anim::GpuSkin`], proven
 //!   component for component against the CPU `skin()` oracle, whose
 //!   64-byte-record compute output the renderer also draws directly

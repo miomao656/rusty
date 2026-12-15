@@ -51,9 +51,9 @@ pub enum Feature {
     /// state the `particles_draw` expansion pass turns into
     /// camera-facing quads the renderer draws as an ordinary mesh
     /// (`Renderer::add_gpu_mesh`, proven GPU≡CPU in
-    /// `tests/coverage_gpu_particles_draw.rs`). The demo's particle
-    /// draws are still the CPU simulation uploaded as a dynamic mesh
-    /// (demo wiring lands in a follow-up card).
+    /// `tests/coverage_gpu_particles_draw.rs`). The demo's embers use it
+    /// on compute-capable devices; its dust field and the fallback stay the
+    /// CPU simulation uploaded as a dynamic mesh.
     GpuParticles,
     /// GPU skeletal skinning: a compute pass over the bone matrices, proven
     /// component for component against the CPU [`crate::render::anim::skin`]
@@ -173,8 +173,8 @@ impl Feature {
     /// Both GPU-draw features have real frame paths behind
     /// "implemented": GPU skinning's output draws through the skinned
     /// pipelines, and GPU particles' expanded quads draw through
-    /// `Renderer::add_gpu_mesh` (the demo/walk particle draws are
-    /// still CPU-driven dynamic meshes — demo wiring is a follow-up).
+    /// `Renderer::add_gpu_mesh` (the demo's embers draw through it; its dust
+    /// field and the fallback stay CPU-driven dynamic meshes).
     pub fn implemented(self) -> bool {
         match self {
             // What the renderer runs today: the bloom/post chain applies

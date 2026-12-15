@@ -7,6 +7,47 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **B2-part-b: the demo's embers draw through the GPU particle path** —
+  `Demo::new` decides once from `engine.caps.compute`: on a
+  compute-capable adapter each brazier column's embers run on a
+  `GpuSim` (initial burst `emit(origin, Vec3::Z, 1)` as the CPU path
+  does), its quad buffer registers once via
+  `Renderer::add_gpu_mesh(sim.quad_buffer(), &sim.quad_indices(),
+  ember_bounds(origin))` with bounds derived from `ember_settings`
+  (`speed·lifetime + ½|gravity|·lifetime² + size_start` ≈ 255 ups a
+  side — drag only shrinks travel, so the cull never hides the plume),
+  `upload_particles` expands the quads against the live camera each
+  frame, and the four meshes draw at identity through one shared
+  un-tinted Sand material so the expansion's smooth per-particle
+  colour/alpha-over-life ramp carries the fire (replacing the three
+  quantised age buckets and their near-death step). The dust field
+  stays on the CPU bucket/dynamic-mesh path in the same frame — in
+  GPU mode `sims` holds only the dust `ParticleSim`, its bucket meshes
+  sized for the dust count alone — and without compute no `GpuSim` is
+  created and every system stays on the pre-existing CPU path,
+  byte-identical. Ember draws never join `shadow_draws`, so the
+  shadow fit is untouched. The GPU alive count is read back on the
+  evidence cadence only (a per-simulated-second refresh in
+  `simulate`, again at print time; the overlay reads the cache),
+  never per frame. Evidence gains `particles=gpu|cpu` on the
+  per-second and final lines next to the existing ember/dust counts
+  (slot-equal to the CPU reference). Pixel deltas vs
+  `/tmp/baseline-partb/` (960×600, 240 frames, deterministic across
+  captures): only the ember plumes move — wide 2 339 px maxΔ54
+  (bbox x328–551 y226–288; md5 `b567d95d…` → `38bdc818…`), overlay
+  identical to wide (md5 `4867bb60…` → `374b034d…`), colonnade
+  3 312 px maxΔ62 (x617–748 y127–257; `d388b42b…` → `c2ca87df…`),
+  nopost 446 px maxΔ68 (x338–541 y236–279; `c2a476af…` →
+  `dba0b7e0…`); pool and landscape are cmp-identical (no plume in
+  frame; the dust pixels there prove the CPU dust path unchanged —
+  had the shadow fit moved, pool would have shifted everywhere as in
+  B2-skin-b). Tests: demo unit +3 (`ember_bounds` derivation pinned
+  against the settings, `particle_path_name` mapping, courtyard
+  construction branching + step/upload/draw smoke on whichever path
+  the adapter supports) and the integration animator test now asserts
+  `particles=gpu` iff the caps line reports compute (cpu iff not) on
+  the per-second and `final=` lines.
+
 - **B2-part-a: GPU particle draw path (engine)** — `GpuSim`'s compute
   state now expands into camera-facing `Vertex` quads the renderer
   draws as an ordinary mesh, so GPU particles are no longer
