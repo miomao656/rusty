@@ -7,6 +7,44 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **A2-instancing: custom shader materials work on the instanced draw
+  path** — the instanced queue stops ignoring `Material::custom_shader`:
+  an entry with a valid handle bypasses the mesh path (counted in
+  `mesh_report.instanced_fallback` when armed; the table slot record
+  stays unused so later mesh-routed slots stay aligned) and draws
+  through the custom pipeline with groups 0/1/2/3 bound exactly as the
+  scene pipeline (group 3 = the entry's real instance group), so a
+  `vs_main` passing `@builtin(instance_index)` to `std_vertex` (or
+  `std_vertex_wind`: instance transform, then sway) gets the
+  per-instance matrix for free. Opaque materials use the opaque custom
+  pipeline; transparent ones (`is_transparent`) use
+  `pipeline_transparent` (depth writes off) but remain unsorted in the
+  instanced phase — ordinary (non-custom) transparent instanced draws
+  keep the legacy scene pipeline (depth writes on, blending on fragment
+  alpha). Unknown handles degrade to the scene pipeline unchanged;
+  per-instance velocity stays zero and instanced draws stay unculled.
+  Proven in `coverage_custom_shader_instancing` (7 tests): a textured
+  lit custom shader through 4 translation/rotation/scale instance
+  matrices reproduces the standard instanced material **bit-identically**
+  (0 differing bytes, 160×96, Sand + point light + IBL), a
+  no-instance-vertex control collapses the instances (1407 bytes /
+  479 px) and four ordinary `Draw::model` draws match the instanced
+  frame at 0 bytes; an unlit striped shader shows its effect across all
+  instances (2208 bytes vs standard; both stripe colours in both screen
+  halves); a transparent custom cube blends over its backdrop (centre
+  R 15.4→187.8 vs opaque control 232.0) and writes no depth (a farther
+  opaque instanced draw queued after it paints the centre exactly),
+  while the ordinary transparent legacy draw still writes depth (far
+  draw occluded, centre unchanged); unknown handles (`u32::MAX`, 999)
+  are byte-identical to the plain instanced material; with the mesh
+  path armed (Metal) the custom entry counts `instanced_fallback=1`
+  with the path idle while the standard entry beside it routes
+  (`instanced_routed=1`); and `std_vertex_wind` instanced sways
+  (subject-masked 2314 px between t=0.9/2.3) and matches ordinary wind
+  model draws at 0 bytes. The old `instanced_draws_ignore_custom_shader`
+  test is updated in place to the new routing. All 14 verify BMPs stay
+  byte-identical (no example instances a custom material).
+
 - **A2-textures: custom shader materials can sample their material
   textures through the prelude** — `render::custom_shader::PRELUDE_TEXTURED`
   is exactly `PRELUDE` plus group-1 bindings 0/1/2/14/15 (`albedo_tex`,

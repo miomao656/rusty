@@ -422,9 +422,10 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   (validation error scope, replace-by-name) + `custom_shader_handle`,
   `Material::custom_shader`, opaque-phase custom pipeline routing with the
   standard bind groups; unknown handles forward to the scene pipeline; custom
-  frames bypass the cull's indirect records; instancing and the mesh path
-  are unsupported for custom materials (use `std_vertex` — or `std_vertex_wind`
-  for the opt-in sway — so depth/SSAO/shadow stay aligned); lighting comes
+  frames bypass the cull's indirect records; the mesh path is unsupported for
+  custom materials (use `std_vertex` — or `std_vertex_wind` for the opt-in
+  sway — so depth/SSAO/shadow stay aligned); instancing works through the
+  instanced queue (A2-instancing); lighting comes
   from the shared `shade_lit` helper (A2-lighting); wind from
   `wind_displace`/`std_vertex_wind` (A2-wind); textures from
   `PRELUDE_TEXTURED`'s group-1 bindings + `material_uv`/`material_albedo`/
@@ -464,6 +465,16 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   the standard material; the tint+geometric-normal pattern differs only by the
   Flat normal map's TBN (measured max 20/255, mean 1.56). Tests in
   `coverage_custom_shader_lit.rs`.
+- A2-instancing custom shaders on the instanced draw path — the instanced
+  queue routes a valid custom handle through the custom pipeline (opaque, or
+  `pipeline_transparent` for transparent materials) with `inst.bind_group` and
+  `draw_indexed(…, 0..inst.count)`; mesh path bypassed (`instanced_fallback`),
+  unknown handles degrade to the scene pipeline, ordinary instanced draws
+  untouched. Bit-identical parity with the standard instanced material
+  (textured lit custom, 4 transforms: 0 differing bytes; no-instance and
+  direct-model controls), transparent custom instanced blends (depth off,
+  unsorted), instanced wind combines. Tests in
+  `coverage_custom_shader_instancing.rs`.
 - A2-textures textured custom shaders — `PRELUDE_TEXTURED` (PRELUDE + group-1
   albedo/normal/sampler/override bindings + `material_uv`/`material_albedo`/
   `material_normal`, override-aware, `material.tint` applied; splat unexposed);
@@ -529,10 +540,13 @@ VID-POST-ROWS (the seven inert post rows removed from the Video page) and
 B2-part-b. `compute_only()` was removed — both GPU
 compute features now have frame paths; the demo's embers and banners draw
 through them on compute-capable devices (CPU fallbacks documented). Optional
-future lanes: shadow cascades and point-light shadows (the current ceiling is
-documented in A6 above); A2 follow-ups (custom-shader instancing); the first real
-tag run of `release.yml` on GitHub (first dispatch 2026-12-15; see
-`docs/platforms.md`).
+future lanes: the GPU mesh path for custom shaders and the terrain splat layers
+for `PRELUDE_TEXTURED` (both documented A2 exclusions); GPU-driven draw
+compaction (fixed-slot records — recorded in the backlog above); the first real
+`v*` tag/publish run of `release.yml` on GitHub (the dispatch rehearsal is
+green; cutting the tag and hand-publishing is the user's call — see
+`docs/platforms.md`). The shadow ceiling is a closed decision (SHADOW-CEILING),
+not a future lane.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):

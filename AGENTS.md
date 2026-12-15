@@ -76,8 +76,13 @@ reproduces the standard wind material bit-identically); A2-textures adds
 `PRELUDE_TEXTURED` (group-1 albedo/normal/sampler + override bindings and
 `material_uv`/`material_albedo`/`material_normal`; a textured lit custom
 shader reproduces the standard textured material bit-identically, incl. uv
-transform and per-material overrides; terrain splat stays unexposed); still no
-instancing/mesh path; `Engine`
+transform and per-material overrides; terrain splat stays unexposed);
+A2-instancing adds instanced custom materials (the instanced queue routes
+valid custom handles through the custom pipeline — opaque, or the transparent
+variant for transparent materials — with per-instance matrices from the
+prelude's `std_vertex(inst, input)`; mesh path bypassed, transparent instanced
+custom stays unsorted; a textured lit instanced custom shader matches the
+standard instanced material bit-identically); still no mesh path; `Engine`
 wrappers; plugin_demo renders `tint_stripes`
 and `plugin_demo.bmp` is the one intentionally changed baseline), A12+B11
 release workflow + platform matrix (`tools/package_release.sh`,
@@ -136,8 +141,8 @@ plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.37%, editor 95.14%,
-1326 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.57%, editor 95.14%,
+1333 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -359,14 +364,15 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1326 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1333 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,
   `coverage_recipes`, `coverage_asset_async`, `coverage_material_library`,
   `coverage_custom_shader`, `coverage_custom_shader_lit`,
   `coverage_custom_shader_wind`, `coverage_custom_shader_textures`,
-  `coverage_gpu_skinning_draw`, `coverage_gpu_particles_draw`,
+  `coverage_custom_shader_instancing`, `coverage_gpu_skinning_draw`,
+  `coverage_gpu_particles_draw`,
   `coverage_video_rows` and the compute/cull/lighting/scaling/asset/gltf/
   offscreen/vegetation files; the platform entry lives in `crates/rusty/src/platform.rs` (lib
   unit test for the error wording); editor 189 (+ `offscreen_determinism` +

@@ -546,10 +546,12 @@ fn engine_register_custom_shader_and_handle_lookup() {
     );
 }
 
-/// Instanced draws ignore `custom_shader`: the same material through the
-/// instanced queue renders the lit scene shader, not the custom colour.
+/// Instanced draws use `custom_shader`: the same material through the
+/// instanced queue renders the custom colour, byte-identical to the
+/// direct custom draw at the same transform (the deeper parity suites
+/// live in `coverage_custom_shader_instancing.rs`).
 #[test]
-fn instanced_draws_ignore_custom_shader() {
+fn instanced_draws_use_custom_shader() {
     let (w, h) = (128u32, 96u32);
     let mut renderer = offscreen_renderer(w, h);
     isolated(&mut renderer);
@@ -569,26 +571,28 @@ fn instanced_draws_ignore_custom_shader() {
         material: mat,
         model: Mat4::translation(Vec3::new(40.0, 0.0, 0.0)),
     });
-    let direct = centre_mean(&render(&mut renderer, &view), w, h, 3, 2);
+    let direct_frame = render(&mut renderer, &view);
+    let direct = centre_mean(&direct_frame, w, h, 3, 2);
     assert!(
         is_magenta(direct),
         "direct custom draw is not magenta: {direct:?}"
     );
 
-    // The same material instanced: scene pipeline, lit Rock, no magenta.
-    let mut instanced_view = view_for(&mut renderer, w, h);
+    // The same material instanced at the same transform: the custom
+    // pipeline, magenta centre, byte-identical to the direct draw.
+    let instanced_view = view_for(&mut renderer, w, h);
     let instances =
         renderer.add_instance_transforms(&[Mat4::translation(Vec3::new(40.0, 0.0, 0.0))]);
     renderer.queue_instanced_draw(mesh, mat, instances);
-    let instanced = centre_mean(&render(&mut renderer, &instanced_view), w, h, 3, 2);
-    instanced_view.draws.clear();
+    let instanced_frame = render(&mut renderer, &instanced_view);
+    let instanced = centre_mean(&instanced_frame, w, h, 3, 2);
     assert!(
-        !is_magenta(instanced),
-        "instanced draw used the custom shader: {instanced:?}"
+        is_magenta(instanced),
+        "instanced draw did not use the custom shader: {instanced:?}"
     );
-    assert!(
-        instanced[2] < instanced[0],
-        "instanced centre looks magenta (blue caught up with red): {instanced:?}"
+    assert_eq!(
+        instanced_frame, direct_frame,
+        "instanced custom frame differs from the direct custom draw at the same transform"
     );
 }
 

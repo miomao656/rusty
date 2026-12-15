@@ -52,8 +52,12 @@
 //! draws fall back to direct `draw_indexed` calls — the pixels are unchanged,
 //! only the culling saving is lost for that frame; transparent wind-flagged
 //! materials lose their sway (they draw through the transparent pipeline);
-//! transparent draws through the instanced queue keep the old behaviour
-//! (drawn, unsorted, in the instanced phase with the opaque pipeline);
+//! ordinary (non-custom) transparent draws through the instanced queue
+//! keep the old behaviour (drawn, unsorted, in the instanced phase with
+//! the scene pipeline — depth writes on, blending on the fragment alpha),
+//! while transparent *custom* instanced draws use their pipeline's
+//! transparent variant (depth writes off) but likewise stay unsorted in
+//! the instanced phase;
 //! transparent draws never enter the single-sample depth resolve, so DoF,
 //! SSAO, SSR and the occlusion test see through them; and the sort key is the
 //! draw's model translation, so baked world-space meshes (identity model)
@@ -89,9 +93,17 @@
 //! pre-pass and shadow pass keep the engine's standard vertex path, so a
 //! custom vertex stage must use the prelude's `std_vertex` (or
 //! `std_vertex_wind` when it wants the opt-in sway) for depth,
-//! shadows, SSAO, DoF and SSR to agree with the colour pass; the instanced
-//! queue ignores `custom_shader` and always draws through the scene
-//! pipeline. Registration validates through wgpu error scopes: a shader
+//! shadows, SSAO, DoF and SSR to agree with the colour pass. The
+//! instanced queue honours `custom_shader` (§A2-instancing): an entry
+//! whose material carries a valid handle draws through the custom
+//! pipeline (opaque variant, or the transparent variant when the material
+//! is transparent — still unsorted in the instanced phase) with the
+//! entry's instance group bound at group 3, so a vertex stage that passes
+//! its `@builtin(instance_index)` to `std_vertex`/`std_vertex_wind` gets
+//! the per-instance matrix; the mesh path never carries a custom entry
+//! (counted in `mesh_report.instanced_fallback` on an armed frame), and
+//! an unknown handle degrades to the ordinary instanced scene pipeline.
+//! Registration validates through wgpu error scopes: a shader
 //! that fails to compile or link returns `Err` naming it and registers
 //! nothing — the renderer stays usable and the caller never panics on bad
 //! plugin WGSL.
@@ -415,7 +427,11 @@ impl Material {
     /// through that pipeline — opaque materials in the opaque phase,
     /// transparent ones (`blend`/alpha<1/tint alpha<1) in the sorted
     /// transparent pass through the transparent variant (depth writes
-    /// off) — and the instanced queue ignores the handle. An unknown
+    /// off). Instanced draws honour the handle too: an instanced entry
+    /// with a valid handle draws through the custom pipeline (transparent
+    /// variant for a transparent material, still unsorted) with its
+    /// instance group bound, so `std_vertex(inst, input)` applies the
+    /// per-instance matrix; the mesh path never carries it. An unknown
     /// handle degrades to the forward (scene, or scene-transparent)
     /// pipeline.
     #[must_use]
@@ -3897,11 +3913,22 @@ impl Renderer {
     /// is issued after `SceneView::draws` in the scene and depth-resolve
     /// passes, and the queue clears every frame. A 0-count handle (or an
     /// out-of-range mesh, material or handle) is skipped — the renderer
-    /// never issues it. Instanced draws use the scene pipeline: instancing
-    /// and wind sway are mutually exclusive, and the instance branch lives
-    /// in `scene.wgsl`. Instanced draws are not frustum-culled (the cull
-    /// pass tests the view's own draws) and contribute no per-draw
-    /// velocity.
+    /// never issues it. Ordinary instanced draws use the scene pipeline:
+    /// instancing and wind sway are mutually exclusive for standard
+    /// materials, and the instance branch lives in `scene.wgsl`. An entry
+    /// whose material carries a valid [`Material::custom_shader`] handle
+    /// instead draws through that shader's pipeline with this entry's
+    /// instance group bound at group 3 — the `vs_main` must pass its
+    /// `@builtin(instance_index)` to `std_vertex` (or `std_vertex_wind`
+    /// for instance-transform-then-sway) so the instance matrix applies;
+    /// a transparent custom material uses the transparent variant (depth
+    /// writes off) but stays unsorted in the instanced phase, while an
+    /// ordinary transparent instanced material keeps the legacy scene
+    /// pipeline (depth writes on). The mesh path never carries a custom
+    /// entry (counted as an instanced fallback when armed); an unknown
+    /// handle degrades to the scene pipeline. Instanced draws are not
+    /// frustum-culled (the cull pass tests the view's own draws) and
+    /// contribute no per-instance velocity (their velocity slot is zeroed).
     pub fn queue_instanced_draw(&mut self, mesh: u32, material: u32, instances: u32) {
         self.instanced_queue.push((mesh, material, instances));
     }
@@ -5918,8 +5945,10 @@ impl Renderer {
                     continue;
                 }
                 // Transparent instanced entries are skipped too, exactly
-                // like transparent view draws above (they keep today's
-                // unsorted opaque-pipeline behaviour in the scene pass).
+                // like transparent view draws above (in the scene pass an
+                // ordinary one keeps the legacy unsorted scene pipeline,
+                // a custom one uses its transparent variant — both stay
+                // out of this depth resolve).
                 if self
                     .materials
                     .get(material_id as usize)
@@ -6352,9 +6381,10 @@ impl Renderer {
             // pipeline (documented degrade). A transparent draw on an armed
             // mesh frame counts as a mesh fallback: the mesh path never
             // carries it. Transparent *instanced* draws are not part of this
-            // phase — the instanced queue below keeps today's behaviour
-            // (unsorted, opaque pipeline); sorting instancing would need
-            // per-instance sorting.
+            // phase — the instanced queue below draws them unsorted (the
+            // scene pipeline for an ordinary material, the custom
+            // transparent variant for a custom one); sorting instancing
+            // would need per-instance sorting.
             if has_transparent {
                 for &i in &transparent_order {
                     let draw = &view.draws[i];
@@ -6418,6 +6448,49 @@ impl Renderer {
                 let Some(material) = self.materials.get(material_id as usize) else {
                     continue;
                 };
+                // A valid custom-shader handle on an instanced entry draws
+                // through its own pipeline here, raster and direct: groups
+                // 0..=3 exactly as the scene pipeline binds them (globals,
+                // this material, the per-entry velocity slot, this entry's
+                // instance group — so a `std_vertex(inst, input)` vs_main
+                // gets the instance transform). The mesh path cannot run
+                // custom shaders, so an armed frame counts the entry as an
+                // instanced fallback; the table record pushed for it above
+                // stays unused at its slot (keeping the slots of later
+                // mesh-routed entries aligned). An opaque material uses the
+                // opaque custom pipeline; a transparent one uses the
+                // transparent variant (depth writes off) — still unsorted
+                // in the instanced phase, like every instanced draw. An
+                // unknown handle never reaches here
+                // (`custom_pipeline_index` is `None`) and degrades to the
+                // ordinary instanced paths below.
+                if let Some(custom_idx) = self.custom_pipeline_index(&material.def) {
+                    if mesh_armed {
+                        self.mesh_report.instanced_fallback += 1;
+                    }
+                    pass.set_pipeline(if is_transparent(&material.def) {
+                        &self.custom_shaders[custom_idx as usize].pipeline_transparent
+                    } else {
+                        &self.custom_shaders[custom_idx as usize].pipeline
+                    });
+                    pass.set_bind_group(0, &self.global_bind_group, &[]);
+                    pass.set_bind_group(
+                        1,
+                        material.bind_group.as_ref().expect("material bind group"),
+                        &[],
+                    );
+                    let slot = (base + k).min(VELOCITY_MAX_DRAWS.saturating_sub(1));
+                    pass.set_bind_group(
+                        2,
+                        &self.velocity_bind_group,
+                        &[slot as u32 * VELOCITY_STRIDE as u32],
+                    );
+                    pass.set_bind_group(3, &inst.bind_group, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..inst.count);
+                    continue;
+                }
                 // The mesh path for this entry: armed, within the table
                 // capacity, and within the adapter's task-grid limit (the
                 // CPU-side check mirrors the task shader's formula). Blocked

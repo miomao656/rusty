@@ -700,8 +700,31 @@ params at the draw's original slot, and the flag-off instance group.
   present — or any transparent draw — the frame bypasses cull indirect
   records, like a transparent frame (pixels unchanged, culling saving
   lost).
-- **Instancing.** The instanced queue ignores `custom_shader` and draws
-  through the scene pipeline.
+- **Instancing (§A2-instancing).** The instanced queue honours
+  `custom_shader`: an entry whose material carries a valid handle draws
+  through the custom pipeline with its instance group bound at group 3,
+  so the per-instance matrix applies — as long as your `vs_main` passes
+  the instance index into the prelude helper:
+
+  ```wgsl
+  @vertex fn vs_main(@builtin(instance_index) inst: u32, input: VertexInput) -> VertexOutput {
+    return std_vertex(inst, input); // instance branch picks instance_matrices[inst]
+  }
+  ```
+
+  (`std_vertex_wind(inst, input)` likewise applies the instance transform
+  first, then the sway — the one way to get wind *and* instancing; the
+  standard instanced path never sways.) A transparent custom material
+  instanced uses the transparent variant (depth writes off) but stays
+  unsorted in the instanced phase; an ordinary transparent instanced
+  material keeps the legacy behaviour (scene pipeline, depth writes on).
+  An unknown handle degrades to the scene pipeline, byte-identically (proven
+  in `coverage_custom_shader_instancing`, where a textured lit custom
+  shader reproduces the standard instanced material bit-identically and a
+  vertex stage ignoring `inst` visibly collapses the instances). What
+  remains unsupported: the mesh-shader path (a custom instanced entry is
+  a counted raster fallback there), and per-instance velocity/motion —
+  the entry's velocity slot is zeroed, like standard instanced draws.
 - **Custom vertex displacement.** Depth/shadow/SSAO/DoF keep the
   standard vertex path; displacing beyond `std_vertex` (or the
   sanctioned `std_vertex_wind`/`wind_displace` sway) desyncs them.
@@ -709,7 +732,7 @@ params at the draw's original slot, and the flag-off instance group.
   (§3 above) — sun, point/clustered lights, IBL, shadows and fog all
   come from the shared chunk. What is *not* supported: lights of your
   own beyond the engine's scene lights (no extra shadow-casting lights,
-  no per-material light lists), and the mesh/instancing paths
+  no per-material light lists), and the mesh-shader path
   (above; wind is opt-in in-shader, also above). Textures (§3): the
   base `PRELUDE` declares no texture bindings of its own, but the
   material group's texture slots are bound by the pipeline layout, so a
@@ -747,14 +770,21 @@ params at the draw's original slot, and the flag-off instance group.
   (colour/tint/model/depth, invalid-WGSL errors, unknown-handle degrade
   in both phases, transparent back-to-front blending + shared sort with
   ordinary transparent draws + depth-pre-pass skip, opaque-phase
-  control, engine lookup/replace, instanced ignore, prelude-formula pin),
+  control, engine lookup/replace, instanced use, prelude-formula pin),
   `coverage_custom_shader_lit.rs` (exact plain-branch lit reproduction
   bit-identical + measured bounds for the simple pattern),
   `coverage_custom_shader_wind.rs` (wind opt-in bit-identical), and
   `coverage_custom_shader_textures.rs` (`PRELUDE_TEXTURED` textured lit
   bit-identical on a real albedo texture, uv-transform and
   per-material-override variants, prelude opt-in pin, reserved-name
-  rejection, `PRELUDE`-only contract); plus `examples/plugin_demo`
+  rejection, `PRELUDE`-only contract),
+  `coverage_custom_shader_instancing.rs` (instanced custom ≡ standard
+  instanced bit-identical with rotation/scale instance matrices +
+  no-instance-vertex and ordinary-model controls, striped own-effect,
+  transparent-variant blending with depth-write-off probe, legacy
+  ordinary-transparent depth-write-on control, unknown-handle degrade,
+  mesh-path skip counted when armed, `std_vertex_wind` instance+sway);
+  plus `examples/plugin_demo`
   (the plugin registers `tint_stripes` in
   `build`; evidence `shader=tint_stripes`; the cube renders striped
   through the custom pipeline).

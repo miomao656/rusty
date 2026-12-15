@@ -39,12 +39,22 @@
 //! depth writes off), while an opaque custom material stays in the opaque
 //! phase. `discard` in `fs_main` remains the cutout tool.
 //!
-//! Limitations, by design: the instanced queue and the
-//! mesh-shader/cull-indirect paths ignore `custom_shader`, and the
+//! Limitations, by design: the mesh-shader path never carries a custom
+//! draw (and custom draws bypass cull-indirect records), and the
 //! depth pre-pass, shadow pass and
 //! post consumers keep using the engine's standard vertex path — so a
 //! custom vertex stage must stay on [`std_vertex`] (in WGSL terms) for
-//! depth, shadows, SSAO, DoF and SSR to agree with the colour pass. The
+//! depth, shadows, SSAO, DoF and SSR to agree with the colour pass.
+//! Instancing works (§A2-instancing): an instanced entry with a valid
+//! handle draws through the custom pipeline with its instance group
+//! bound at group 3, so the `vs_main` must pass its
+//! `@builtin(instance_index)` to `std_vertex`/`std_vertex_wind` for the
+//! per-instance matrix to apply (a vertex stage that ignores it renders
+//! every instance at the mesh origin). A transparent custom material
+//! instanced uses the transparent variant (depth writes off) but stays
+//! unsorted in the instanced phase; per-instance velocity is still zero
+//! and instanced draws are not frustum-culled, exactly like standard
+//! instanced draws. The
 //! prelude starts with the shared scene-lighting chunk
 //! (`shaders/scene_lighting.wgsl` — the same source `scene.wgsl` and
 //! `scene_wind.wgsl` assemble from), so a custom fragment shader can be
@@ -68,7 +78,7 @@
 //! displacement is the shared chunk's single-source `wind_displace` —
 //! the standard wind material's exact sway. Like the standard wind
 //! pipeline, the shadow pass does not sway. What it still cannot do:
-//! mesh shaders, instancing, or lights beyond the engine's own.
+//! mesh shaders, or lights beyond the engine's own.
 
 /// One registered custom shader: its registration name and the pipelines
 /// built from its WGSL. The registration index is the handle a
@@ -308,6 +318,15 @@ fn motion_vector(world : vec3<f32>) -> vec2<f32> {
 /// draw receives no shadow contribution, exactly like a standard
 /// material.
 ///
+/// Instanced custom draws (§A2-instancing) bind the entry's real instance
+/// group at group 3 instead of the flag-off group, so the instance branch
+/// in `std_vertex`/`std_vertex_wind` applies the per-instance matrix —
+/// provided the `vs_main` passes its `@builtin(instance_index)` through
+/// (a vertex stage that ignores it renders every instance at the mesh
+/// origin). Per-instance velocity stays zero (the entry's velocity slot
+/// is zeroed, like standard instanced draws) and the mesh-shader path
+/// never carries a custom entry.
+///
 /// Append `@vertex fn vs_main(@builtin(instance_index) inst: u32, input:
 /// VertexInput) -> VertexOutput` and `@fragment fn fs_main(input:
 /// VertexOutput) -> FragmentOutput` definitions of your own; do not
@@ -378,7 +397,8 @@ pub const PRELUDE: &str = prelude_concat!("");
 /// sample the plain (or override) branch instead, so splat materials
 /// are not supported for textured custom draws. If truly needed, use
 /// [`PRELUDE`] and declare the splat bindings yourself — the layout
-/// binds them. Custom draws still get no instancing or mesh path.
+/// binds them. Custom draws still get no mesh path (instancing works
+/// through `std_vertex`'s instance branch — see [`PRELUDE`]).
 pub const PRELUDE_TEXTURED: &str = prelude_concat!(
     r#"
 // Textured custom-shader prelude (render::custom_shader::PRELUDE_TEXTURED):
