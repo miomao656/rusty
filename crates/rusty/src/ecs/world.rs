@@ -5,6 +5,44 @@
 //! archetype. Queries are cached and rebuilt only when the layout changes, so a
 //! system that queries every frame reuses the previous result. Mutations made
 //! from inside a system go through [`Commands`] and apply on run.
+//!
+//! # World snapshots
+//!
+//! [`World::to_ron`] writes the whole world — every entity's components and
+//! its parent link — as a versioned RON document ([`WorldSnapshot`],
+//! [`WORLD_SNAPSHOT_VERSION`] today), and [`World::from_ron`] /
+//! [`World::from_ron_with`] read one back. Each entity snapshot lists
+//! `(component name, component RON)` pairs sorted by name plus `parent`, the
+//! index of the parent entity inside the snapshot. The output is canonical:
+//! entities are ordered by their (sorted) component list, tie-broken by
+//! entity index, so the text depends on world *content*, not on archetype,
+//! spawn or insertion order, and two calls on the same world are identical.
+//!
+//! Versioning mirrors settings files: a snapshot that omits `version`
+//! defaults to 1, version 0 and any newer version are rejected by name, and
+//! malformed RON is rejected as a parse error. Loading validates the whole
+//! snapshot before building anything — an unknown component name, a
+//! duplicate component entry on one entity, component RON its parser
+//! rejects, or a parent index out of range or pointing at the entity itself
+//! each fail with an error naming the snapshot entity index and the
+//! component or field at fault.
+//!
+//! Custom components join a snapshot by calling
+//! [`World::register_component`] with the same name on the saving world and,
+//! through the `from_ron_with` closure, on the loading world; the name is
+//! the snapshot identity (a component's [`Component::name`] should return
+//! it too, so `insert_boxed` can find the type). A component whose name is
+//! empty has no snapshot identity and is skipped by `to_ron`. A parent link
+//! whose parent entity no longer exists is written as no parent.
+//!
+//! A snapshot covers ECS components and parent links only. It is *not* the
+//! scene graph — `Engine::save_scene`/`load_scene` cover nodes — and it does
+//! not rebuild rapier bodies or other non-ECS state: a game saves
+//! `world.to_ron()` next to its scene file and re-binds its physics/backend
+//! state after loading. Restored [`Entity`] handles are fresh ones (the
+//! snapshot stores no handles); component data and parent relationships are
+//! preserved, and applications resolve entities again by their `Name`
+//! component.
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -20,11 +58,14 @@ use crate::ecs::schedule::Schedule;
 use crate::jobs::Scheduler;
 use crate::math::Vec3;
 use crate::reflect::{ComponentDesc, ReflectValue, Registry};
+use serde::{Deserialize, Serialize};
 
-/// Register one built-in component: leak a descriptor, then hand the registry a
-/// factory that builds a default value wrapped for reflection.
+/// Register one built-in component's descriptor with the registry: leak it,
+/// then hand the registry a factory that builds a default value wrapped for
+/// reflection. The world's own type registration (size, name, parser) lives
+/// in [`register_builtin_types`], which needs no registry.
 macro_rules! register_builtin {
-    ($registry:expr, $world:expr, $t:ty, $is_node:expr) => {{
+    ($registry:expr, $t:ty, $is_node:expr) => {{
         static CELL: std::sync::OnceLock<&'static ComponentDesc> = std::sync::OnceLock::new();
         let desc: &'static ComponentDesc = *CELL.get_or_init(|| {
             Box::leak(Box::new(ComponentDesc {
@@ -34,14 +75,6 @@ macro_rules! register_builtin {
                 is_node: $is_node,
             }))
         });
-        $world.register_type_info(
-            std::any::TypeId::of::<$t>(),
-            <$t>::NAME,
-            std::mem::size_of::<$t>(),
-            std::mem::align_of::<$t>(),
-            as_dyn_component::<$t>,
-            drop_component::<$t>,
-        );
         $registry.register(desc, || {
             let d: &'static ComponentDesc = CELL.get().copied().unwrap();
             Box::new(ComponentValue::<$t> {
@@ -147,6 +180,16 @@ pub(crate) fn drop_component<A: Component>(ptr: *mut u8) {
     }
 }
 
+/// Rebuild a boxed component of type `C` from the RON its own
+/// [`Component::to_ron`] produced — the parser half of a snapshot restore.
+fn parse_component<C: Component>(text: &str) -> Option<Box<dyn Component>> {
+    C::from_ron(text).map(|v| Box::new(v) as Box<dyn Component>)
+}
+
+/// A snapshot component parser: rebuild a boxed component from its saved
+/// RON text, or `None` when the text is not valid component RON.
+type ComponentParser = fn(&str) -> Option<Box<dyn Component>>;
+
 /// The world: entities, archetypes, queries, commands and the schedule.
 pub struct World {
     arena: GenerationalArena,
@@ -174,8 +217,54 @@ pub struct World {
     /// Stable name -> type id, so the inspector can add a boxed component
     /// without knowing the Rust type.
     name_to_type: HashMap<&'static str, TypeId>,
+    /// Type id -> stable snapshot name, so a snapshot can name a stored
+    /// component without knowing its Rust type.
+    comp_name: HashMap<TypeId, &'static str>,
+    /// Snapshot name -> rebuild-from-RON parser, registered alongside
+    /// [`World::register_component`] (and for every built-in), so a snapshot
+    /// restores components by name.
+    comp_parse: HashMap<&'static str, ComponentParser>,
     parents: HashMap<Entity, Entity>,
     schedule: Schedule,
+}
+
+/// The world snapshot format version written by [`World::to_ron`] and
+/// accepted by [`World::from_ron`]. A snapshot naming a newer version is
+/// rejected by name; a snapshot that omits `version` takes this version
+/// through [`WorldSnapshot`]'s `Default`.
+pub const WORLD_SNAPSHOT_VERSION: u32 = 1;
+
+/// The on-disk shape of a [`World`]: a format version plus one
+/// [`EntitySnapshot`] per live entity, in canonical order (see the module
+/// doc). Hand-written snapshots may omit fields; every field defaults.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorldSnapshot {
+    /// Format version; [`WORLD_SNAPSHOT_VERSION`] today.
+    pub version: u32,
+    /// One entry per live entity, in canonical order.
+    pub entities: Vec<EntitySnapshot>,
+}
+
+impl Default for WorldSnapshot {
+    fn default() -> WorldSnapshot {
+        WorldSnapshot {
+            version: WORLD_SNAPSHOT_VERSION,
+            entities: Vec::new(),
+        }
+    }
+}
+
+/// One entity in a [`WorldSnapshot`]: its components as `(name, RON)` pairs
+/// sorted by name, and `parent`, the index of the parent entity in the
+/// snapshot's `entities` list when it has one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EntitySnapshot {
+    /// `(component name, component RON)` pairs, sorted by name.
+    pub components: Vec<(String, String)>,
+    /// Index into the snapshot's entity list, or `None` for no parent.
+    pub parent: Option<u32>,
 }
 
 impl World {
@@ -194,6 +283,8 @@ impl World {
             comp_as_dyn: HashMap::new(),
             comp_drop: HashMap::new(),
             name_to_type: HashMap::new(),
+            comp_name: HashMap::new(),
+            comp_parse: HashMap::new(),
             parents: HashMap::new(),
             schedule: Schedule::new(),
         };
@@ -361,6 +452,29 @@ impl World {
         self.parents.get(&child).copied()
     }
 
+    /// The names of `entity`'s components, sorted by name.
+    ///
+    /// Empty for an entity with no components, for an entity whose
+    /// components have no registered snapshot name, and for a dead entity.
+    #[must_use]
+    pub fn component_names(&self, entity: Entity) -> Vec<&'static str> {
+        if !self.contains(entity) {
+            return Vec::new();
+        }
+        let Some(&(arch_id, _row)) = self.loc.get(&entity) else {
+            return Vec::new();
+        };
+        let arch = &self.archetypes[arch_id as usize];
+        let mut names: Vec<&'static str> = arch
+            .layout
+            .iter()
+            .filter_map(|t| self.comp_name.get(t).copied())
+            .filter(|n| !n.is_empty())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
     // -----------------------------------------------------------------------
     // Type-erased mutation, used by Commands and the inspector.
     // -----------------------------------------------------------------------
@@ -382,6 +496,39 @@ impl World {
         self.comp_as_dyn.entry(type_id).or_insert(as_dyn);
         self.comp_drop.entry(type_id).or_insert(drop);
         self.name_to_type.entry(name).or_insert(type_id);
+        self.comp_name.entry(type_id).or_insert(name);
+    }
+
+    /// Register a component type for snapshots (and boxed insertion) under
+    /// `name`: its size/alignment, trait-object rebuild and drop functions,
+    /// its snapshot parser, and both name maps.
+    ///
+    /// `name` is the type's snapshot identity, so it must match on the
+    /// saving and loading worlds. A component's [`Component::name`] should
+    /// return the same name — that is what [`World::insert_boxed`] infers
+    /// the type from — while snapshot restore inserts by this name directly
+    /// and does not consult `name()`. Registering is idempotent. The
+    /// built-in components are registered by [`register_builtins`] (and by
+    /// `from_ron` on its fresh world); a game component must be registered
+    /// here explicitly, once per world that saves or loads it — merely
+    /// inserting it with [`World::insert`] records its type but no parser,
+    /// so a snapshot naming it fails to load as an unknown component.
+    pub fn register_component<C: Component>(&mut self, name: &'static str) {
+        let type_id = TypeId::of::<C>();
+        self.register_type_info(
+            type_id,
+            name,
+            std::mem::size_of::<C>(),
+            std::mem::align_of::<C>(),
+            as_dyn_component::<C>,
+            drop_component::<C>,
+        );
+        // `register_type_info` keeps the first name it was handed (a typed
+        // `insert` may have recorded the trait default "" before this
+        // registration); the explicit registration wins for its own maps.
+        self.comp_name.insert(type_id, name);
+        self.name_to_type.insert(name, type_id);
+        self.comp_parse.insert(name, parse_component::<C>);
     }
 
     /// Insert a boxed component, inferring its type from [`Component::name`].
@@ -470,6 +617,204 @@ impl World {
                 .add(row as usize * arch.stride + arch.offsets[ci])
         };
         Some(unsafe { &*as_dyn(ptr) })
+    }
+
+    // -----------------------------------------------------------------------
+    // World snapshots: save and restore the whole world as RON.
+    // -----------------------------------------------------------------------
+
+    /// Serialise this world as a canonical, deterministic RON snapshot
+    /// ([`WorldSnapshot`]); see the module doc for the format, the ordering
+    /// rule and what a snapshot does not cover.
+    ///
+    /// Pretty RON, in the settings-file style. Serialisation cannot fail
+    /// for a well-formed snapshot; the error branch writes a comment line
+    /// instead of panicking, which the reader then reports as a parse
+    /// error (the `scene::serialize` pattern). Stored components with no
+    /// snapshot name (the trait's empty default) are skipped, and a parent
+    /// link to an entity that no longer exists is written as no parent.
+    #[must_use]
+    pub fn to_ron(&self) -> String {
+        let mut rows: Vec<(Entity, Vec<(String, String)>)> = self
+            .entities()
+            .into_iter()
+            .map(|e| (e, self.component_rows(e)))
+            .collect();
+        rows.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.index.cmp(&b.0.index)));
+        let position: HashMap<Entity, u32> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (e, _))| (*e, i as u32))
+            .collect();
+        let entities = rows
+            .iter()
+            .map(|(entity, components)| EntitySnapshot {
+                components: components.clone(),
+                parent: self
+                    .parents
+                    .get(entity)
+                    .and_then(|p| position.get(p).copied()),
+            })
+            .collect();
+        let snapshot = WorldSnapshot {
+            version: WORLD_SNAPSHOT_VERSION,
+            entities,
+        };
+        match ron::ser::to_string_pretty(&snapshot, ron::ser::PrettyConfig::default()) {
+            Ok(text) => text,
+            Err(e) => format!("// world snapshot could not be written: {e}\n"),
+        }
+    }
+
+    /// Read a world back from RON written by [`World::to_ron`], with the
+    /// built-in component types registered on the fresh world.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the problem when the text is not valid RON,
+    /// when its version is 0 or newer than [`WORLD_SNAPSHOT_VERSION`], or
+    /// when the snapshot fails validation (see [`World::from_ron_with`]).
+    /// A game with custom components should use `from_ron_with` so its
+    /// components are registered on the restored world.
+    pub fn from_ron(text: &str) -> Result<World, String> {
+        Self::from_ron_with(text, |_| {})
+    }
+
+    /// Read a world back from RON, running `register` on the fresh world
+    /// after the built-ins are registered — the seam for custom components:
+    /// `|w| w.register_component::<Health>("Health")`.
+    ///
+    /// The whole snapshot is validated before any entity is built: every
+    /// component name must be known to the world (a built-in, or registered
+    /// by `register`), no entity may list the same component twice, every
+    /// component's RON must parse, and every parent index must be in range
+    /// and not the entity itself. Any problem returns `Err` naming the
+    /// snapshot entity index and the component or field at fault; no
+    /// partial world escapes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the problem when the text is not valid RON;
+    /// when its `version` is 0 or newer than [`WORLD_SNAPSHOT_VERSION`] (a
+    /// missing `version` defaults to 1); or on any validation failure
+    /// above.
+    pub fn from_ron_with(text: &str, register: impl FnOnce(&mut World)) -> Result<World, String> {
+        let snapshot: WorldSnapshot =
+            ron::from_str(text).map_err(|e| format!("world snapshot is not valid RON: {e}"))?;
+        if snapshot.version > WORLD_SNAPSHOT_VERSION {
+            return Err(format!(
+                "world snapshot version {} is newer than the supported version {WORLD_SNAPSHOT_VERSION}",
+                snapshot.version
+            ));
+        }
+        if snapshot.version == 0 {
+            return Err(format!(
+                "world snapshot version 0 is not supported (expected {WORLD_SNAPSHOT_VERSION})"
+            ));
+        }
+        let mut world = World::new();
+        register_builtin_types(&mut world);
+        register(&mut world);
+        // Validate the whole snapshot before building anything, so a bad
+        // snapshot never yields a partial world.
+        let count = snapshot.entities.len();
+        for (index, entity) in snapshot.entities.iter().enumerate() {
+            let mut seen: Vec<&str> = Vec::with_capacity(entity.components.len());
+            for (name, ron_text) in &entity.components {
+                if seen.contains(&name.as_str()) {
+                    return Err(format!("entity {index}: duplicate component '{name}'"));
+                }
+                seen.push(name.as_str());
+                let Some(parser) = world.comp_parse.get(name.as_str()).copied() else {
+                    return Err(format!(
+                        "entity {index}: unknown component '{name}' (not a built-in and not registered with register_component)"
+                    ));
+                };
+                if parser(ron_text).is_none() {
+                    return Err(format!(
+                        "entity {index}: component '{name}' does not parse from its saved RON"
+                    ));
+                }
+            }
+            if let Some(parent) = entity.parent {
+                if parent as usize >= count {
+                    return Err(format!(
+                        "entity {index}: parent index {parent} is out of range (snapshot has {count} entities)"
+                    ));
+                }
+                if parent as usize == index {
+                    return Err(format!(
+                        "entity {index}: parent index {parent} is the entity itself"
+                    ));
+                }
+            }
+        }
+        // Spawn in snapshot order with no implicit Name; the Name component,
+        // when the entity has one, arrives from the snapshot's own list.
+        let mut handles: Vec<Entity> = Vec::with_capacity(count);
+        for _ in &snapshot.entities {
+            handles.push(world.spawn(""));
+        }
+        for (index, entity) in snapshot.entities.iter().enumerate() {
+            let handle = handles[index];
+            for (name, ron_text) in &entity.components {
+                // Validation above proved each of these lookups, but they
+                // stay `Err` branches rather than panics regardless.
+                let Some(type_id) = world.name_to_type.get(name.as_str()).copied() else {
+                    return Err(format!("entity {index}: unknown component '{name}'"));
+                };
+                let Some(parser) = world.comp_parse.get(name.as_str()).copied() else {
+                    return Err(format!("entity {index}: unknown component '{name}'"));
+                };
+                let Some(as_dyn) = world.comp_as_dyn.get(&type_id).copied() else {
+                    return Err(format!(
+                        "entity {index}: component '{name}' has no registered type in this world"
+                    ));
+                };
+                let Some(drop) = world.comp_drop.get(&type_id).copied() else {
+                    return Err(format!(
+                        "entity {index}: component '{name}' has no registered type in this world"
+                    ));
+                };
+                let Some(value) = parser(ron_text) else {
+                    return Err(format!(
+                        "entity {index}: component '{name}' does not parse from its saved RON"
+                    ));
+                };
+                world.insert_boxed_ty(handle, type_id, value, as_dyn, drop);
+            }
+        }
+        for (index, entity) in snapshot.entities.iter().enumerate() {
+            if let Some(parent) = entity.parent {
+                world.set_parent(handles[index], handles[parent as usize]);
+            }
+        }
+        Ok(world)
+    }
+
+    /// One entity's snapshot rows: `(name, RON)` per stored component,
+    /// sorted by name. Components with no snapshot name are skipped (see
+    /// [`World::to_ron`]).
+    fn component_rows(&self, entity: Entity) -> Vec<(String, String)> {
+        let Some(&(arch_id, row)) = self.loc.get(&entity) else {
+            return Vec::new();
+        };
+        let arch = &self.archetypes[arch_id as usize];
+        let mut rows: Vec<(String, String)> = arch
+            .layout
+            .iter()
+            .filter_map(|type_id| {
+                let name = self
+                    .comp_name
+                    .get(type_id)
+                    .copied()
+                    .filter(|n| !n.is_empty())?;
+                let component = self.component_ref(arch_id, row, *type_id)?;
+                Some((name.to_string(), component.to_ron()))
+            })
+            .collect();
+        rows.sort();
+        rows
     }
 
     // -----------------------------------------------------------------------
@@ -863,18 +1208,38 @@ impl Default for World {
 }
 
 /// Register every built-in component with the reflection registry so the
-/// inspector can see, spawn and serialise them.
+/// inspector can see, spawn and serialise them, and with the world for
+/// snapshot save/restore (see [`register_builtin_types`]).
 pub fn register_builtins(registry: &mut Registry, world: &mut World) {
-    register_builtin!(registry, world, Transform, true);
-    register_builtin!(registry, world, Name, false);
-    register_builtin!(registry, world, MeshHandle, false);
-    register_builtin!(registry, world, Light, false);
-    register_builtin!(registry, world, Camera, false);
-    register_builtin!(registry, world, RigidBody, false);
-    register_builtin!(registry, world, Collider, false);
-    register_builtin!(registry, world, ParticleSystem, false);
-    register_builtin!(registry, world, Skeleton, false);
-    register_builtin!(registry, world, Animator, false);
+    register_builtin_types(world);
+    register_builtin!(registry, Transform, true);
+    register_builtin!(registry, Name, false);
+    register_builtin!(registry, MeshHandle, false);
+    register_builtin!(registry, Light, false);
+    register_builtin!(registry, Camera, false);
+    register_builtin!(registry, RigidBody, false);
+    register_builtin!(registry, Collider, false);
+    register_builtin!(registry, ParticleSystem, false);
+    register_builtin!(registry, Skeleton, false);
+    register_builtin!(registry, Animator, false);
+}
+
+/// Register the ten built-in component types with a world alone: size,
+/// alignment, trait-object rebuild/drop, snapshot name and RON parser for
+/// each. Factored out of [`register_builtins`] (which additionally fills the
+/// reflection registry) so [`World::from_ron`] can prepare a fresh world
+/// for snapshot restore without a registry.
+pub(crate) fn register_builtin_types(world: &mut World) {
+    world.register_component::<Transform>(Transform::NAME);
+    world.register_component::<Name>(Name::NAME);
+    world.register_component::<MeshHandle>(MeshHandle::NAME);
+    world.register_component::<Light>(Light::NAME);
+    world.register_component::<Camera>(Camera::NAME);
+    world.register_component::<RigidBody>(RigidBody::NAME);
+    world.register_component::<Collider>(Collider::NAME);
+    world.register_component::<ParticleSystem>(ParticleSystem::NAME);
+    world.register_component::<Skeleton>(Skeleton::NAME);
+    world.register_component::<Animator>(Animator::NAME);
 }
 
 // ---------------------------------------------------------------------------

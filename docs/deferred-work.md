@@ -367,10 +367,15 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   `collider_trimesh`, `RapierWorld::add_trimesh`, `Shape::Trimesh` in
   `add_static`, `Engine::add_trimesh`; demo FPS terrain builds from the exact
   rendered mesh.
+- A5b ECS world snapshot (round 4) — `World::to_ron`/`from_ron`/
+  `from_ron_with`, `register_component`, `component_names`; versioned RON
+  with canonical entity order, component data and parent links, custom
+  components; strict validation (versions, unknown/unparsable components,
+  parent indices, duplicates). Not the scene graph or physics state.
 
 Still open from the plan (not started; each needs its own card + verify):
-A5b ECS/game-save seam; A3 async asset upload queue; B6b `MaterialLibrary` /
-`AlphaMode::Blend` wiring; B2 GPU particles/skinning draw path (or an honest
-gate); A2 custom shader material seam; A6/B7 shadow cascades-or-delete
-decision + point-light shadows; A11 Android engine entry; A12/B11 CI release
-workflow; A9/A4 docs recipes.
+A3 async asset upload queue; B6b `MaterialLibrary` / `AlphaMode::Blend`
+wiring; B2 GPU particles/skinning draw path (or an honest gate); A2 custom
+shader material seam; A6/B7 shadow cascades-or-delete decision + point-light
+shadows; A11 Android engine entry; A12/B11 CI release workflow; A9/A4 docs
+recipes.

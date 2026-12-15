@@ -37,12 +37,15 @@ transparent draws skipped in the depth pre-pass), A10+B10 engine-owned profiler
 wires `video.vsync`/`video.fullscreen`; `video.msaa` stays registry-only —
 MSAA is fixed at 4x), B7 terrain collider helper (`Heightfield::collider_strips`/
 `collider_trimesh`, `RapierWorld::add_trimesh` + `Shape::Trimesh` in
-`add_static`, `Engine::add_trimesh`; demo FPS terrain uses it) — plus the earlier open-cards
+`add_static`, `Engine::add_trimesh`; demo FPS terrain uses it), A5b ECS world
+snapshot (`World::to_ron`/`from_ron`/`from_ron_with`, `register_component`,
+`component_names`; canonical order, parent links, custom components; not the
+scene graph or physics state — documented) — plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.41%, editor 95.14%,
-1207 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.38%, editor 95.14%,
+1219 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -243,11 +246,12 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1207 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1219 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
-  `coverage_audio_clips` and the compute/cull/lighting/scaling/asset/gltf/
-  offscreen/vegetation files; editor 189 (+ `offscreen_determinism` +
+  `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`
+  and the compute/cull/lighting/scaling/asset/gltf/offscreen/vegetation
+  files; editor 189 (+ `offscreen_determinism` +
   `draw_model`); examples cover walk, demo, plugin_demo and the rest. Gate
   tests assert the implemented/unimplemented feature lists
   (`tests/coverage_core.rs`, `features.rs`) — they move with every feature

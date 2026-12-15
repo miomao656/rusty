@@ -76,7 +76,9 @@ cached queries over archetype storage, deferred commands so systems can spawn
 and despawn while iterating, and a dependency-ordered schedule. Components are
 registered at runtime through a hand-written `Reflect` layer, which is what lets
 the editor's inspector enumerate, edit and serialise any component without a
-proc-macro crate.
+proc-macro crate. `World::to_ron`/`World::from_ron` snapshot the whole world
+(components and parent links) as canonical, versioned RON for game saves, with
+custom components joining via `register_component`.
 
 **Scene** — a parent/child scene graph over ECS entities, with world-space
 transform composition down the chain, RON serialisation that round-trips, and

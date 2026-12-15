@@ -7,6 +7,31 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **A5b: ECS world snapshot save seam — `World` ↔ RON** (plan §A5 part 2) —
+  `World::to_ron` writes a versioned RON document (`WorldSnapshot`,
+  `WORLD_SNAPSHOT_VERSION` = 1: per entity, `(name, component RON)` pairs
+  sorted by name plus a parent index into the snapshot's entity list) in
+  canonical order — entities keyed by their sorted component list,
+  tie-break entity index — so the output is independent of archetype,
+  spawn and insertion order and deterministic across calls.
+  `World::from_ron` restores a fresh world with the built-in component
+  types registered; `from_ron_with` takes a registration closure for custom
+  components, which join via `World::register_component::<C>("Name")`
+  (recording type info, snapshot name and RON parser; the built-ins' half
+  is factored into `register_builtin_types`). Loading validates the whole
+  snapshot before building anything: malformed RON, version 0, newer
+  versions, unknown components, duplicate component entries, unparsable
+  component RON and out-of-range or self parents each fail by name (entity
+  index + component/field); a missing `version` defaults to 1.
+  `World::component_names` lists an entity's sorted component names.
+  Honest scope: ECS components + parent links only — not the scene graph
+  (`Engine::save_scene`/`load_scene` cover nodes) and not rapier bodies or
+  other non-ECS state, which a game re-binds after loading a snapshot it
+  saved next to its scene. Restored handles are fresh (resolve entities by
+  their `Name` component); unnamed components are skipped by `to_ron` and
+  a dangling parent is written as none. Tests: `coverage_world_save` 12.
+  No offscreen pixel moves.
+
 - **B7: engine terrain collider helper — Heightfield → trimesh strips through
   the physics seam** — `Heightfield::collider_trimesh()` returns the whole
   surface as one `(vertices, indices)` pair and `Heightfield::collider_strips(rows)`

@@ -15,4 +15,4 @@ pub use component::{
 pub use entity::Entity;
 pub use query::{Query1, Query2};
 pub use schedule::{Schedule, SystemEntry};
-pub use world::{World, register_builtins};
+pub use world::{EntitySnapshot, WORLD_SNAPSHOT_VERSION, World, WorldSnapshot, register_builtins};
