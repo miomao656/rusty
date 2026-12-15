@@ -616,6 +616,38 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **P-INT64: `GpuParticles` requires `SHADER_INT64`; `GpuSim::new` degrades
+  instead of panicking (Android test device device finding, 2026-12-15)** — the first demo
+  APK launch on the Android test device (Adreno Vulkan: compute but no
+  `wgpu::Features::SHADER_INT64`) panicked at startup: `Gpu::new_with_msaa`
+  only requests `SHADER_INT64` where advertised, but nothing recorded that,
+  so the demo took the GPU particle path on `caps.compute` alone and
+  `GpuSim::new` built the `particles.wgsl` pipelines unconditionally — its
+  xorshift64 emission state is `u64` state — hitting a wgpu validation
+  error. Fix: `Capabilities::shader_int64` (populated from the device
+  features via the new pure `render::particles::gpu_particles_supported`
+  helper), `Feature::GpuParticles::requires` is now
+  `caps.compute && caps.shader_int64` (`GpuSkinning`/`GpuCulling`/
+  `ClusteredLighting` stay compute-only — `skin.wgsl` has no 64-bit
+  integers), and `GpuSim::new` returns `Option<GpuSim>` (`None` without
+  int64, never a panic). The demo's embers fall back to the CPU
+  `ParticleSim` bucket path on such adapters (`particles=cpu`, caps
+  evidence gains `int64=`) while GPU skinning still runs. No rendering
+  change where int64 exists (the Metal adapter, lavapipe CI): 14/14 verify
+  BMPs cmp-identical to the pre-change baselines. Tests: gate matrix
+  `gpu_particles_requires_shader_int64` (compute-without-int64 leaves
+  `GpuParticles` inactive, the other three compute features active), the
+  `gpu_particles_supported` helper unit test, demo `particle_path_name`
+  compute×int64 matrix + integration rule `particles=gpu` iff
+  `compute && int64`; workspace 1334→1336/0, demo 28 unit + 24
+  integration; coverage rusty LINES 96.57% / REGIONS 97.38%, editor LINES
+  95.14% / REGIONS 95.56%; verify 21/21. The demo APK builds
+  (`/tmp/demo-int64.apk`, `com.example.rusty.demo`); its re-run on the Android test device is the
+  device proof: `demo: caps … compute=true int64=false` (Adreno 640,
+  Vulkan), `particles=cpu embers=… anim=banner … skinning=gpu`,
+  `shadows=ortho(2048x2048,on)`, physics/cull/light-grid/post active, 12 s of
+  evidence at ~16 ms/frame, courtyard screenshot, no panic.
+
 - **Release workflow macOS job moves to `macos-15`** (REL-2) — the first
   real `workflow_dispatch` run showed the `macos` job cancelled before a
   runner started: `macos-14` was retired by GitHub on 2026-11-02 (its jobs no

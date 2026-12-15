@@ -3183,6 +3183,7 @@ fn feature_fallbacks_and_capabilities() {
         mesh_shaders: false,
         software_rasterizer: false,
         compute: true,
+        shader_int64: true,
         texture_compression_bc: false,
         texture_compression_astc: false,
         max_texture_dimension_2d: 8192,
@@ -3203,6 +3204,7 @@ fn feature_fallbacks_and_capabilities() {
     assert_eq!(gate.fallback_for(Feature::RayTracing), None);
     let no_rt = Capabilities {
         compute: true,
+        shader_int64: false,
         ..Default::default()
     };
     let gate_no_rt = FeatureGate::new(no_rt);

@@ -52,8 +52,13 @@ pub enum Feature {
     /// camera-facing quads the renderer draws as an ordinary mesh
     /// (`Renderer::add_gpu_mesh`, proven GPU≡CPU in
     /// `tests/coverage_gpu_particles_draw.rs`). The demo's embers use it
-    /// on compute-capable devices; its dust field and the fallback stay the
-    /// CPU simulation uploaded as a dynamic mesh.
+    /// on compute-capable devices whose adapter advertises
+    /// `wgpu::Features::SHADER_INT64` — the compute shader's xorshift64
+    /// emission state needs 64-bit integers, so adapters without it (e.g.
+    /// Adreno Vulkan on the Android test device) keep this feature inactive and the app
+    /// uses the CPU `ParticleSim` + dynamic-mesh path; its dust field and
+    /// the fallback stay the CPU simulation uploaded as a dynamic mesh.
+    /// Unlike GPU skinning, this feature has the extra int64 requirement.
     GpuParticles,
     /// GPU skeletal skinning: a compute pass over the bone matrices, proven
     /// component for component against the CPU [`crate::render::anim::skin`]
@@ -142,10 +147,15 @@ impl Feature {
             // renderer yet — `implemented` is what keeps the gate from
             // claiming them (GPU particles, skinning, culling and clustered
             // lighting ship; see below).
-            Feature::GpuCulling
-            | Feature::ClusteredLighting
-            | Feature::GpuParticles
-            | Feature::GpuSkinning => caps.compute,
+            Feature::GpuCulling | Feature::ClusteredLighting | Feature::GpuSkinning => caps.compute,
+            // GPU particles additionally need 64-bit integer shaders: the
+            // compute shader's xorshift64 emission state is `u64` state
+            // (`shaders/particles.wgsl`), so an adapter with compute but no
+            // `SHADER_INT64` (e.g. Adreno Vulkan on the Android test device) must report
+            // this feature inactive and take the CPU particle path — never
+            // build the pipeline and panic. GPU skinning's shader has no
+            // 64-bit integers and needs only compute.
+            Feature::GpuParticles => caps.compute && caps.shader_int64,
             Feature::HotReload => true,
             Feature::Physics => true,
             Feature::Audio => true,
@@ -173,8 +183,9 @@ impl Feature {
     /// Both GPU-draw features have real frame paths behind
     /// "implemented": GPU skinning's output draws through the skinned
     /// pipelines, and GPU particles' expanded quads draw through
-    /// `Renderer::add_gpu_mesh` (the demo's embers draw through it; its dust
-    /// field and the fallback stay CPU-driven dynamic meshes).
+    /// `Renderer::add_gpu_mesh` (the demo's embers draw through it where the
+    /// adapter advertises `SHADER_INT64` — see [`Feature::requires`]; its
+    /// dust field and the fallback stay CPU-driven dynamic meshes).
     pub fn implemented(self) -> bool {
         match self {
             // What the renderer runs today: the bloom/post chain applies
@@ -348,6 +359,7 @@ mod tests {
             mesh_shaders: ms,
             software_rasterizer: false,
             compute: true,
+            shader_int64: true,
             texture_compression_bc: false,
             texture_compression_astc: false,
             max_texture_dimension_2d: 8192,
@@ -413,6 +425,55 @@ mod tests {
         // SSR ships: it needs nothing from the hardware, so even the poor
         // gate reports it active.
         assert!(gate2.active(Feature::Ssr));
+    }
+
+    /// Regression (Android test device, 2026-12-15): an adapter with compute but no
+    /// `SHADER_INT64` (Adreno Vulkan) must leave `GpuParticles` inactive —
+    /// its compute shader's xorshift64 state is `u64` — while GPU skinning,
+    /// GPU culling and clustered lighting (no 64-bit integers in their
+    /// shaders) stay active on compute alone. With compute off, all four
+    /// are inactive; with compute + int64, all four are active.
+    #[test]
+    fn gpu_particles_requires_shader_int64() {
+        // The Android test device shape: compute, no SHADER_INT64.
+        let mut no_int64 = caps(false, false, false);
+        no_int64.shader_int64 = false;
+        let gate = FeatureGate::new(no_int64);
+        assert!(
+            !gate.supported(Feature::GpuParticles),
+            "GPU particles need SHADER_INT64: compute alone must not claim them"
+        );
+        assert!(!gate.active(Feature::GpuParticles));
+        assert!(Feature::GpuParticles.implemented());
+        assert!(gate.supported(Feature::GpuSkinning));
+        assert!(gate.active(Feature::GpuSkinning));
+        assert!(gate.supported(Feature::GpuCulling));
+        assert!(gate.active(Feature::GpuCulling));
+        assert!(gate.supported(Feature::ClusteredLighting));
+        assert!(gate.active(Feature::ClusteredLighting));
+        assert!(!gate.active_list().contains(&Feature::GpuParticles));
+
+        // No compute at all: all four compute features are inactive,
+        // int64 or not.
+        let mut no_compute = caps(false, false, false);
+        no_compute.compute = false;
+        let gate = FeatureGate::new(no_compute);
+        for f in [
+            Feature::GpuParticles,
+            Feature::GpuSkinning,
+            Feature::GpuCulling,
+            Feature::ClusteredLighting,
+        ] {
+            assert!(!gate.supported(f), "{f:?} needs compute");
+            assert!(!gate.active(f), "{f:?} needs compute");
+        }
+
+        // Compute + SHADER_INT64: GPU particles join the other three.
+        let capable = caps(false, false, false);
+        assert!(capable.compute && capable.shader_int64);
+        let gate = FeatureGate::new(capable);
+        assert!(gate.supported(Feature::GpuParticles));
+        assert!(gate.active(Feature::GpuParticles));
     }
 
     #[test]

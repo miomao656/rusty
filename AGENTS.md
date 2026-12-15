@@ -57,8 +57,9 @@ gone, demo overlay cascade bands removed, single fitted-map shadow ceiling
 documented; `Feature::compute_only()` marks GpuParticles/GpuSkinning as
 compute+readback — no renderer draw pass; `implemented()`/`active()` unchanged),
 A11 engine platform entry (`rusty::platform::run_native`/`run_android`,
-`AndroidApp` re-export; walk + demo enter through the engine; proven on the Android test device
-APK) + the renderer fix it surfaced (B1's `MESH` visibility on the
+`AndroidApp` re-export; walk + demo enter through the engine; both APKs proven on
+the Android test device — the demo after P-INT64 gated GPU particles on `SHADER_INT64`, which
+Adreno lacks) + the renderer fix it surfaced (B1's `MESH` visibility on the
 velocity/params layout panicked non-mesh adapters — now gated on the device
 feature via `velocity_layout_visibility`), A2 custom shader material seam
 (`render::custom_shader::PRELUDE` — WGSL contract with `std_vertex`/
@@ -142,7 +143,7 @@ campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
 `./verify.sh` → **21/21 PASS** (rusty line coverage 96.57%, editor 95.14%,
-1333 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+1336 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -177,8 +178,11 @@ export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
   `cargo-ndk` 4.1.2, target `aarch64-linux-android` installed; winit's
   `android-native-activity` feature is enabled target-gated by `rusty`
   itself (walk too), so `cargo check -p rusty --target aarch64-linux-android`
-  passes alone. The Android test device (serial [device-id]) is attached and runs the walk
-  APK (`sh tools/make_android_apk.sh`, `adb install -r`).
+  passes alone. The Android test device (serial [device-id]) is attached and runs both APKs:
+  `sh tools/make_android_apk.sh` (walk) and `sh tools/make_android_apk.sh
+  --app demo`, then `adb install -r`; logcat `RustStdoutStderr` carries the
+  evidence. The device has compute but no `SHADER_INT64` (Adreno Vulkan), so
+  the demo runs `skinning=gpu` + `particles=cpu` fallback.
 - The editor renders the scene on **wgpu 31** and egui on **wgpu 30.0.2**
   (egui-wgpu 0.38), bridged through the CPU. That split is upstream's timing
   (emilk/egui#9018, open): **watch the issue, do not fork, do not "fix" it.**
@@ -364,7 +368,7 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1333 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1336 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,
@@ -422,6 +426,14 @@ degrades to empty on a bad/foreign blob). Serialize with
   layout; Android/Adreno panicked at renderer creation until
   `velocity_layout_visibility` gated it on `device.features()`). Gate any
   stage visibility on the feature, not on the adapter capability.
+- **`SHADER_INT64` is not universal:** the GPU particle compute shader's
+  xorshift64 emission state uses `u64`, so `GpuParticles` requires
+  `caps.compute && caps.shader_int64` (Adreno Vulkan on the Android test device has compute
+  but not int64). `GpuSim::new` returns `Option<GpuSim>` — `None` without the
+  feature, never a panic; the demo falls back to CPU embers (`particles=cpu`,
+  caps evidence `int64=`). `GpuSkinning` needs no int64 (`skin.wgsl` has none).
+  The first demo APK launch hit exactly this — a `create_shader_module`
+  validation panic in `particle compute` (P-INT64).
 - MSAA defaults to 4 samples (`Engine::new`) and is configurable 1/2/4 at
   engine creation (`Gpu::new_with_msaa`/`Engine::new_with_msaa`; 2x is gated
   on `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` + the formats' `MULTISAMPLE_X2`
@@ -524,6 +536,9 @@ through agent harness subagents or directly, under the same review gate.
 2. ~~Push?~~ **DONE 2026-12-13** (`origin/main` == `627ad19`).
 3. Android lane on the Android test device (extension, user-chosen 2026-12-12):
    **done on device** — `sh tools/make_android_apk.sh` builds the signed
-   APK from `examples/walk/android/AndroidManifest.xml`; installed and
+   walk APK from `examples/walk/android/AndroidManifest.xml`; installed and
    running on the Android test device (landscape, full world, live sim). Touch: left-half
-   stick, right-half look, right-half tap jumps.
+   stick, right-half look, right-half tap jumps. `--app demo` builds the
+   showcase APK from `examples/demo/android/AndroidManifest.xml`; installed
+   and run on the Android test device (courtyard, `skinning=gpu`, `particles=cpu` fallback,
+   shadows, ~16 ms/frame).

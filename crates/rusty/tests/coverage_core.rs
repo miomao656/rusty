@@ -3661,9 +3661,11 @@ fn the_plugin_registry_builds_updates_and_shuts_down_without_an_engine_frame() {
 
 #[test]
 fn the_feature_gate_negotiates_support_and_user_choice() {
-    // A machine with nothing but compute.
+    // A machine with nothing but compute — and no SHADER_INT64 (the Android test device /
+    // Adreno shape: compute without 64-bit integer shaders).
     let poor = Capabilities {
         compute: true,
+        shader_int64: false,
         ..Default::default()
     };
     let gate = FeatureGate::new(poor.clone());
@@ -3693,12 +3695,15 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
         assert!(gate.active(f), "{f:?} is implemented and should be on");
     }
     // GPU particles, GPU skinning, GPU culling and clustered lighting ship on
-    // the compute foundation; the poor machine has compute, so all four are
-    // supported and active (culling's and clustered lighting's frame knobs
-    // are off by default — the gate reports what the engine ships, not what
-    // a frame runs).
-    assert!(gate.supported(Feature::GpuParticles));
-    assert!(gate.active(Feature::GpuParticles));
+    // the compute foundation; the poor machine has compute but no
+    // SHADER_INT64, so GPU particles (whose compute shader's xorshift64
+    // emission state is `u64`) are neither supported nor active — the app
+    // takes the CPU particle path — while the other three, whose shaders
+    // use no 64-bit integers, are supported and active on compute alone
+    // (culling's and clustered lighting's frame knobs are off by default —
+    // the gate reports what the engine ships, not what a frame runs).
+    assert!(!gate.supported(Feature::GpuParticles));
+    assert!(!gate.active(Feature::GpuParticles));
     assert!(gate.supported(Feature::GpuSkinning));
     assert!(gate.active(Feature::GpuSkinning));
     // B2: no feature is compute-only any more — GPU particles draw
@@ -3727,6 +3732,7 @@ fn the_feature_gate_negotiates_support_and_user_choice() {
         ray_query: true,
         mesh_shaders: true,
         compute: true,
+        shader_int64: true,
         ..Default::default()
     };
     let full = FeatureGate::new(rich.clone());
@@ -3808,6 +3814,7 @@ fn the_feature_gate_reports_lists_and_fallbacks() {
         ray_query: true,
         mesh_shaders: true,
         compute: true,
+        shader_int64: true,
         ..Default::default()
     };
     let gate = FeatureGate::new(rich.clone());
@@ -3842,6 +3849,7 @@ fn the_feature_gate_reports_lists_and_fallbacks() {
     assert_eq!(gate.fallback_for(Feature::RayTracing), None);
     let poor_rt = FeatureGate::new(Capabilities {
         compute: true,
+        shader_int64: false,
         ..Default::default()
     });
     assert!(!poor_rt.active(Feature::RayTracing));

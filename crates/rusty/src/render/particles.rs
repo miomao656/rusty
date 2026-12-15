@@ -324,7 +324,10 @@ struct ParticleDrawUniform {
 ///
 /// One step runs two compute passes in the CPU's order — `integrate` (one
 /// invocation per slot) then `emit` (the burst or the armed continuous
-/// emission) — so the two paths agree slot for slot.
+/// emission) — so the two paths agree slot for slot. Construct via
+/// [`GpuSim::new`], which returns `None` on devices without
+/// `SHADER_INT64` ([`gpu_particles_supported`]); run the CPU
+/// [`ParticleSim`] there.
 pub struct GpuSim {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -349,17 +352,41 @@ pub struct GpuSim {
     cache: Option<Vec<u8>>,
 }
 
+/// True when a device feature set can run the GPU particle simulation:
+/// `shaders/particles.wgsl`'s xorshift64 emission state is `u64` state, so
+/// the device must advertise `wgpu::Features::SHADER_INT64`. Adapters with
+/// compute but no int64 (e.g. Adreno Vulkan on the Android test device) cannot build the
+/// compute pipelines — creating them is a wgpu validation error — so
+/// callers gate on this (directly, via [`GpuSim::new`]'s `None`, or via
+/// `Capabilities::shader_int64` / `Feature::GpuParticles`) and run the CPU
+/// [`ParticleSim`] fallback instead.
+pub fn gpu_particles_supported(features: wgpu::Features) -> bool {
+    features.contains(wgpu::Features::SHADER_INT64)
+}
+
 impl GpuSim {
     /// Build the simulation: buffers, bind group and the two pipelines.
     /// `caps` supplies the adapter workgroup maximum that
     /// [`compute::compute_workgroup_size`] clamps the shader's
     /// `@workgroup_size` with.
+    ///
+    /// Returns `None` when the device does not advertise
+    /// `wgpu::Features::SHADER_INT64` ([`gpu_particles_supported`]): the
+    /// compute shader's xorshift64 emission state needs 64-bit integer
+    /// shaders, and building its pipelines without the feature is a wgpu
+    /// validation error (the Android test device/Adreno startup panic this guards). The
+    /// engine degrades, never panics: callers check `Feature::GpuParticles`
+    /// / `Capabilities::shader_int64` (or this `None`) and run the CPU
+    /// [`ParticleSim`] fallback.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         caps: &Capabilities,
         settings: ParticleSettings,
-    ) -> GpuSim {
+    ) -> Option<GpuSim> {
+        if !gpu_particles_supported(device.features()) {
+            return None;
+        }
         let max_particles = settings.max_particles.max(1);
         let workgroup = compute::compute_workgroup_size(caps.max_compute_workgroup_size);
         let particles =
@@ -552,7 +579,7 @@ impl GpuSim {
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache: None,
         });
-        GpuSim {
+        Some(GpuSim {
             device: device.clone(),
             queue: queue.clone(),
             max_particles,
@@ -569,7 +596,7 @@ impl GpuSim {
             expand,
             params,
             cache: None,
-        }
+        })
     }
 
     /// Emit `count` particles from `origin` along `direction`, arming the
@@ -1006,5 +1033,20 @@ mod tests {
         // moves the CPU seed must move the GPU one with it.
         let cpu = ParticleSim::new(ParticleSettings::default());
         assert_eq!(GPU_PARTICLE_RNG_SEED, cpu.rng);
+    }
+
+    #[test]
+    fn gpu_particles_supported_requires_shader_int64() {
+        // The predicate `GpuSim::new` returns `None` on: no int64 feature,
+        // no GPU particle simulation (the Android test device/Adreno shape); int64 present
+        // — alone or alongside anything else — supports it.
+        assert!(!gpu_particles_supported(wgpu::Features::empty()));
+        assert!(gpu_particles_supported(wgpu::Features::SHADER_INT64));
+        assert!(gpu_particles_supported(
+            wgpu::Features::SHADER_INT64 | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
+        ));
+        assert!(!gpu_particles_supported(
+            wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
+        ));
     }
 }

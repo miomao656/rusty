@@ -43,6 +43,7 @@ fn compute_caps(gpu: &Gpu) -> Capabilities {
     let limits = gpu.adapter.limits();
     Capabilities {
         compute: true,
+        shader_int64: rusty::render::particles::gpu_particles_supported(gpu.device.features()),
         max_compute_workgroup_size: Vec3::new(
             limits.max_compute_workgroup_size_x as f32,
             limits.max_compute_workgroup_size_y as f32,

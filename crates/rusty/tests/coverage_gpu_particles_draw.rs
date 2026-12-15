@@ -22,7 +22,7 @@ use rusty::math::{Aabb, Mat4, Vec3, lerp};
 use rusty::render::backend::{Camera, Gpu};
 use rusty::render::compute;
 use rusty::render::mesh::{DEFAULT_UV_TILE, GpuMesh, MeshBuilder, Vertex};
-use rusty::render::particles::{GpuSim, ParticleSettings, ParticleSim};
+use rusty::render::particles::{GpuSim, ParticleSettings, ParticleSim, gpu_particles_supported};
 use rusty::render::renderer::{Draw, Material, Renderer};
 
 fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -63,6 +63,7 @@ fn compute_caps(gpu: &Gpu) -> Capabilities {
     let limits = gpu.adapter.limits();
     Capabilities {
         compute: true,
+        shader_int64: gpu_particles_supported(gpu.device.features()),
         max_compute_workgroup_size: Vec3::new(
             limits.max_compute_workgroup_size_x as f32,
             limits.max_compute_workgroup_size_y as f32,
@@ -192,6 +193,7 @@ fn view_for(renderer: &mut Renderer, cam: &Camera) -> rusty::render::renderer::S
 fn make_sim(gpu: &Gpu, settings: ParticleSettings) -> GpuSim {
     let caps = compute_caps(gpu);
     GpuSim::new(&gpu.device, &gpu.queue, &caps, settings)
+        .expect("SHADER_INT64 is advertised on the test adapter")
 }
 
 fn bounds_around(center: Vec3, half: f32) -> Aabb {

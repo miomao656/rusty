@@ -33,6 +33,11 @@ pub struct Capabilities {
     /// mesh path never engages there.
     pub software_rasterizer: bool,
     pub compute: bool,
+    /// True when the device has `wgpu::Features::SHADER_INT64` — required by
+    /// the GPU particle compute shader's xorshift64 emission state
+    /// (`particles.wgsl` uses `u64`/`i64`); adapters without it (e.g. Adreno
+    /// Vulkan on the Android test device) take the CPU particle path.
+    pub shader_int64: bool,
     pub texture_compression_bc: bool,
     pub texture_compression_astc: bool,
     pub max_texture_dimension_2d: u32,
@@ -599,6 +604,7 @@ impl Capabilities {
                 &gpu.adapter.get_info().name,
             ),
             compute: true,
+            shader_int64: crate::render::particles::gpu_particles_supported(gpu.device.features()),
             texture_compression_bc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
             texture_compression_astc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
             max_texture_dimension_2d: limits.max_texture_dimension_2d,

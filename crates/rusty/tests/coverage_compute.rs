@@ -15,7 +15,7 @@ use rusty::math::{Mat4, Vec3, deg};
 use rusty::render::anim::{GpuSkin, skin};
 use rusty::render::backend::Gpu;
 use rusty::render::mesh::Vertex;
-use rusty::render::particles::{GpuSim, ParticleSettings, ParticleSim};
+use rusty::render::particles::{GpuSim, ParticleSettings, ParticleSim, gpu_particles_supported};
 
 /// Serialise GPU device creation across this test binary (same workaround as
 /// the other coverage files; the crate's own lock is `#[cfg(test)]`).
@@ -31,6 +31,7 @@ fn compute_caps(gpu: &Gpu) -> Capabilities {
     let limits = gpu.adapter.limits();
     Capabilities {
         compute: true,
+        shader_int64: gpu_particles_supported(gpu.device.features()),
         max_compute_workgroup_size: Vec3::new(
             limits.max_compute_workgroup_size_x as f32,
             limits.max_compute_workgroup_size_y as f32,
@@ -66,7 +67,8 @@ fn gpu_particle_sim_matches_the_cpu_reference() {
     };
     let origin = Vec3::new(1.0, 2.0, 3.0);
     let mut cpu = ParticleSim::new(settings);
-    let mut sim = GpuSim::new(&gpu.device, &gpu.queue, &caps, settings);
+    let mut sim = GpuSim::new(&gpu.device, &gpu.queue, &caps, settings)
+        .expect("SHADER_INT64 is advertised on the test adapter");
     cpu.emit(origin, Vec3::X, 8);
     sim.emit(origin, Vec3::X, 8);
     for _ in 0..120 {
@@ -132,7 +134,8 @@ fn gpu_particle_sim_is_deterministic() {
     };
     let origin = Vec3::new(-4.0, 0.5, 9.0);
     let run = || {
-        let mut sim = GpuSim::new(&gpu.device, &gpu.queue, &caps, settings);
+        let mut sim = GpuSim::new(&gpu.device, &gpu.queue, &caps, settings)
+            .expect("SHADER_INT64 is advertised on the test adapter");
         sim.emit(origin, Vec3::X, 4);
         for _ in 0..120 {
             sim.step(1.0 / 60.0);
@@ -166,7 +169,8 @@ fn gpu_particle_emission_and_recycling_match_the_reference() {
     };
     let origin = Vec3::new(0.0, 0.0, 10.0);
     let mut cpu = ParticleSim::new(settings);
-    let mut sim = GpuSim::new(&gpu.device, &gpu.queue, &caps, settings);
+    let mut sim = GpuSim::new(&gpu.device, &gpu.queue, &caps, settings)
+        .expect("SHADER_INT64 is advertised on the test adapter");
     // Unarmed: both stay empty.
     assert_eq!(sim.alive(), 0);
     assert!(cpu.is_empty());

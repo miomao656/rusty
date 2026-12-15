@@ -465,6 +465,16 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   the standard material; the tint+geometric-normal pattern differs only by the
   Flat normal map's TBN (measured max 20/255, mean 1.56). Tests in
   `coverage_custom_shader_lit.rs`.
+- DEMO-ANDROID + P-INT64 — the demo APK path (`src/lib.rs` + thin bin,
+  `android_main` → `platform::run_android`, `examples/demo/android/` manifest,
+  `make_android_apk.sh --app walk|demo`) and the device-surfaced gate fix:
+  `Capabilities::shader_int64`, `Feature::GpuParticles` requires
+  `compute && shader_int64`, `GpuSim::new -> Option<GpuSim>`
+  (`gpu_particles_supported` helper), demo `particles=gpu` iff `compute &&
+  int64`, caps evidence gains `int64=`. Android test device device proof (Adreno 640,
+  Vulkan): `compute=true int64=false`, `particles=cpu`, `skinning=gpu`,
+  `shadows=ortho(2048x2048,on)`, physics/cull/lightgrid/post active,
+  ~16 ms/frame, 12 s evidence + screenshot; walk APK unchanged.
 - A2-instancing custom shaders on the instanced draw path — the instanced
   queue routes a valid custom handle through the custom pipeline (opaque, or
   `pipeline_transparent` for transparent materials) with `inst.bind_group` and
@@ -542,7 +552,8 @@ compute features now have frame paths; the demo's embers and banners draw
 through them on compute-capable devices (CPU fallbacks documented). Optional
 future lanes: the GPU mesh path for custom shaders and the terrain splat layers
 for `PRELUDE_TEXTURED` (both documented A2 exclusions); GPU-driven draw
-compaction (fixed-slot records — recorded in the backlog above); the first real
+compaction (fixed-slot records — recorded in the backlog above); a 32-bit
+particle RNG so GPU particles run on int64-less mobile Vulkan; the first real
 `v*` tag/publish run of `release.yml` on GitHub (the dispatch rehearsal is
 green; cutting the tag and hand-publishing is the user's call — see
 `docs/platforms.md`). The shadow ceiling is a closed decision (SHADOW-CEILING),
@@ -550,6 +561,13 @@ not a future lane.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):
+- GPU particles require `SHADER_INT64` in addition to compute: the compute
+  shader's xorshift64 emission state is `u64`. Adapters without it (Adreno
+  Vulkan on the Android test device) report `GpuParticles` inactive and must use the CPU
+  `ParticleSim` path (`GpuSim::new` returns `None`); the demo does
+  (`particles=cpu`) while GPU skinning still runs. A 32-bit RNG would remove
+  the requirement at the cost of re-baselining the ember plumes — recorded,
+  not done.
 - Kinematic bodies moved by position against fixed colliders emit no
   collision events in rapier 0.36 (verified against raw rapier with
   `ChannelEventCollector`; the wrapper is not at fault). Dynamic bodies do;

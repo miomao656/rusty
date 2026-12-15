@@ -210,6 +210,7 @@ fn mesh_poor_caps_inactive() {
     let poor = Capabilities {
         mesh_shaders: false,
         compute: true,
+        shader_int64: false,
         ..Default::default()
     };
     let gate = FeatureGate::new(poor.clone());
@@ -227,6 +228,7 @@ fn mesh_poor_caps_inactive() {
         mesh_shaders: true,
         software_rasterizer: true,
         compute: true,
+        shader_int64: false,
         ..Default::default()
     };
     let gate = FeatureGate::new(soft);
@@ -236,6 +238,7 @@ fn mesh_poor_caps_inactive() {
     let rich = Capabilities {
         mesh_shaders: true,
         compute: true,
+        shader_int64: true,
         ..Default::default()
     };
     let gate = FeatureGate::new(rich);
