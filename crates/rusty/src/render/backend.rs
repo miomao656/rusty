@@ -129,7 +129,8 @@ pub fn supported_msaa_samples(samples: u32) -> u32 {
 /// unconditionally. A 2x request that cannot be honoured degrades to 4
 /// (logged on stderr, like the surface failures) rather than letting
 /// pipeline creation panic on a validation error.
-fn effective_msaa_samples(
+#[must_use]
+pub fn effective_msaa_samples(
     adapter: &wgpu::Adapter,
     device_features: wgpu::Features,
     requested: u32,

@@ -12,7 +12,9 @@
 use rusty::asset::texture::TexId;
 use rusty::engine::Engine;
 use rusty::math::{Mat4, Vec3};
-use rusty::render::backend::{Camera, Gpu, software_rasterizer, supported_msaa_samples};
+use rusty::render::backend::{
+    Camera, Gpu, effective_msaa_samples, software_rasterizer, supported_msaa_samples,
+};
 use rusty::render::custom_shader::PRELUDE;
 use rusty::render::mesh::{GpuMesh, MeshBuilder};
 use rusty::render::renderer::{CameraUniform, Draw, Material, PointLightGpu, Renderer, SceneView};
@@ -516,13 +518,27 @@ fn supported_msaa_samples_contract() {
 }
 
 /// `Gpu::new` keeps the historical 4; `new_with_msaa` threads the count
-/// (and applies the same fallback for direct callers).
+/// (and applies the same fallback for direct callers). 2x is
+/// capability-relative: an adapter that cannot build 2x attachments must
+/// report 4 (the CI lavapipe fallback), so the expectation comes from
+/// `effective_msaa_samples` on the probe's own adapter/features rather
+/// than a hard-coded 2 — a hard-coded 2 is exactly what failed CI on
+/// Linux while passing on Metal.
 #[test]
 fn gpu_new_with_msaa_threads_and_falls_back() {
     let _gpu = gpu_lock();
+    let probe = Gpu::new(None, None, 16, 16);
+    let expected_2 = effective_msaa_samples(&probe.adapter, probe.device.features(), 2);
+    assert!(
+        expected_2 == 2 || expected_2 == 4,
+        "2x resolves to 2 or degrades to 4, got {expected_2}"
+    );
     assert_eq!(Gpu::new(None, None, 16, 16).msaa_samples, 4);
     assert_eq!(Gpu::new_with_msaa(None, None, 16, 16, 1).msaa_samples, 1);
-    assert_eq!(Gpu::new_with_msaa(None, None, 16, 16, 2).msaa_samples, 2);
+    assert_eq!(
+        Gpu::new_with_msaa(None, None, 16, 16, 2).msaa_samples,
+        expected_2
+    );
     assert_eq!(Gpu::new_with_msaa(None, None, 16, 16, 8).msaa_samples, 4);
 }
 

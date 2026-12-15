@@ -386,9 +386,11 @@ impl Engine {
     /// deliberately NOT applied here: the sample count is fixed at engine
     /// creation ([`Engine::new_with_msaa`]), so the menu row is a
     /// startup preference that takes effect on the next launch. The
-    /// remaining post rows (`video.reflections`, `video.ssao`,
-    /// `video.fxaa`, `video.dof`, `video.bloom`) stay registry-only —
-    /// the demo's `--quality` presets drive the post chain. Missing or
+    /// post chain (reflections, SSAO, FXAA, depth of field, bloom,
+    /// exposure, vignette) is not driven by settings rows at all: an
+    /// application drives it through the renderer's public post fields
+    /// and `set_quality` presets (the demo tunes it per scene and
+    /// overrides with `--quality`). Missing or
     /// wrong-shaped rows are ignored, never a panic. Headless, vsync
     /// still stores its present mode, fullscreen still tracks state and
     /// the shadow toggle still flips; only the window call is skipped.

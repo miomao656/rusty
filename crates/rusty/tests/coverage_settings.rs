@@ -56,8 +56,8 @@ fn default_settings_round_trip_through_ron() {
     assert_eq!(back.to_ron(), text, "the written form is not stable");
 }
 
-/// Modified scalars, a volume change, a vsync toggle, an MSAA choice and a
-/// post knob (bloom, plus the SSAO toggle) all survive the round-trip.
+/// Modified scalars, a volume change, a vsync toggle, an MSAA choice and
+/// a shadows toggle all survive the round-trip.
 #[test]
 fn modified_scalars_and_registry_values_round_trip() {
     let mut settings = Settings {
@@ -84,12 +84,7 @@ fn modified_scalars_and_registry_values_round_trip() {
     assert!(
         settings
             .registry
-            .set("video.bloom", SettingValue::Float(1.25))
-    );
-    assert!(
-        settings
-            .registry
-            .set("video.ssao", SettingValue::Bool(true))
+            .set("video.shadows", SettingValue::Bool(false))
     );
 
     let back = Settings::from_ron(&settings.to_ron()).expect("written text parses");
@@ -100,6 +95,10 @@ fn modified_scalars_and_registry_values_round_trip() {
     );
     assert_eq!(
         back.registry.get("video.vsync"),
+        Some(SettingValue::Bool(false))
+    );
+    assert_eq!(
+        back.registry.get("video.shadows"),
         Some(SettingValue::Bool(false))
     );
     assert_eq!(back.video().expect("video page").msaa, 8, "the 8x choice");
@@ -141,7 +140,9 @@ fn missing_fields_default_and_unknown_fields_are_ignored() {
 
 /// Out-of-range values are clamped by the scalar `clamp()` and by each
 /// group's setter; non-finite scalars fall back to their defaults and a
-/// non-finite registry float is refused (its default stands).
+/// non-finite registry float is refused (its default stands). The
+/// removed `video.bloom` key is simply ignored — it is not a row any
+/// more, so nothing clamps it; it is dropped.
 #[test]
 fn out_of_range_and_non_finite_values_are_clamped() {
     let text = "\
@@ -161,8 +162,8 @@ fn out_of_range_and_non_finite_values_are_clamped() {
     );
     assert_eq!(
         settings.registry.get("video.bloom"),
-        Some(SettingValue::Float(2.0)),
-        "bloom clamped to its slider maximum"
+        None,
+        "the removed post key is ignored, not clamped"
     );
     assert_eq!(
         settings.video().expect("video page").msaa,
@@ -180,6 +181,44 @@ fn out_of_range_and_non_finite_values_are_clamped() {
         .expect("NaN scalars parse");
     assert_eq!(nan.mouse_sensitivity, rusty::settings::DEFAULT_SENSITIVITY);
     assert_eq!(nan.fov, rusty::settings::DEFAULT_FOV);
+}
+
+/// A file written by an older build carrying the seven removed post
+/// keys loads without error, drops every one of them, and still
+/// applies the live keys around them; re-writing names none of them.
+#[test]
+fn legacy_post_keys_are_dropped_on_load() {
+    let text = "\
+        (version: 1, values: [(\"video.reflections\", Bool(true)), \
+         (\"video.ssao\", Bool(true)), (\"video.fxaa\", Bool(true)), \
+         (\"video.dof\", Bool(false)), (\"video.bloom\", Float(1.25)), \
+         (\"video.exposure\", Float(1.5)), (\"video.vignette\", Float(0.5)), \
+         (\"video.shadows\", Bool(false)), (\"audio.volume\", Float(0.5))])";
+    let settings = Settings::from_ron(text).expect("a legacy file loads cleanly");
+    for key in [
+        "video.reflections",
+        "video.ssao",
+        "video.fxaa",
+        "video.dof",
+        "video.bloom",
+        "video.exposure",
+        "video.vignette",
+    ] {
+        assert_eq!(settings.registry.get(key), None, "{key} must be dropped");
+    }
+    assert_eq!(
+        settings.registry.get("video.shadows"),
+        Some(SettingValue::Bool(false)),
+        "the live key after the legacy ones still applied"
+    );
+    assert_eq!(
+        settings.registry.get("audio.volume"),
+        Some(SettingValue::Float(0.5))
+    );
+    let rewritten = settings.to_ron();
+    for key in ["video.bloom", "video.ssao", "video.exposure"] {
+        assert!(!rewritten.contains(key), "{key} must not be written back");
+    }
 }
 
 /// Malformed RON is rejected with a message naming the problem.

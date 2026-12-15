@@ -417,6 +417,11 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   depth/SSAO/shadow stay aligned); lighting comes from the shared
   `shade_lit` helper (A2-lighting); `docs/recipes.md` Recipe 4; plugin_demo
   renders `tint_stripes` (intentional plugin_demo.bmp change).
+- VID-POST-ROWS — the seven never-applied post rows removed from
+  `VideoGroup`/the Video page (now exactly Fullscreen, Vertical sync, MSAA
+  startup-only, Shadows); old settings keys load-and-drop and `get`/`set`
+  refuse them; post chain app-driven (demo profiles + `--quality`,
+  `Renderer::set_quality`/post fields).
 - VID-SHADOW-MSAA — `Renderer::shadows_enabled` (default true) with a
   `shadows_on` camera-uniform flag (WGSL `pad3` renamed; block stays 336 B),
   `shadow_attenuation` early-out and a skipped shadow pass when off; custom
@@ -481,18 +486,18 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
 No plan lanes remain open — all 18 lanes of `docs/plan-2026-12-14.md` are
 closed (status table in §F), plus beyond-plan work: A12b (release packaging),
 B2-skin-a/b (GPU skinning draw path + demo banners), B2-part-a (GPU particle
-draw path engine; expansion bit-identical to the CPU reference) and A2-blend
-(custom shader transparent pass). `compute_only()` was removed — both GPU
+draw path engine; expansion bit-identical to the CPU reference), A2-blend
+(custom shader transparent pass), A2-lighting (shared lighting chunk +
+`shade_lit`), VID-SHADOW-MSAA (live `video.shadows`, startup `video.msaa`),
+VID-POST-ROWS (the seven inert post rows removed from the Video page) and
+B2-part-b. `compute_only()` was removed — both GPU
 compute features now have frame paths; the demo's embers and banners draw
 through them on compute-capable devices (CPU fallbacks documented). Optional
 future lanes: switching walk/animation to the skinned draw path (deliberately
 CPU references today); shadow cascades and point-light shadows (the current
-ceiling is documented in A6 above); wiring the registry-only post rows
-(reflections/ssao/fxaa/dof/bloom/exposure/vignette — the demo's `--quality`
-presets drive the post chain today) or dropping them from the menu; A2
-follow-ups (custom-shader wind/instancing, custom material texture bindings
-beyond the documented group-1 slots); a first real tag run of `release.yml` on
-GitHub.
+ceiling is documented in A6 above); A2 follow-ups (custom-shader
+wind/instancing, custom material texture bindings beyond the documented
+group-1 slots); a first real tag run of `release.yml` on GitHub.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):
@@ -505,11 +510,12 @@ lanes, follow-ups if they matter):
   indirect records for the opaque phase (pixel-identical, culling saving
   lost); transparent wind loses sway; instanced transparent draws stay
   unsorted; `is_transparent` cannot see albedo-texture alpha.
-- The post rows (`video.reflections`, `video.ssao`, `video.fxaa`, `video.dof`,
-  `video.bloom`, `video.exposure`, `video.vignette`) remain registry-only: the
-  demo's `--quality` presets drive the post chain directly, and wiring the
-  rows would override that tuned look. Recorded as an open honesty gap
-  (either wire with preset precedence or drop the rows from the menu).
+- ~~The post rows remain registry-only~~ **CLOSED (VID-POST-ROWS)**: the
+  seven inert rows (video.reflections/ssao/fxaa/dof/bloom/exposure/vignette)
+  were removed from the Video page; the post chain is app-driven — the demo's
+  per-scene `PostSettings` profiles + `--quality` presets, and `Renderer`'s
+  public post fields / `set_quality` for any consumer. Old settings files
+  carrying the keys load and drop them; `get`/`set` refuse them.
 - `video.msaa` applies at startup only (MSAA is fixed for the engine's
   lifetime; menu changes take effect on the next launch). 8x is not attempted
   (falls back to 4); 2x requires adapter support, else 4.

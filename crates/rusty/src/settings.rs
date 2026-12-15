@@ -57,7 +57,11 @@
 //! from a newer format version (rejected by name) or malformed RON. Keys a
 //! group accepts through `set` but never lists as a row (today
 //! `video.width`/`video.height`) are not persisted, because `values` is
-//! built from the rows.
+//! built from the rows. The seven post keys an older build wrote
+//! (`video.reflections`, `video.ssao`, `video.fxaa`, `video.dof`,
+//! `video.bloom`, `video.exposure`, `video.vignette`) are unknown keys
+//! now: a file carrying them loads cleanly and silently drops them, and
+//! the next save no longer names them.
 
 use ron::ser::{PrettyConfig, to_string_pretty};
 use serde::{Deserialize, Serialize};
@@ -337,15 +341,19 @@ impl SettingsGroup for AudioGroup {
     }
 }
 
-/// Video settings. `vsync`, `fullscreen` and `shadows` are applied live
+/// Video settings. The page offers only rows that do something:
+/// `vsync`, `fullscreen` and `shadows` are applied live
 /// (`Engine::apply_video_settings` drives the swapchain present mode, the
 /// window's fullscreen state and the renderer's shadow toggle).
 /// `msaa` is a startup preference: the sample count is fixed at engine
 /// creation (`Engine::new_with_msaa`), so changing the row takes effect
-/// on the next launch. The remaining post rows (`reflections`,
-/// `ambient_occlusion`, `antialiasing`, `depth_of_field`, `bloom`) are
-/// registry-only preferences — the demo's `--quality` presets drive the
-/// post chain, not these rows.
+/// on the next launch. The post chain (screen-space reflections, SSAO,
+/// FXAA, depth of field, bloom, exposure, vignette) is not a settings
+/// page concern: an application drives it through the renderer's public
+/// post fields and `Renderer::set_quality` presets (the demo tunes it
+/// per scene and overrides with `--quality`), so seven inert rows that
+/// never applied to anything were removed — files carrying their old
+/// keys load and drop them (see the module docs).
 #[derive(Clone, Debug)]
 pub struct VideoGroup {
     /// Window width in pixels.
@@ -365,20 +373,6 @@ pub struct VideoGroup {
     /// to the renderer's `shadows_enabled` toggle, so flipping the row
     /// takes effect on the next frame.
     pub shadows: bool,
-    /// Screen-space reflections, the fallback when ray tracing is unavailable.
-    pub reflections: bool,
-    /// Ambient occlusion.
-    pub ambient_occlusion: bool,
-    /// Fast approximate antialiasing.
-    pub antialiasing: bool,
-    /// Depth of field.
-    pub depth_of_field: bool,
-    /// Bloom intensity, 0 to 2.
-    pub bloom: f32,
-    /// Exposure multiplier.
-    pub exposure: f32,
-    /// Vignette strength, 0 to 1.
-    pub vignette: f32,
 }
 
 impl Default for VideoGroup {
@@ -390,13 +384,6 @@ impl Default for VideoGroup {
             vsync: true,
             msaa: 4,
             shadows: true,
-            reflections: true,
-            ambient_occlusion: false,
-            antialiasing: true,
-            depth_of_field: false,
-            bloom: 0.6,
-            exposure: 1.0,
-            vignette: 0.55,
         }
     }
 }
@@ -449,60 +436,6 @@ impl SettingsGroup for VideoGroup {
                 control: Control::Toggle,
                 value: SettingValue::Bool(self.shadows),
             },
-            SettingRow {
-                key: "video.reflections",
-                label: "Reflections",
-                control: Control::Toggle,
-                value: SettingValue::Bool(self.reflections),
-            },
-            SettingRow {
-                key: "video.ssao",
-                label: "Ambient occlusion",
-                control: Control::Toggle,
-                value: SettingValue::Bool(self.ambient_occlusion),
-            },
-            SettingRow {
-                key: "video.fxaa",
-                label: "Fast AA",
-                control: Control::Toggle,
-                value: SettingValue::Bool(self.antialiasing),
-            },
-            SettingRow {
-                key: "video.dof",
-                label: "Depth of field",
-                control: Control::Toggle,
-                value: SettingValue::Bool(self.depth_of_field),
-            },
-            SettingRow {
-                key: "video.bloom",
-                label: "Bloom",
-                control: Control::Slider {
-                    min: 0.0,
-                    max: 2.0,
-                    step: 0.05,
-                },
-                value: SettingValue::Float(self.bloom),
-            },
-            SettingRow {
-                key: "video.exposure",
-                label: "Exposure",
-                control: Control::Slider {
-                    min: 0.2,
-                    max: 3.0,
-                    step: 0.05,
-                },
-                value: SettingValue::Float(self.exposure),
-            },
-            SettingRow {
-                key: "video.vignette",
-                label: "Vignette",
-                control: Control::Slider {
-                    min: 0.0,
-                    max: 1.0,
-                    step: 0.05,
-                },
-                value: SettingValue::Float(self.vignette),
-            },
         ]
     }
 
@@ -522,34 +455,6 @@ impl SettingsGroup for VideoGroup {
             }
             ("video.shadows", SettingValue::Bool(v)) => {
                 self.shadows = v;
-                true
-            }
-            ("video.reflections", SettingValue::Bool(v)) => {
-                self.reflections = v;
-                true
-            }
-            ("video.ssao", SettingValue::Bool(v)) => {
-                self.ambient_occlusion = v;
-                true
-            }
-            ("video.fxaa", SettingValue::Bool(v)) => {
-                self.antialiasing = v;
-                true
-            }
-            ("video.dof", SettingValue::Bool(v)) => {
-                self.depth_of_field = v;
-                true
-            }
-            ("video.bloom", SettingValue::Float(v)) if v.is_finite() => {
-                self.bloom = v.clamp(0.0, 2.0);
-                true
-            }
-            ("video.exposure", SettingValue::Float(v)) if v.is_finite() => {
-                self.exposure = v.clamp(0.2, 3.0);
-                true
-            }
-            ("video.vignette", SettingValue::Float(v)) if v.is_finite() => {
-                self.vignette = v.clamp(0.0, 1.0);
                 true
             }
             // Width and height are separate keys. Encoding both into one float
@@ -773,8 +678,10 @@ impl Settings {
     /// Starts from [`Settings::default`], applies the file’s scalar fields
     /// and clamps them ([`Settings::clamp`]), then applies each `values`
     /// entry through the registry: an unknown key (a newer build’s row) is
-    /// ignored, and each group’s setter clamps or refuses out-of-range
-    /// values. A field the file omits takes its default; an unknown
+    /// ignored — including the seven removed post keys (`video.bloom`
+    /// and friends) an older build wrote — and each group’s setter clamps
+    /// or refuses out-of-range values. A field the file omits takes its
+    /// default; an unknown
     /// top-level field is ignored.
     ///
     /// # Errors
@@ -1017,8 +924,6 @@ mod tests {
             8,
             "choice 3 is the 8x sample count"
         );
-        s.registry.set("video.exposure", SettingValue::Float(99.0));
-        assert_eq!(s.video().unwrap().exposure, 3.0);
         s.registry.set("video.width", SettingValue::Float(1920.0));
         s.registry.set("video.height", SettingValue::Float(1080.0));
         let v = s.video().unwrap();
@@ -1026,6 +931,94 @@ mod tests {
         // A negative or zero size is refused rather than clamped into a window
         // nobody can see.
         assert!(!s.registry.set("video.width", SettingValue::Float(0.0)));
+    }
+
+    /// The Video page shows only rows that do something, in order:
+    /// fullscreen, vertical sync, MSAA (startup-only) and shadows (live).
+    /// The seven inert post rows are gone.
+    #[test]
+    fn video_page_rows_are_only_live_settings() {
+        let video = VideoGroup::default();
+        let rows = video.rows();
+        let keys: Vec<&str> = rows.iter().map(|r| r.key).collect();
+        assert_eq!(
+            keys,
+            [
+                "video.fullscreen",
+                "video.vsync",
+                "video.msaa",
+                "video.shadows"
+            ]
+        );
+        let labels: Vec<&str> = rows.iter().map(|r| r.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "Fullscreen",
+                "Vertical sync",
+                "Anti-aliasing (MSAA)",
+                "Shadows"
+            ]
+        );
+        assert!(matches!(rows[0].control, Control::Toggle));
+        assert!(matches!(rows[1].control, Control::Toggle));
+        match &rows[2].control {
+            Control::Choice { options } => {
+                assert_eq!(*options, ["off", "2x", "4x", "8x"]);
+            }
+            other => panic!("msaa row is not a choice: {other:?}"),
+        }
+        assert!(matches!(rows[3].control, Control::Toggle));
+        assert_eq!(rows[0].value, SettingValue::Bool(false));
+        assert_eq!(rows[1].value, SettingValue::Bool(true));
+        assert_eq!(rows[2].value, SettingValue::Choice(2), "the 4x default");
+        assert_eq!(rows[3].value, SettingValue::Bool(true));
+    }
+
+    /// A settings file written by an older build carrying the seven
+    /// removed post keys loads cleanly, drops them (unknown keys are
+    /// ignored), refuses them through `set`, and no longer writes them.
+    #[test]
+    fn removed_post_keys_are_ignored_on_load_and_refused_by_set() {
+        let legacy: &[(&str, SettingValue)] = &[
+            ("video.reflections", SettingValue::Bool(true)),
+            ("video.ssao", SettingValue::Bool(true)),
+            ("video.fxaa", SettingValue::Bool(false)),
+            ("video.dof", SettingValue::Bool(true)),
+            ("video.bloom", SettingValue::Float(1.0)),
+            ("video.exposure", SettingValue::Float(1.5)),
+            ("video.vignette", SettingValue::Float(0.5)),
+        ];
+        let values: Vec<String> = legacy
+            .iter()
+            .map(|(key, value)| match value {
+                SettingValue::Bool(b) => format!("(\"{key}\", Bool({b}))"),
+                SettingValue::Float(f) => format!("(\"{key}\", Float({f}))"),
+                SettingValue::Choice(i) => format!("(\"{key}\", Choice({i}))"),
+            })
+            .collect();
+        let text = format!(
+            "(version: {SETTINGS_VERSION}, values: [{}])",
+            values.join(", ")
+        );
+        let mut settings = Settings::from_ron(&text).expect("a legacy file loads");
+        for (key, value) in legacy {
+            assert_eq!(settings.registry.get(key), None, "{key} must not survive");
+            assert!(
+                !settings.registry.set(key, *value),
+                "{key} must be refused by set"
+            );
+            assert!(
+                !settings.to_ron().contains(key),
+                "{key} must not be written back"
+            );
+        }
+        // The live rows are untouched by the legacy entries.
+        assert_eq!(
+            settings.registry.get("video.shadows"),
+            Some(SettingValue::Bool(true))
+        );
+        assert_eq!(settings.video().expect("video page").msaa, 4);
     }
 
     #[test]

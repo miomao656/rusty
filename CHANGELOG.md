@@ -7,6 +7,24 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **VID-POST-ROWS: the seven inert post rows are removed from the Video
+  settings page** — `video.reflections`, `video.ssao`, `video.fxaa`,
+  `video.dof`, `video.bloom`, `video.exposure` and `video.vignette`
+  never applied to anything (the demo's post chain is tuned by its
+  per-scene `PostSettings` profiles and the `--quality` presets), so
+  the fields, rows and setters are deleted from `VideoGroup`. The
+  Video page now shows only rows that do something: Fullscreen,
+  Vertical sync, Anti-aliasing (MSAA — applies on next launch) and
+  Shadows. The post chain is driven by the application through the
+  renderer's public post fields and `Renderer::set_quality`, unchanged.
+  Compatibility: an older settings file carrying those keys loads
+  cleanly and silently drops them (unknown keys are ignored); the next
+  save no longer names them. `video.width`/`video.height` keep their
+  settable-but-not-persisted behaviour. No rendering change: all 14
+  baseline BMPs cmp-identical. Tests: `video_page_rows_are_only_live_settings`
+  + `removed_post_keys_are_ignored_on_load_and_refused_by_set` (settings
+  unit), `legacy_post_keys_are_dropped_on_load` (coverage_settings).
+
 - **VID-SHADOW-MSAA: `video.shadows` is a live runtime toggle and
   `video.msaa` applies at startup** — `Renderer::shadows_enabled`
   (default on) skips the shadow pass and uploads `shadows_on = 0` in
@@ -453,6 +471,15 @@ Keep a Changelog; the versioning follows SemVer.
   `coverage_window_policy` (7), 1 demo unit test. No offscreen pixel moves.
 
 ### Fixed
+
+- **The 2x MSAA test is capability-relative (first pushed-main CI fix)** —
+  `coverage_video_rows::gpu_new_with_msaa_threads_and_falls_back` asserted
+  `Gpu::new_with_msaa(…, 2).msaa_samples == 2`, which holds on Metal but not
+  on CI's lavapipe (no `MULTISAMPLE_X2` for the HDR/depth formats, so the
+  backend correctly degrades to 4). The test now derives the expectation from
+  the new public `effective_msaa_samples(&gpu.adapter, gpu.device.features(), 2)`
+  — 2 where honoured, 4 where not — and keeps asserting the 1x threading and
+  the invalid-count fallback.
 
 - **A12b: packaged `demo --preset landscape` finds its vendored assets at
   runtime** — the demo resolved `assets/models/*.glb` and

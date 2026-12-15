@@ -219,9 +219,16 @@ is skipped and `shade_lit` custom shaders lose the shadow term too).
 `settings.video().map_or(4, |v| v.msaa)` to `Engine::new_with_msaa`
 (1/2/4 supported, everything else falls back to 4) when creating the
 engine; a menu change persists and applies on the next launch. The
-remaining video rows (`reflections`, `ssao`, `fxaa`, `dof`, `bloom`)
-are registry-only preferences — drive the post chain with quality
-presets (`Renderer::set_quality`) instead.
+Video page holds exactly these four rows — there are no post rows:
+reflections/SSAO/FXAA/DoF/bloom/exposure/vignette are not settings
+rows (seven inert rows that never applied were removed). Drive the
+post chain from the application instead: per-scene profiles written
+to the renderer's public post fields (`bloom_intensity`,
+`fxaa_enabled`, `ssao_enabled`, `exposure`, `vignette`, …) and quality
+presets (`Renderer::set_quality`), exactly as the demo does. Older
+settings files carrying the removed keys (`video.bloom`, `video.ssao`,
+…) still load: unknown keys are ignored and dropped, and the next
+save no longer writes them.
 
 ### Limits of this pattern (measured, not assumed)
 

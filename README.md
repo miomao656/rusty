@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="docs/architecture.md"><img src="https://img.shields.io/badge/docs-architecture-C1440E" alt="docs"/></a>
-  <img src="https://img.shields.io/badge/tests-1302%20passing-C1440E" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-1305%20passing-C1440E" alt="tests"/>
   <img src="https://img.shields.io/badge/coverage-95%25%20gated-C1440E" alt="coverage"/>
   <img src="https://img.shields.io/badge/wgpu-31-C1440E" alt="wgpu"/>
 </p>
@@ -138,8 +138,15 @@ changes nothing); **Ultra** 1.0 / 2048 / 4 / 32 / on+on. Quality presets do
 not change MSAA: the sample count is chosen at engine creation
 (`Engine::new_with_msaa`, 1/2/4 — any other value, including 8x, falls
 back to 4), so the `video.msaa` menu row applies on the next launch; the
-other post rows (`video.reflections`/`ssao`/`fxaa`/`dof`/`bloom`) stay
-registry-only and the presets above drive the post chain. The demo applies one with `--quality low|medium|high|ultra` (after the
+Video settings page holds exactly four rows, all live: Fullscreen,
+Vertical sync, Anti-aliasing (MSAA, startup-only) and Shadows. There
+are no post rows: reflections/SSAO/FXAA/DoF/bloom/exposure/vignette
+never applied from the menu, so those inert rows were removed — the
+post chain is driven by the presets above, the demo's per-scene
+profiles, and the renderer's public post fields (`Renderer::set_quality`
+plus the `bloom_*`/`fxaa_enabled`/… fields). An older settings file
+carrying the removed `video.bloom` etc. keys loads cleanly and drops
+them. The demo applies a preset with `--quality low|medium|high|ultra` (after the
 scene preset) and carries the same three controls — preset, dynamic-resolution
 toggle, scale slider — on the ESC menu's Quality page.
 | ray-traced shadows/reflections, ray queries (`render::rt` CPU-side BLAS/TLAS + trace evaluation; `render::gpu_rt` wgpu ray-tracing pipeline where the adapter exposes it) | **implemented** — the frame knob is off by default (frames byte-identical); active where the adapter supports ray tracing (Vulkan adapter's Vulkan verified end-to-end; ray-query-only adapters keep the CPU path), SSR fallback where it does not |

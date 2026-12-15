@@ -111,15 +111,17 @@ camera uniform's `shadows_on` flag in `scene_lighting.wgsl`/`mesh.wgsl`,
 advertises `MULTISAMPLE_X2` for the HDR/depth formats else degrades to 4, 8x
 never attempted; scene pass renders directly into the resolve targets at
 1x; `video.msaa` applies at startup, menu changes take effect next launch);
-demo evidence now `shadows=ortho(WxH,on|off)`; the post rows
-(reflections/ssao/fxaa/dof/bloom/exposure/vignette) remain registry-only —
-the demo's `--quality` presets drive the post chain — recorded honestly —
+demo evidence now `shadows=ortho(WxH,on|off)`; VID-POST-ROWS then removed the
+seven inert post rows from the Video page — Fullscreen/Vertical sync/MSAA
+(startup-only)/Shadows remain, the post chain is app-driven through
+`Renderer`'s public post fields and the demo's scene profiles + `--quality`
+presets, and old settings files carrying those keys load and drop them —
 plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.36%, editor 95.14%,
-1302 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.35%, editor 95.14%,
+1305 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -340,7 +342,7 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1302 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1305 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,
@@ -400,7 +402,12 @@ degrades to empty on a bad/foreign blob). Serialize with
   engine creation (`Gpu::new_with_msaa`/`Engine::new_with_msaa`; 2x is gated
   on `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` + the formats' `MULTISAMPLE_X2`
   and degrades to 4, 8x is not attempted); shadow map 2048², `MAX_COC = 6.0`
-  — deliberate, keep-small-for-test-frames values.
+  — deliberate, keep-small-for-test-frames values. **2x is capability-relative
+  across CI drivers**: lavapipe has no `MULTISAMPLE_X2`, so a test asserting
+  `new_with_msaa(…, 2).msaa_samples == 2` fails on Linux CI while passing on
+  Metal — compute the expectation with `effective_msaa_samples(&gpu.adapter,
+  gpu.device.features(), 2)` (the first pushed-main CI run failed exactly
+  there, `coverage_video_rows::gpu_new_with_msaa_threads_and_falls_back`).
 
 ## Backlog — where work comes from
 
