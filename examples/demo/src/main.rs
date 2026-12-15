@@ -3508,6 +3508,18 @@ impl App {
                 {
                     apply_audio_volume(&self.settings, engine);
                 }
+                // `video.vsync`/`video.fullscreen` reach the engine's window
+                // policy, windowed only: an offscreen adjust must not change
+                // engine state (or the evidence), only the registry value.
+                if matches!(key, "video.vsync" | "video.fullscreen") {
+                    let windowed = self
+                        .engine
+                        .as_ref()
+                        .is_some_and(|engine| engine.window.is_some());
+                    if windowed && let Some(engine) = self.engine.as_mut() {
+                        engine.apply_video_settings(&self.settings);
+                    }
+                }
             }
         }
         self.persist_settings();
@@ -3533,14 +3545,9 @@ impl App {
         let Some(engine) = self.engine.as_mut() else {
             return;
         };
-        let Some(window) = engine.window.as_ref() else {
-            return;
-        };
-        // `Confined` is documented as not implemented on macOS, so it silently
-        // did nothing there. `Locked` is the pointer-lock mode the FPS
-        // convention uses: the cursor is hidden and movement is unbounded.
-        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Locked);
-        window.set_cursor_visible(false);
+        // The grab + visibility are the engine's window policy
+        // (`Locked`, not `Confined` — unimplemented on macOS).
+        engine.set_cursor_captured(true);
         self.captured = true;
         self.menu_open = false;
     }
@@ -3550,11 +3557,7 @@ impl App {
         let Some(engine) = self.engine.as_mut() else {
             return;
         };
-        let Some(window) = engine.window.as_ref() else {
-            return;
-        };
-        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
-        window.set_cursor_visible(true);
+        engine.set_cursor_captured(false);
         self.captured = false;
         self.menu_open = true;
     }
@@ -3825,6 +3828,8 @@ impl ApplicationHandler for App {
         engine.resize(size.width.max(1), size.height.max(1));
         // The menu's master-volume row applies from the first frame.
         apply_audio_volume(&self.settings, &mut engine);
+        // The menu's vsync/fullscreen rows apply from the first frame too.
+        engine.apply_video_settings(&self.settings);
         let demo = Demo::new(&mut engine, &self.args);
         apply_preset(&mut engine, self.preset);
         if let Some(q) = self.args.quality {
@@ -4249,6 +4254,99 @@ mod tests {
             "an offscreen adjust_setting wrote {}",
             settings_path.display()
         );
+    }
+
+    /// The ESC menu's vsync/fullscreen rows are window-policy rows: an
+    /// offscreen `adjust_setting` flips the registry values only (engine
+    /// state untouched, evidence fixed), while `apply_video_settings` — the
+    /// call the windowed path makes at startup and on menu changes — stores
+    /// the present mode and tracks fullscreen even on a headless engine.
+    #[test]
+    fn video_rows_apply_windowed_only_and_track_headless() {
+        let engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+        let default_mode = engine.gpu.present_mode;
+        let mut app = App {
+            engine: Some(engine),
+            state: None,
+            overlay: None,
+            args: Args {
+                offscreen: true,
+                frames: 1,
+                width: 320,
+                height: 240,
+                screenshot: None,
+                seed: 0,
+                preset: Preset::Wide,
+                no_post: false,
+                save_scene: None,
+                load_scene: None,
+                quality: None,
+                fps: false,
+                settings: None,
+                frames_given: false,
+            },
+            sim_time: 0.0,
+            next_evidence: 1.0,
+            frames: 0,
+            total_ms: 0.0,
+            worst_ms: 0.0,
+            paused: false,
+            grid_on: false,
+            overlay_on: true,
+            preset: Preset::Wide,
+            orbit_yaw: 0.0,
+            orbit_pitch: 0.0,
+            orbit_dist: 2000.0,
+            orbit_target: Vec3::ZERO,
+            want_yaw: 0.0,
+            want_pitch: 0.0,
+            want_dist: 2000.0,
+            want_target: Vec3::ZERO,
+            captured: false,
+            menu_open: false,
+            quit: false,
+            settings: Settings::default(),
+            settings_error_reported: false,
+            menu_page: MenuPage::Main,
+            mode: fps::Mode::default(),
+            fps_state: None,
+        };
+        // Defaults: vsync on, fullscreen off. One click each flips the
+        // registry, but offscreen the engine policy must not move.
+        app.adjust_setting("video.vsync", &Control::Toggle, 1.0);
+        app.adjust_setting("video.fullscreen", &Control::Toggle, 1.0);
+        assert_eq!(
+            app.settings.registry.get("video.vsync"),
+            Some(SettingValue::Bool(false))
+        );
+        assert_eq!(
+            app.settings.registry.get("video.fullscreen"),
+            Some(SettingValue::Bool(true))
+        );
+        let engine = app.engine.as_ref().expect("engine present");
+        assert_eq!(
+            engine.gpu.present_mode, default_mode,
+            "an offscreen adjust changed the present mode"
+        );
+        assert!(
+            !engine.fullscreen,
+            "an offscreen adjust changed the fullscreen state"
+        );
+        // The windowed wiring itself: applying stores/tracks headless.
+        app.engine
+            .as_mut()
+            .expect("engine present")
+            .apply_video_settings(&app.settings);
+        let engine = app.engine.as_ref().expect("engine present");
+        assert_ne!(
+            engine.gpu.present_mode, default_mode,
+            "apply_video_settings did not store the vsync-off mode"
+        );
+        assert_eq!(
+            engine.gpu.present_mode, engine.renderer.gpu.present_mode,
+            "the gpu mirror and the renderer's gpu disagree on the mode"
+        );
+        assert!(engine.fullscreen, "fullscreen state was not tracked");
     }
 
     /// `initial_settings` is the windowed startup seam: no path and a

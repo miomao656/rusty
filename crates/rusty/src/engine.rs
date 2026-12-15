@@ -99,6 +99,19 @@ pub struct Engine {
     pub camera: Camera,
     /// True once the first frame has been rendered.
     pub started: bool,
+    /// The engine-level CPU profiler. `frame()` clears it each frame and
+    /// records `frame`, `simulate` and `render` scopes; standalone
+    /// `simulate`/`render_view` calls append until the next `frame()` or
+    /// `clear()`. This is the engine default — the demo and the editor keep
+    /// their own richer profilers beside it.
+    pub profiler: crate::render::profiler::Profiler,
+    /// Borderless-fullscreen state, requested through `set_fullscreen`.
+    /// Tracked headless too (no window to drive), so the state always reads
+    /// back what was asked for.
+    pub fullscreen: bool,
+    /// Cursor-capture state, requested through `set_cursor_captured`.
+    /// Tracked headless too, like `fullscreen`.
+    pub cursor_captured: bool,
 }
 
 impl Engine {
@@ -184,6 +197,9 @@ impl Engine {
                 width as f32 / height as f32,
             ),
             started: false,
+            profiler: crate::render::profiler::Profiler::new(),
+            fullscreen: false,
+            cursor_captured: false,
         };
         engine.register_components();
         engine.log.info(
@@ -225,6 +241,101 @@ impl Engine {
         self.renderer.resize(self.width, self.height);
     }
 
+    /// The engine-level profiler (see the `profiler` field).
+    pub fn profiler(&self) -> &crate::render::profiler::Profiler {
+        &self.profiler
+    }
+
+    /// Mutable profiler access. Manual `scope`/`gpu_scope` records
+    /// accumulate until the next `frame()` clears them or `clear()` runs.
+    pub fn profiler_mut(&mut self) -> &mut crate::render::profiler::Profiler {
+        &mut self.profiler
+    }
+
+    /// Set the swapchain present mode from the vsync toggle: on is `Fifo`
+    /// (frames cap at the display refresh), off is `AutoNoVsync` (wgpu
+    /// resolves it Immediate → Mailbox → Fifo for the surface). The change
+    /// lands on the renderer's GPU — the copy holding the surface — and is
+    /// mirrored into `self.gpu`, the surface-less clone `gpu_clone` made of
+    /// it, so both read the same policy. Returns false only when the surface
+    /// rejects the mode; `Fifo` and `AutoNoVsync` are accepted everywhere,
+    /// so this is true in practice, headless included (the mode is stored).
+    pub fn set_vsync(&mut self, on: bool) -> bool {
+        let mode = if on {
+            wgpu::PresentMode::Fifo
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
+        if !self.renderer.gpu.set_present_mode(mode) {
+            return false;
+        }
+        self.gpu.set_present_mode(mode);
+        true
+    }
+
+    /// Request borderless fullscreen (`on`) or windowed (`off`). The state
+    /// is always tracked in `fullscreen`; with a window this also drives it.
+    /// Returns true when a window was updated, false headless.
+    pub fn set_fullscreen(&mut self, on: bool) -> bool {
+        self.fullscreen = on;
+        match &self.window {
+            Some(window) => {
+                window.set_fullscreen(if on {
+                    Some(winit::window::Fullscreen::Borderless(None))
+                } else {
+                    None
+                });
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Capture or release the cursor for mouse-look: while captured the
+    /// cursor is `Locked`-grabbed (the pointer-lock mode that works on every
+    /// platform here — `Confined` is unimplemented on macOS) and hidden;
+    /// releasing restores the free, visible cursor. The grab result is
+    /// ignored, as the examples always have: some platforms report an error
+    /// the app cannot usefully act on. State is always tracked in
+    /// `cursor_captured`; returns true when a window was updated, false
+    /// headless.
+    pub fn set_cursor_captured(&mut self, captured: bool) -> bool {
+        self.cursor_captured = captured;
+        match &self.window {
+            Some(window) => {
+                let _ = window.set_cursor_grab(if captured {
+                    winit::window::CursorGrabMode::Locked
+                } else {
+                    winit::window::CursorGrabMode::None
+                });
+                window.set_cursor_visible(!captured);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Apply the registry's video rows that have a live engine binding:
+    /// `video.vsync` (the present mode, via `set_vsync`) and
+    /// `video.fullscreen` (via `set_fullscreen`). Everything else stays
+    /// registry-only today — notably `video.msaa`: the renderer's MSAA
+    /// sample count is fixed at 4x, so the menu row records a preference
+    /// nothing consumes yet (recorded follow-up). Missing or wrong-shaped
+    /// rows are ignored, never a panic. Headless, vsync still stores its
+    /// present mode and fullscreen still tracks state; only the window
+    /// call is skipped.
+    pub fn apply_video_settings(&mut self, settings: &crate::settings::Settings) {
+        if let Some(crate::settings::SettingValue::Bool(on)) = settings.registry.get("video.vsync")
+        {
+            self.set_vsync(on);
+        }
+        if let Some(crate::settings::SettingValue::Bool(on)) =
+            settings.registry.get("video.fullscreen")
+        {
+            self.set_fullscreen(on);
+        }
+    }
+
     /// Advance the clock and run the fixed simulation steps.
     pub fn tick(&mut self) -> u32 {
         // Clock::tick is the single place `time` advances. Advancing again here
@@ -236,11 +347,22 @@ impl Engine {
     }
 
     /// Run one rendered frame: simulate, then draw.
+    ///
+    /// Profiler: the sample list is cleared and re-begun at the clock's frame
+    /// number (`Profiler::begin` alone does not clear — the clear here is
+    /// what makes the samples per-frame), each fixed step records a
+    /// `simulate` scope, the draw records `render`, and one `frame` scope —
+    /// timed from the top of this function, clock tick included — closes the
+    /// set. The scope is written by hand rather than held as a `ProfileScope`
+    /// because the RAII borrow would span the `&mut self` calls below.
     pub fn frame(&mut self) {
+        let frame_start = std::time::Instant::now();
         let steps = {
             self.clock.tick();
             self.clock.time.consume_steps()
         };
+        self.profiler.clear();
+        self.profiler.begin(self.clock.time.frame);
         for _ in 0..steps {
             self.simulate(self.step);
         }
@@ -256,10 +378,15 @@ impl Engine {
         self.render();
         self.input.end_frame();
         self.started = true;
+        let frame_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
+        self.profiler.scope("frame", frame_ms);
     }
 
-    /// One fixed simulation step.
+    /// One fixed simulation step. Records a `simulate` profiler scope; no
+    /// `begin` happens here, so standalone calls accumulate into the current
+    /// sample set until the next `frame()` (which clears) or `clear()`.
     pub fn simulate(&mut self, dt: f32) {
+        let _scope = crate::render::profiler::ProfileScope::new(&mut self.profiler, "simulate");
         // Physics first so systems see settled transforms. The physics field is
         // a trait object, so this is a plain dyn call.
         self.physics.step(dt, &mut self.world);
@@ -277,13 +404,20 @@ impl Engine {
     /// offscreen target when there is no surface, presenting when windowed.
     /// This is the single path every frame goes through, so an example or the
     /// editor can inject its own draws without naming any wgpu type.
+    /// Records a `render` profiler scope (written by hand, not RAII — the
+    /// scope would hold `&mut profiler` across `acquire_target`'s
+    /// `&mut self`); no `begin`, so standalone calls accumulate until the
+    /// next `frame()` or `clear()`.
     pub fn render_view(&mut self, view: SceneView) {
+        let start = std::time::Instant::now();
         self.renderer.ensure_offscreen();
         let (target, acquired) = self.acquire_target();
         self.renderer.render(&view, Some(&target));
         if let Some(tex) = acquired {
             self.renderer.present(tex);
         }
+        let ms = start.elapsed().as_secs_f32() * 1000.0;
+        self.profiler.scope("render", ms);
     }
 
     /// Read the last rendered frame back as BGRA8 bytes, top row first.
@@ -892,11 +1026,18 @@ impl Engine {
     /// target, so a windowed app gets the overlay on screen without naming any
     /// wgpu type. In offscreen mode the overlay is drawn into the offscreen
     /// target, which is what the headless screenshot path reads back.
+    /// Records a `render` profiler scope covering the scene draw, the
+    /// overlay draw and the present; like `render_view`, no `begin` — the
+    /// sample accumulates until the next `frame()` or `clear()`. The body
+    /// deliberately stays separate from `render_view`'s (the overlay draw
+    /// sits between the scene render and the present); only the timing is
+    /// shared.
     pub fn render_view_with_overlay(
         &mut self,
         view: SceneView,
         overlay: &mut crate::render::overlay::OverlayCmds,
     ) {
+        let start = std::time::Instant::now();
         self.renderer.ensure_offscreen();
         let (target, acquired) = self.acquire_target();
         {
@@ -916,5 +1057,7 @@ impl Engine {
         if let Some(tex) = acquired {
             self.renderer.present(tex);
         }
+        let ms = start.elapsed().as_secs_f32() * 1000.0;
+        self.profiler.scope("render", ms);
     }
 }

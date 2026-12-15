@@ -4353,6 +4353,7 @@ impl Renderer {
             depth_format: self.gpu.depth_format,
             size: self.gpu.size,
             msaa_samples: self.gpu.msaa_samples,
+            present_mode: self.gpu.present_mode,
         }
     }
 

@@ -5,6 +5,30 @@ Keep a Changelog; the versioning follows SemVer.
 
 ## [Unreleased]
 
+### Added
+
+- **A10+B10: engine-owned profiler + honest window policy** — `Engine` gains a
+  `profiler` (`render::profiler::Profiler`, plus `profiler()`/`profiler_mut()`
+  accessors): `frame()` clears the sample list each frame (`Profiler::begin`
+  alone does not clear) and records `frame` (whole frame, tick included),
+  `simulate` (per fixed step) and `render` scopes; standalone `simulate`,
+  `render_view` and `render_view_with_overlay` append to the current set until
+  the next `frame()` or `clear()`. The demo and editor keep their own richer
+  profilers — this is the engine-level default. Window policy: `Gpu` gains
+  `present_mode` (default `Fifo`, previously hardcoded in `configure`) and
+  `set_present_mode` (`AutoVsync`/`AutoNoVsync`/`Fifo` always accepted,
+  explicit modes checked against the surface's capabilities, headless just
+  stores); `Engine` gains `set_vsync` (on = `Fifo`, off = `AutoNoVsync`),
+  `set_fullscreen` and `set_cursor_captured` with tracked `fullscreen` /
+  `cursor_captured` state, and `apply_video_settings`, which wires the
+  `video.vsync`/`video.fullscreen` registry rows live. `video.msaa` stays
+  registry-only — the renderer's sample count is fixed at 4x (recorded
+  follow-up) — as do the other video rows. The demo applies the video rows at
+  startup and on ESC-menu changes (windowed only; offscreen state/evidence
+  untouched) and delegates its cursor grab to the engine; walk delegates its
+  cursor grab likewise. Tests: `coverage_engine_profiler` (7),
+  `coverage_window_policy` (7), 1 demo unit test. No offscreen pixel moves.
+
 ### Fixed
 
 - **B1: `Draw::model` is now applied to raster geometry** — the scene vertex

@@ -31,12 +31,16 @@ slider; demo menu footer uses the wrapped text), A5a settings persistence
 `--settings PATH` windowed load/save), B6a sorted transparent pass
 (`is_transparent`, `scene_transparent_pipeline` depth-write off, opaque then
 back-to-front transparent; cull indirect bypassed on transparent frames,
-transparent draws skipped in the depth pre-pass) — plus the earlier open-cards
+transparent draws skipped in the depth pre-pass), A10+B10 engine-owned profiler
+(`Engine.profiler`, `frame`/`simulate`/`render` scopes) + window policy
+(`set_vsync`/`set_fullscreen`/`set_cursor_captured`, `apply_video_settings`
+wires `video.vsync`/`video.fullscreen`; `video.msaa` stays registry-only —
+MSAA is fixed at 4x) — plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.45%, editor 95.14%,
-1181 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.38%, editor 95.14%,
+1196 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -236,7 +240,7 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1181 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1196 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips` and the compute/cull/lighting/scaling/asset/gltf/

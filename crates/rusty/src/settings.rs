@@ -337,8 +337,11 @@ impl SettingsGroup for AudioGroup {
     }
 }
 
-/// Video settings. These map onto knobs the renderer already has: the post
-/// chain's quality passes, MSAA sample count and the swapchain's present mode.
+/// Video settings. Only `vsync` and `fullscreen` are applied live today
+/// (`Engine::apply_video_settings` drives the swapchain present mode and
+/// the window's fullscreen state); the remaining rows are registry-only
+/// preferences — including `msaa`, because the renderer's sample count is
+/// fixed at 4x and nothing consumes the row yet.
 #[derive(Clone, Debug)]
 pub struct VideoGroup {
     /// Window width in pixels.
@@ -349,7 +352,8 @@ pub struct VideoGroup {
     pub fullscreen: bool,
     /// Cap frames to the display refresh rate.
     pub vsync: bool,
-    /// MSAA sample count; 1 disables it.
+    /// MSAA sample count; 1 disables it. Registry-only today: the renderer
+    /// runs at a fixed 4x, so this row records a preference nothing applies.
     pub msaa: u32,
     /// Draw shadows.
     pub shadows: bool,

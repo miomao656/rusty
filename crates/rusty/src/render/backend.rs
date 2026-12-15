@@ -92,6 +92,12 @@ pub struct Gpu {
     pub depth_format: wgpu::TextureFormat,
     pub size: wgpu::Extent3d,
     pub msaa_samples: u32,
+    /// Swapchain present mode (the vsync policy): `Fifo` by default — frames
+    /// cap at the display refresh. Set it through
+    /// [`Gpu::set_present_mode`], which validates against the surface's
+    /// capabilities and reconfigures; `configure` uses this field, so the
+    /// choice survives resizes.
+    pub present_mode: wgpu::PresentMode,
 }
 
 impl Gpu {
@@ -283,6 +289,7 @@ impl Gpu {
             depth_format,
             size,
             msaa_samples: 4,
+            present_mode: wgpu::PresentMode::Fifo,
         }
     }
 
@@ -303,13 +310,47 @@ impl Gpu {
                     color_space: wgpu::SurfaceColorSpace::Auto,
                     width: self.size.width,
                     height: self.size.height,
-                    present_mode: wgpu::PresentMode::Fifo,
+                    present_mode: self.present_mode,
                     desired_maximum_frame_latency: 2,
                     alpha_mode: wgpu::CompositeAlphaMode::Auto,
                     view_formats: vec![],
                 },
             );
         }
+    }
+
+    /// Set the swapchain present mode and reconfigure at the current size.
+    ///
+    /// `AutoVsync`, `AutoNoVsync` and `Fifo` are accepted unconditionally —
+    /// wgpu documents them as supported everywhere (the `Auto*` modes resolve
+    /// to a concrete mode per surface; `AutoNoVsync` falls back Immediate →
+    /// Mailbox → Fifo). An explicit mode (`Mailbox`, `Immediate`,
+    /// `FifoRelaxed`) must be listed in the surface's capabilities; when it
+    /// is not, the current mode is kept and false is returned. Without a
+    /// surface (offscreen) the mode is simply stored and true returned —
+    /// there is nothing to configure, and a later surface creation picks the
+    /// stored mode up through `configure`.
+    pub fn set_present_mode(&mut self, mode: wgpu::PresentMode) -> bool {
+        if let Some(surface) = &self.surface {
+            let accepted = matches!(
+                mode,
+                wgpu::PresentMode::AutoVsync
+                    | wgpu::PresentMode::AutoNoVsync
+                    | wgpu::PresentMode::Fifo
+            ) || surface
+                .get_capabilities(&self.adapter)
+                .present_modes
+                .contains(&mode);
+            if !accepted {
+                return false;
+            }
+        }
+        self.present_mode = mode;
+        if self.surface.is_some() {
+            let (width, height) = (self.size.width, self.size.height);
+            self.configure(width, height);
+        }
+        true
     }
 
     /// Create a depth texture of the given size.

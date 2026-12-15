@@ -327,11 +327,8 @@ impl App {
         let Some(engine) = self.engine.as_mut() else {
             return;
         };
-        let Some(window) = engine.window.as_ref() else {
-            return;
-        };
-        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Locked);
-        window.set_cursor_visible(false);
+        // Grab + visibility are the engine's window policy.
+        engine.set_cursor_captured(true);
         self.captured = true;
     }
 
@@ -340,11 +337,7 @@ impl App {
         let Some(engine) = self.engine.as_mut() else {
             return;
         };
-        let Some(window) = engine.window.as_ref() else {
-            return;
-        };
-        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
-        window.set_cursor_visible(true);
+        engine.set_cursor_captured(false);
         self.captured = false;
     }
 
