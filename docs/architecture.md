@@ -134,7 +134,13 @@ One rendered frame (`Engine::frame`):
    The engine's own world→scene-view assembly
    (`Renderer::scene_view`) is a documented placeholder returning an empty
    view — every real consumer (the examples, the editor) builds its own
-   `SceneView` and calls `Renderer::render_view`.
+   `SceneView` and calls `Renderer::render_view`. The shaders ship as 17
+   modules in `render/shaders/` plus one shared chunk,
+   `scene_lighting.wgsl` (not a standalone module): prepended to
+   `scene.wgsl`, `scene_wind.wgsl` and the custom-shader prelude, it is
+   the single source of truth for the group-0 interface and the lit
+   shading math (`shade_lit`), so custom shader materials are lit exactly
+   like standard ones.
 4. **Present**, or read back in headless mode.
 
 Registered `RenderPass`es run at their declared stage boundaries inside the

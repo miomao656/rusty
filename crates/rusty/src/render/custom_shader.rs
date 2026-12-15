@@ -45,9 +45,16 @@
 //! post consumers keep using the engine's standard vertex path — so a
 //! custom vertex stage must stay on [`std_vertex`] (in WGSL terms) for
 //! depth, shadows, SSAO, DoF and SSR to agree with the colour pass. The
-//! prelude carries no lighting model and no textures: a custom shader is an
-//! unlit/custom effect over `camera`, `material`, `draw_params` and the
-//! interpolated vertex output, unless it reads more of the globals itself.
+//! prelude starts with the shared scene-lighting chunk
+//! (`shaders/scene_lighting.wgsl` — the same source `scene.wgsl` and
+//! `scene_wind.wgsl` assemble from), so a custom fragment shader can be
+//! lit exactly like a standard material by calling `shade_lit` over
+//! `camera`, `material`, `draw_params` and the interpolated vertex output
+//! — or stay unlit/custom. The prelude declares no texture bindings of
+//! its own, but a custom shader may declare the material group's albedo
+//! /normal/sampler slots itself (group 1, bindings 0/1/2 — the scene
+//! pipeline layout binds them). What it still cannot do: wind, mesh
+//! shaders, instancing, or lights beyond the engine's own.
 
 /// One registered custom shader: its registration name and the pipelines
 /// built from its WGSL. The registration index is the handle a
@@ -68,60 +75,42 @@ pub struct CustomShader {
     pub pipeline_transparent: wgpu::RenderPipeline,
 }
 
-/// The WGSL contract every custom shader starts from: the uniform blocks
-/// and vertex/fragment interfaces of `shaders/scene.wgsl`, copied field for
-/// field so layouts agree byte for byte, plus the two helpers a custom
-/// entry point is expected to use — `std_vertex` (the engine's standard
-/// vertex path: instance/draw-model transform, clip position, shadow-map
-/// light UV, uv/colour passthrough) and `motion_vector` (the scene
-/// fragment stage's exact screen-space velocity formula, so TAA
-/// reprojection treats custom draws like scene draws).
+/// The WGSL contract every custom shader starts from: the shared
+/// scene-lighting chunk (`shaders/scene_lighting.wgsl` — group-0 structs
+/// and bindings 0..=10, `shadow_attenuation`/`fog_amount`/`screen_uv` and
+/// `shade_lit`, the exact lit-fragment calculation the scene pass runs),
+/// followed by the remaining uniform blocks and vertex/fragment
+/// interfaces of `shaders/scene.wgsl`, copied field for field so layouts
+/// agree byte for byte, plus the two helpers a custom entry point is
+/// expected to use — `std_vertex` (the engine's standard vertex path:
+/// instance/draw-model transform, clip position, shadow-map light UV,
+/// uv/colour passthrough) and `motion_vector` (the scene fragment
+/// stage's exact screen-space velocity formula, so TAA reprojection
+/// treats custom draws like scene draws).
 ///
 /// Append `@vertex fn vs_main(@builtin(instance_index) inst: u32, input:
 /// VertexInput) -> VertexOutput` and `@fragment fn fs_main(input:
 /// VertexOutput) -> FragmentOutput` definitions of your own; do not
 /// redeclare the structs, bindings or helpers below. Bindings provided for
-/// the caller's use: `camera` (group 0, binding 0), `light_block` (group 0,
-/// binding 1), `material` (group 1, binding 3), `draw_params` (group 2,
-/// binding 0), `instance` (group 3, binding 0) and `instance_matrices`
-/// (group 3, binding 1) — the same groups the scene pass binds, so unused
-/// declarations cost nothing.
-pub const PRELUDE: &str = r#"
+/// the caller's use: all of group 0 (bindings 0..=10 from the shared
+/// chunk: `camera`, `light_block`, the shadow map/sampler, the IBL
+/// params + cubes + sampler, and the cluster params/lights/lists),
+/// `material` (group 1, binding 3), `draw_params` (group 2, binding 0),
+/// `instance` (group 3, binding 0) and `instance_matrices` (group 3,
+/// binding 1) — the same groups the scene pass binds (custom pipelines
+/// build on the scene pipeline layout), so unused declarations cost
+/// nothing. A custom shader may also declare its own group-1 texture
+/// bindings (`@group(1) @binding(0) var albedo_tex : texture_2d<f32>;`
+/// etc.) — the layout has them.
+pub const PRELUDE: &str = concat!(
+    include_str!("shaders/scene_lighting.wgsl"),
+    r#"
 // Custom-shader prelude (render::custom_shader::PRELUDE): the scene pass
 // contract. Define vs_main/fs_main below; do not redeclare these names.
-
-struct Camera {
-  view_proj : mat4x4<f32>,
-  view : mat4x4<f32>,
-  inv_view_proj : mat4x4<f32>,
-  camera_pos : vec3<f32>,
-  pad0 : f32,
-  sun_dir : vec3<f32>,
-  pad1 : f32,
-  fog_color : vec3<f32>,
-  fog_density : f32,
-  time : f32,
-  resolution_x : f32,
-  resolution_y : f32,
-  pad2 : f32,
-  light_count : u32,
-  pad3 : u32,
-  pad3b : u32,
-  pad3c : u32,
-  prev_view_proj : mat4x4<f32>,
-};
-
-struct PointLight {
-  position : vec3<f32>,
-  radius : f32,
-  color : vec3<f32>,
-  intensity : f32,
-};
-
-struct LightBlock {
-  shadow_view_proj : mat4x4<f32>,
-  lights : array<PointLight, 16>,
-};
+// The shared scene-lighting chunk above declares the group-0 structs and
+// bindings 0..=10 and provides `shade_lit`, `shadow_attenuation`,
+// `fog_amount` and `screen_uv`: call `shade_lit(...)` to be lit exactly
+// like a standard material, or ignore it and shade custom/unlit.
 
 struct MaterialParams {
   tint : vec4<f32>,
@@ -174,8 +163,6 @@ struct FragmentOutput {
   @location(1) velocity : vec2<f32>,
 };
 
-@group(0) @binding(0) var<uniform> camera : Camera;
-@group(0) @binding(1) var<uniform> light_block : LightBlock;
 @group(1) @binding(3) var<uniform> material : MaterialParams;
 @group(2) @binding(0) var<uniform> draw_params : DrawParams;
 @group(3) @binding(0) var<uniform> instance : InstanceParams;
@@ -213,9 +200,7 @@ fn std_vertex(inst : u32, input : VertexInput) -> VertexOutput {
   return out;
 }
 
-fn screen_uv(clip : vec4<f32>) -> vec2<f32> {
-  return vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
-}
+// `screen_uv` comes from the shared scene-lighting chunk above.
 
 // The scene fragment stage's velocity formula, verbatim: the current world
 // position through the current view-projection minus the previous world
@@ -233,4 +218,31 @@ fn motion_vector(world : vec3<f32>) -> vec2<f32> {
   }
   return velocity;
 }
-"#;
+
+// Lighting a custom shader like a standard material: call `shade_lit`
+// (from the shared chunk) with your albedo, the final shaded normal, the
+// world position and light UV from `std_vertex`, and the material's
+// roughness/metallic/emission scalars. For a `TexId::Flat` material with
+// no normal-map effect this reproduces the standard material exactly:
+//
+//   @fragment fn fs_main(input: VertexOutput) -> FragmentOutput {
+//     let albedo = material.tint;
+//     let n = normalize(input.normal);
+//     var o : FragmentOutput;
+//     o.color = vec4<f32>(shade_lit(albedo, input.world, n, input.light_uv,
+//         material.roughness, material.metallic,
+//         (albedo.rgb * material.emissive_rgb.w + material.emissive_rgb.rgb) * material.emissive),
+//         albedo.a * material.alpha);
+//     o.velocity = motion_vector(input.world);
+//     return o;
+//   }
+//
+// `emission` is the material emissive term (add your own effect before or
+// after the call). A custom shader may also declare its own material
+// texture bindings — `@group(1) @binding(0) var albedo_tex :
+// texture_2d<f32>;` / `@group(1) @binding(2) var linear_sampler :
+// sampler;` are bound by the scene pipeline layout — and sample its
+// albedo/normal there (apply any normal map/TBN yourself, then pass the
+// result as `normal`).
+"#
+);

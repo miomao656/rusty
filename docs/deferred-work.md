@@ -411,10 +411,20 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   (validation error scope, replace-by-name) + `custom_shader_handle`,
   `Material::custom_shader`, opaque-phase custom pipeline routing with the
   standard bind groups; unknown handles forward to the scene pipeline; custom
-  frames bypass the cull's indirect records; wind, instancing, the mesh path
-  and custom lighting are unsupported for custom materials (use `std_vertex`
-  so depth/SSAO/shadow stay aligned); `docs/recipes.md` Recipe 4; plugin_demo
+  frames bypass the cull's indirect records; wind, instancing and the mesh
+  path are unsupported for custom materials (use `std_vertex` so
+  depth/SSAO/shadow stay aligned); lighting comes from the shared
+  `shade_lit` helper (A2-lighting); `docs/recipes.md` Recipe 4; plugin_demo
   renders `tint_stripes` (intentional plugin_demo.bmp change).
+- A2-lighting shared lighting chunk — `shaders/scene_lighting.wgsl` (group(0)
+  interface + `shadow_attenuation`/`fog_amount`/`screen_uv`/`shade_lit`,
+  prepended to scene.wgsl, scene_wind.wgsl and `custom_shader::PRELUDE`);
+  `shade_lit(albedo, world, normal, light_uv, roughness, metallic, emission)`
+  gives custom shaders IBL/sun/spec/point-light/shadow/fog lighting from one
+  source of truth. Exact plain-branch custom reproduction is bit-identical to
+  the standard material; the tint+geometric-normal pattern differs only by the
+  Flat normal map's TBN (measured max 20/255, mean 1.56). Tests in
+  `coverage_custom_shader_lit.rs`.
 - A2-blend custom shader transparent pass — `register_custom_shader` builds
   `pipeline` + `pipeline_transparent` from one module; custom materials with
   `blend`/alpha join the back-to-front transparent order (depth writes off,
@@ -466,8 +476,8 @@ through them on compute-capable devices (CPU fallbacks documented). Optional
 future lanes: switching walk/animation to the skinned draw path (deliberately
 CPU references today); shadow cascades and point-light shadows (the current
 ceiling is documented in A6 above); runtime `video.msaa`; A2 follow-ups
-(custom lighting in the prelude, custom-shader wind/instancing); a first real
-tag run of `release.yml` on GitHub.
+(custom-shader wind/instancing, custom material texture bindings beyond the
+documented group-1 slots); a first real tag run of `release.yml` on GitHub.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):

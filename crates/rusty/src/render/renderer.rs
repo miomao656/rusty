@@ -2346,10 +2346,15 @@ impl Renderer {
         // One shader module per file, shared by both stages: the old code
         // built two modules per pipeline from the same source, duplicating
         // the compiled shaders at startup.
+        // `scene.wgsl` is assembled after the shared lighting chunk
+        // (`scene_lighting.wgsl`: group-0 interface + `shade_lit`), the
+        // single source of truth shared with `scene_wind.wgsl` and the
+        // custom-shader prelude.
         let scene_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene shaders"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                "shaders/scene.wgsl"
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(concat!(
+                include_str!("shaders/scene_lighting.wgsl"),
+                include_str!("shaders/scene.wgsl")
             ))),
         });
         // The scene pipeline layout, stored on the renderer so custom
@@ -2468,10 +2473,12 @@ impl Renderer {
         );
         // The wind-sway variant: routed per draw below, only for materials
         // whose `wind` flag is on.
+        // Same assembly as `scene_module`: shared lighting chunk first.
         let scene_wind_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene wind shaders"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                "shaders/scene_wind.wgsl"
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(concat!(
+                include_str!("shaders/scene_lighting.wgsl"),
+                include_str!("shaders/scene_wind.wgsl")
             ))),
         });
         let scene_wind_pipeline = make_scene_pipeline(

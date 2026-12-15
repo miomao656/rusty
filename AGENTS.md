@@ -64,8 +64,12 @@ feature via `velocity_layout_visibility`), A2 custom shader material seam
 `Material::custom_shader`; opaque-phase custom pipeline routing, unknown
 handles forward, cull indirect bypassed on custom frames, A2-blend: custom
 transparent materials join the sorted transparent pass through a second
-per-shader transparent pipeline (depth write off, LessEqual); still no
-wind/instancing/mesh path or custom lighting; `Engine` wrappers; plugin_demo renders `tint_stripes`
+per-shader transparent pipeline (depth write off, LessEqual); A2-lighting
+shares the scene lighting chunk (`shaders/scene_lighting.wgsl`, included by
+scene/scene_wind/prelude) and exposes `shade_lit(...)` so custom shaders are
+lit like a standard material — exact plain-branch reproduction is
+bit-identical in coverage; still no wind/instancing/mesh path; `Engine`
+wrappers; plugin_demo renders `tint_stripes`
 and `plugin_demo.bmp` is the one intentionally changed baseline), A12+B11
 release workflow + platform matrix (`tools/package_release.sh`,
 `.github/workflows/release.yml` — tag `v*`/dispatch → linux + macOS archives
@@ -101,8 +105,8 @@ and the 8 non-demo BMPs identical) — plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.35%, editor 95.14%,
-1286 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.36%, editor 95.14%,
+1293 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -298,10 +302,11 @@ submit). `Renderer::render` (`renderer.rs:1664+`), in order:
    (dynamic-res controller optional), quality presets, only the last resolve
    writes full size.
 
-Shaders: 17 files in `render/shaders/` (`scene`, `scene_wind`, `shadow`,
-`sky`, `post`, `dof`, `overlay`, `ssao`, `ssr`, `taa`, `particles`,
-`particles_draw`, `skin`, `cull`, `lightgrid`, `mesh`, `rt`), one
-`ShaderModule` per file,
+Shaders: 17 module files in `render/shaders/` (`scene`, `scene_wind`,
+`shadow`, `sky`, `post`, `dof`, `overlay`, `ssao`, `ssr`, `taa`, `particles`,
+`particles_draw`, `skin`, `cull`, `lightgrid`, `mesh`, `rt`) plus the shared
+`scene_lighting.wgsl` chunk (prepended to scene/scene_wind and to the custom
+prelude), one `ShaderModule` per module file,
 `include_str!`'d, no WGSL imports. `post.wgsl` backs six pipelines through one
 shared layout;
 `scene_wind.wgsl` is the wind-sway variant routed per-draw by the material's
@@ -322,14 +327,14 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1286 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1293 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,
   `coverage_recipes`, `coverage_asset_async`, `coverage_material_library`,
-  `coverage_custom_shader`, `coverage_gpu_skinning_draw`,
-  `coverage_gpu_particles_draw` and the compute/cull/lighting/scaling/asset/
-  gltf/offscreen/vegetation files; the platform entry lives in `crates/rusty/src/platform.rs` (lib
+  `coverage_custom_shader`, `coverage_custom_shader_lit`,
+  `coverage_gpu_skinning_draw`, `coverage_gpu_particles_draw` and the
+  compute/cull/lighting/scaling/asset/gltf/offscreen/vegetation files; the platform entry lives in `crates/rusty/src/platform.rs` (lib
   unit test for the error wording); editor 189 (+ `offscreen_determinism` +
   `draw_model`); examples cover walk, demo, plugin_demo and the rest. Gate
   tests assert the implemented/unimplemented feature lists

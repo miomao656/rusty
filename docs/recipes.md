@@ -8,7 +8,8 @@ shorter recipe covers the platform entry (desktop/Android); real event
 loops cannot run in a unit test, so it is proven by the android-target
 compile checks and exercised on a device run instead (see the recorded
 device note in Recipe 3). A fourth covers custom shader materials,
-proven by `crates/rusty/tests/coverage_custom_shader.rs` and the
+proven by `crates/rusty/tests/coverage_custom_shader.rs`,
+`crates/rusty/tests/coverage_custom_shader_lit.rs` and the
 `plugin_demo` example.
 
 - **A gameplay loop** — input → scheduled system → physics body → sensor
@@ -22,7 +23,8 @@ proven by `crates/rusty/tests/coverage_custom_shader.rs` and the
 - **Custom shader materials** — register WGSL built on
   `render::custom_shader::PRELUDE`; a `Material` selects the pipeline by
   handle; invalid/unknown shaders degrade to the forward path. Proven by
-  `coverage_custom_shader.rs` and `examples/plugin_demo`.
+  `coverage_custom_shader.rs`, `coverage_custom_shader_lit.rs` and
+  `examples/plugin_demo`.
 - **GPU skinning** — pose a mesh on the GPU (`GpuSkin`) and draw its
   compute output directly, with no CPU readback. Proven by
   `coverage_gpu_skinning_draw.rs` (Recipe 5, below).
@@ -516,9 +518,14 @@ params at the draw's original slot, and the flag-off instance group.
 
 ### 3. What the prelude gives you
 
-- **Uniforms**: `camera` (`view_proj`, `prev_view_proj`, `camera_pos`,
-  `sun_dir`, fog, `time`, resolution, `light_count`), `light_block`
-  (the shadow view-projection and point lights), `material` (`tint`,
+- **Uniforms**: the whole of group 0 comes from the shared
+  scene-lighting chunk (`shaders/scene_lighting.wgsl`, see below):
+  `camera` (`view_proj`, `prev_view_proj`, `camera_pos`, `sun_dir`, fog,
+  `time`, resolution, `light_count`), `light_block` (the shadow
+  view-projection and point lights), the shadow map/sampler, the IBL
+  params + irradiance/prefiltered cubes + sampler, and the cluster
+  params/lights/lists (bindings 0–10, all bound every frame by the scene
+  pipeline layout custom pipelines build on). Then `material` (`tint`,
   `roughness`, `metallic`, `emissive`, `alpha`, `splat_flag`,
   `override_flag`, `wind`, `emissive_rgb`, `uv_transform`),
   `draw_params` (`velocity` xyz = per-draw translation velocity in
@@ -534,6 +541,41 @@ params at the draw's original slot, and the flag-off instance group.
   `motion_vector(world)` — the scene shader's exact screen-space
   velocity formula, so TAA reprojects custom draws like scene draws.
   Write `out.velocity = motion_vector(input.world)`.
+- **Lighting**: `shade_lit(albedo, world, normal, light_uv, roughness,
+  metallic, emission)` — the engine's full lit-fragment calculation
+  (IBL/hemisphere ambient, sun lambert + specular, clustered-or-forward
+  point lights, your emissive term, sun-shadow modulation, fog), plus
+  `shadow_attenuation` / `fog_amount` / `screen_uv` if you want the
+  pieces. The chunk is the single source of truth: `scene.wgsl`,
+  `scene_wind.wgsl` and this prelude all assemble from
+  `shaders/scene_lighting.wgsl`, so a custom shader calling `shade_lit`
+  cannot drift from the standard material's math. The lit pattern for a
+  plain (untextured) material:
+
+  ```wgsl
+  @fragment fn fs_main(input: VertexOutput) -> FragmentOutput {
+    let albedo = material.tint; // or textureSample(...) — see below
+    let n = normalize(input.normal);
+    var o : FragmentOutput;
+    o.color = vec4<f32>(shade_lit(albedo, input.world, n, input.light_uv,
+        material.roughness, material.metallic,
+        (albedo.rgb * material.emissive_rgb.w + material.emissive_rgb.rgb) * material.emissive),
+        albedo.a * material.alpha);
+    o.velocity = motion_vector(input.world);
+    return o;
+  }
+  ```
+
+  `normal` is the final shaded normal (any normal mapping already
+  applied and normalised), `world`/`light_uv` come from `std_vertex`,
+  and `emission` is the material emissive term — pass your own
+  effect's term there, or add to the `shade_lit` result (a rim term,
+  say). For a `TexId::Flat` material this pattern differs from the
+  standard pipeline only by the Flat normal map's TBN tilt (measured:
+  ≤20/255 max byte diff, 1.56 mean frame-wide in
+  `coverage_custom_shader_lit`); sampling the material's normal slot and
+  applying TBN yourself reproduces the standard frame bit-identically
+  (also proven there).
 
 ### 4. Blending, and what is NOT supported
 
@@ -556,10 +598,20 @@ params at the draw's original slot, and the flag-off instance group.
   through the scene pipeline.
 - **Custom vertex displacement.** Depth/shadow/SSAO/DoF keep the
   standard vertex path; displacing beyond `std_vertex` desyncs them.
-- **Lights and textures.** The prelude declares no lighting model and
-  no texture bindings: a custom shader is an unlit/custom effect over
-  `camera`/`material`/`draw_params` and the interpolated vertex output
-  (the uniforms above are there if you want to build your own shading).
+- **Lights and textures.** Lighting is the engine's, via `shade_lit`
+  (§3 above) — sun, point/clustered lights, IBL, shadows and fog all
+  come from the shared chunk. What is *not* supported: lights of your
+  own beyond the engine's scene lights (no extra shadow-casting lights,
+  no per-material light lists), and the wind/mesh/instancing paths
+  (above). The prelude declares no texture bindings of its own, but the
+  material group's texture slots are bound by the pipeline layout, so a
+  custom shader may declare its own —
+  `@group(1) @binding(0) var albedo_tex : texture_2d<f32>;`,
+  `@group(1) @binding(1) var normal_tex : texture_2d<f32>;`,
+  `@group(1) @binding(2) var linear_sampler : sampler;` — and sample its
+  albedo/normal there (apply any normal map/TBN yourself, then pass the
+  result as `shade_lit`'s `normal`). Splat/override sampling of the
+  standard path is not reproduced for custom draws.
 
 ## What proves it
 

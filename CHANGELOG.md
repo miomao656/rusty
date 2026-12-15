@@ -7,6 +7,36 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **A2-lighting: custom shader materials can use the engine's real
+  lighting** — the scene lighting now lives in one shared WGSL chunk,
+  `crates/rusty/src/render/shaders/scene_lighting.wgsl` (17 shader modules
+  plus this chunk, which is not a standalone module): the group(0)
+  structs/bindings 0–10 (camera, light block, shadow map/sampler, IBL
+  params + cubes + sampler, cluster params/lights/lists),
+  `cluster_depth_to_slice`, `shadow_attenuation`, `fog_amount`,
+  `screen_uv`, and the new
+  `shade_lit(albedo, world, normal, light_uv, roughness, metallic, emission) -> vec3<f32>`
+  carrying the exact lit-fragment sequence (IBL/hemisphere ambient, sun
+  lambert + specular, clustered-or-forward point lights, the caller's
+  emissive term, shadow modulation, fog). `scene.wgsl`/`scene_wind.wgsl`
+  are assembled as chunk + file in `renderer.rs`; the custom-shader
+  `PRELUDE` starts with the same chunk, so a custom fragment shader
+  calling `shade_lit(material.tint, input.world, normalize(input.normal),
+  input.light_uv, material.roughness, material.metallic, emissive_term)`
+  is lit exactly like a standard material and can still add its own
+  terms (or declare the material group's texture bindings itself). No
+  custom lights beyond the engine's, and wind/mesh/instancing still do
+  not route custom draws. Tests `coverage_custom_shader_lit` 7: exact
+  plain-branch reproduction is byte-identical to the standard material
+  (0 differing bytes in a sun + point-light + shadow-caster + IBL scene);
+  the simple tint/geometric-normal pattern matches within the Flat
+  normal map's TBN tilt (measured max 20/255, mean 1.56 bytes
+  frame-wide); rim add-on (add-only: 0 darker bytes), roughness-driven
+  specular, shadow/point-light/IBL following, transparent-pass lit
+  blending, and the prelude/chunk pin. The refactor moves no pixel: all
+  14 baseline BMPs stay cmp-identical and `plugin_demo`'s unlit shader
+  is untouched.
+
 - **B2-part-b: the demo's embers draw through the GPU particle path** —
   `Demo::new` decides once from `engine.caps.compute`: on a
   compute-capable adapter each brazier column's embers run on a
