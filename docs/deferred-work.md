@@ -413,11 +413,21 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   instancing and the mesh path are unsupported for custom materials (use
   `std_vertex` so depth/SSAO/shadow stay aligned); `docs/recipes.md` Recipe 4;
   plugin_demo renders `tint_stripes` (intentional plugin_demo.bmp change).
+- A12/B11 release workflow (round 6) — `tools/package_release.sh`,
+  `.github/workflows/release.yml` (tag `v*`/dispatch → linux smoke+package and
+  macOS build-only archives, upload-artifact, `contents: read`, no
+  crates.io/GitHub Release automation), `docs/platforms.md` matrix (Linux +
+  macOS released, Android device-tested, Windows unsupported). Known gap:
+  demo `landscape` resolves vendored assets through `CARGO_MANIFEST_DIR`, so
+  packaged binaries off the build machine exit 2 on `landscape` until the
+  asset-root fallback lands (packaged `wide` works).
 
-Still open from the plan (not started; each needs its own card + verify):
-A12/B11 CI release workflow + platform matrix decision. Optional future lanes
-beyond the plan: a GPU particle/skinning draw path; shadow cascades and
-point-light shadows (the current ceiling is documented in A6 above).
+No plan lanes remain open — all 18 lanes of `docs/plan-2026-12-14.md` are
+closed (status table in §F). Optional future lanes: the release-package
+asset-root fix for the demo's `landscape` preset; a GPU particle/skinning
+draw path; shadow cascades and point-light shadows (the current ceiling is
+documented in A6 above); runtime `video.msaa`; A2 follow-ups (blending for
+custom materials, custom lighting in the prelude).
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):

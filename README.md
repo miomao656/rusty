@@ -83,6 +83,17 @@ reimplementing it per app. Walk is the working example end to end
 pos=… grounded=true` in logcat, the world rendered on screen). See
 `docs/recipes.md` §Recipe 3.
 
+## Platforms and releases
+
+Linux x86_64 is gated in CI (lavapipe headless) and gets release archives;
+macOS arm64 is verified on the test machine (`./verify.sh`) and also gets release
+archives; Android arm64 is the device-tested `walk` APK above. Windows is
+**not supported/verified** and excluded from the matrix until a runner can
+prove it. Releases are tag-driven (`v*` → `.github/workflows/release.yml`,
+artifacts retained 14 days; packaging via `sh tools/package_release.sh`) —
+no crates.io publish or automatic GitHub Release; publishing stays manual.
+Full matrix and cut-a-release steps: [docs/platforms.md](docs/platforms.md).
+
 ## What the engine is
 
 **ECS** — an archetype entity-component system with generational entity ids,
@@ -207,6 +218,8 @@ crates/rusty/src/
 
 - [docs/architecture.md](docs/architecture.md) — the frame pipeline, the wgpu 31
   / wgpu 30 device split, the seams and the render graph.
+- [docs/platforms.md](docs/platforms.md) — the platform matrix (what is gated,
+  released, device-tested, or not claimed) and how releases are cut.
 - [docs/adr/README.md](docs/adr/README.md) — ten decision records: what was
   chosen, what the alternative was, and why.
 - [docs/subsystems.md](docs/subsystems.md) — the generated content: textures,

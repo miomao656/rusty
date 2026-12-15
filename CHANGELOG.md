@@ -7,6 +7,25 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **A12+B11: release workflow + platform matrix decision** (plan §A12/§B11,
+  the last open plan lane) — new `.github/workflows/release.yml` (tag `v*`
+  push or manual `workflow_dispatch`; pinned SHAs identical to ci.yml,
+  `permissions: contents: read`): a Linux x86_64 job (ci.yml's proven apt +
+  null-ALSA + `vulkaninfo` setup, release build, offscreen `cube`/`demo wide`
+  smoke runs, then packaging) and a build-only macOS arm64 job. New
+  `tools/package_release.sh` (POSIX sh; version from `[workspace.package]`,
+  `VERSION=` override) stages the 8 release binaries + `assets/` (with
+  CREDITS) + `scenes/` + README/CHANGELOG/licences into
+  `rusty-<version>-<os-tag>.tar.gz`, failing loudly on a missing binary.
+  Artifacts retain 14 days; **no crates.io publish, no automatic GitHub
+  Release** — publishing stays manual. New `docs/platforms.md` records the
+  matrix: Linux x86_64 gated+released (lavapipe), macOS arm64 dev-verified +
+  released, Android arm64 walk APK device-tested (not in the tag release),
+  Windows **not supported/verified** (excluded until a runner proves it).
+  Honest caveat: the workflow has not run on GitHub yet (first-tag-run watch);
+  packaging was produced and smoke-run locally. Tooling + docs only — no
+  engine/example code change, no pixel moves.
+
 - **A2: custom shader material seam** (plan §A2) — apps/plugins register
   WGSL by name (`Renderer::register_custom_shader`, wrapped as
   `Engine::register_custom_shader` so a plugin reaches it as

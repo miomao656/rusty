@@ -1,0 +1,120 @@
+name: release
+
+# Tag-driven release builds (plan §A12/§B11, matrix in docs/platforms.md):
+# pushing a `v*` tag builds the per-platform archives; `workflow_dispatch`
+# builds the same artifacts without a tag, for rehearsing the pipeline.
+# This workflow only uploads build artifacts — it creates no GitHub Release
+# and publishes nothing to crates.io. Cutting an actual release (tag, then
+# publishing the artifacts by hand) stays a manual, user-approved step; see
+# docs/platforms.md "How to cut a release".
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -Dwarnings
+
+# Least privilege, same as ci.yml. The only write is the artifact upload,
+# which writes a build artifact, not the tree — so the default GITHUB_TOKEN
+# stays read-only and no job can create a release or publish a crate.
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: build release (linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: install system dependencies
+        # Copied from ci.yml's headless job — the proven Linux runner setup.
+        # Four groups of dependencies, all absent from the stock runner:
+        #   libasound2-dev  cpal depends on alsa-sys, whose build script panics
+        #                   without the ALSA headers.
+        #   pkg-config      alsa-sys and the Vulkan loader both ask for it.
+        #   mesa-vulkan-drivers  the runner has no GPU, so wgpu finds no adapter
+        #                   and every binary panics at backend.rs. This brings
+        #                   lavapipe, a software Vulkan implementation, which is
+        #                   what makes the smoke runs below real.
+        #   xvfb plus the X11 libraries  winit needs a window server and dlopens
+        #                   libxkbcommon-x11; without them the windowed
+        #                   initialiser panics, and an init function cannot
+        #                   unwind, so the whole test binary aborts.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev pkg-config mesa-vulkan-drivers vulkan-tools xvfb \
+            libxkbcommon-x11-dev libxkbcommon-dev libwayland-cursor0 libxcursor1 \
+            libx11-xcb1 libxi6
+      - name: give the runner a sound device
+        # The runner has no sound card, so cpal's ALSA backend finds no output
+        # device and `Mixer::new` returns None. ALSA's null PCM plugin makes a
+        # default device exist without any hardware, which is what the engine's
+        # audio wiring asserts.
+        run: |
+          sudo tee /etc/asound.conf >/dev/null <<'ASOUND'
+          pcm.!default {
+              type null
+          }
+          ctl.!default {
+              type null
+          }
+          ASOUND
+          aplay -l || true
+      - name: verify the windowing and GPU dependencies
+        # xkbcommon-dl dlopens libxkbcommon-x11.so.0 then .so. Assert both the
+        # library and a Vulkan ICD resolve before any build runs, so a missing
+        # dependency fails with its own message instead of a backtrace.
+        run: |
+          ldconfig -p | grep -q libxkbcommon-x11.so || { echo "libxkbcommon-x11.so missing"; exit 1; }
+          vulkaninfo --summary
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: build
+        run: cargo build --workspace --release
+      # Smoke-run the packaged binaries offscreen (no xvfb needed) so a release
+      # archive is never cut from binaries that cannot render. The demo runs
+      # the `wide` preset: it is procedural and needs no vendored assets.
+      - name: smoke — cube
+        run: ./target/release/cube --offscreen --frames 30 --screenshot art/release-smoke-cube.bmp
+      - name: smoke — demo
+        run: ./target/release/demo --offscreen --frames 60 --preset wide --screenshot art/release-smoke-demo.bmp
+      - name: package
+        run: sh tools/package_release.sh linux-x86_64
+      - name: upload release archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rusty-linux-x86_64
+          path: dist/*.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+  macos:
+    name: build release (macOS arm64)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: build
+        run: cargo build --workspace --release
+      # Build-only: macos-14 runners are headless, so there is no GPU smoke
+      # run here. The same binaries are smoke-run in the Linux job above and
+      # the full ./verify.sh runs on the macOS machine locally
+      # (docs/platforms.md); this job proves the release build compiles and
+      # packages on Apple Silicon.
+      - name: package
+        run: sh tools/package_release.sh macos-arm64
+      - name: upload release archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rusty-macos-arm64
+          path: dist/*.tar.gz
+          retention-days: 14
+          if-no-files-found: error

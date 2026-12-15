@@ -64,7 +64,13 @@ feature via `velocity_layout_visibility`), A2 custom shader material seam
 `Material::custom_shader`; opaque-phase custom pipeline routing, unknown
 handles forward, cull indirect bypassed on custom frames, no blend/wind/
 instancing/mesh path; `Engine` wrappers; plugin_demo renders `tint_stripes`
-and `plugin_demo.bmp` is the one intentionally changed baseline) — plus the
+and `plugin_demo.bmp` is the one intentionally changed baseline), A12+B11
+release workflow + platform matrix (`tools/package_release.sh`,
+`.github/workflows/release.yml` — tag `v*`/dispatch → linux + macOS archives
+via `actions/upload-artifact`, no crates.io/Release automation; `docs/platforms.md`
+matrix: Linux/macOS released, Android device-tested, Windows unsupported;
+demo `landscape` preset resolves assets via `CARGO_MANIFEST_DIR` — packaged
+binaries off the build machine need the follow-up asset-root fix) — plus the
 earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
@@ -136,7 +142,11 @@ output is the evidence.
 
 CI (`.github/workflows/ci.yml`, 3 jobs: check / test / headless) runs the same
 gates under `xvfb-run` with lavapipe; it does **not** wipe
-`target/llvm-cov-target` first (verify.sh does).
+`target/llvm-cov-target` first (verify.sh does). Release
+(`.github/workflows/release.yml`): tag `v*` or `workflow_dispatch` →
+Linux (build + smoke + package) and macOS (build + package) archives via
+`actions/upload-artifact`; `tools/package_release.sh` packages locally;
+`docs/platforms.md` records the matrix and the manual-publish policy.
 
 ## Standing rules (hard — never trade away)
 

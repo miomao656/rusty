@@ -1,0 +1,84 @@
+# Platforms and releases
+
+Which platforms rusty is verified on, which get release archives, and how a
+release is cut (plan §A12/§B11). This is the record of the matrix decision;
+the machinery is `.github/workflows/release.yml` + `tools/package_release.sh`.
+
+## Platform matrix
+
+| Platform | Verified how | Release artifact |
+|---|---|---|
+| **Linux x86_64** | CI (`.github/workflows/ci.yml`, `ubuntu-latest`): fmt / clippy / build, the full test suite and both 95% coverage gates under `xvfb-run`, plus headless evidence screenshots — all on lavapipe (software Vulkan), the same setup `verify.sh` uses locally | `rusty-<version>-linux-x86_64.tar.gz` from the release workflow (with offscreen smoke runs before packaging) |
+| **macOS arm64** | The test machine: full `./verify.sh` (21 gates, incl. coverage and headless runs) locally on Apple Silicon/Metal | `rusty-<version>-macos-arm64.tar.gz` from the release workflow (build-only job: compiles + packages; no GPU smoke on the headless runner) |
+| **Android arm64** | `walk` APK via `sh tools/make_android_apk.sh`, installed and run on the Android test device (device-tested; `docs/recipes.md` Recipe 3) | Not in the tag release — the APK is built separately, on demand |
+| **Windows** | **Not supported / not verified.** Excluded from CI and from the release matrix until a runner can prove the build. No claim is made. | None |
+
+The rule behind the table: a platform is in the matrix only where a runner or
+device actually proves it. Linux carries the CI gates because lavapipe makes
+the headless evidence real there; macOS is proven daily on the test machine; adding
+Windows means first standing up a runner that can build and smoke-run the
+workspace, then recording it here.
+
+## How releases work
+
+- **Trigger:** push a `v*` tag, or run the *release* workflow manually
+  (`workflow_dispatch`, which builds the same artifacts without a tag —
+  the rehearsal path).
+- **Jobs:** `linux` on `ubuntu-latest` (apt deps + null-ALSA + `vulkaninfo`
+  check copied from ci.yml's headless job, toolchain 1.100.1 pinned, release
+  build, offscreen smoke runs of `cube` and `demo --preset wide`, then
+  packaging) and `macos` on `macos-14` (toolchain, release build, packaging;
+  build-only, no GPU smoke).
+- **Artifacts:** `rusty-linux-x86_64` and `rusty-macos-arm64`, each holding
+  `rusty-<version>-<os-tag>.tar.gz`, retained **14 days**. The archive is
+  produced by `tools/package_release.sh` and contains, under one top-level
+  `rusty-<version>-<os-tag>/` directory: the eight release binaries
+  (`cube particles animation raytracing demo walk plugin_demo editor`), the
+  `assets/` tree (logo, vendored models + textures **with their `CREDITS.md`
+  files**), `scenes/`, `README.md`, `CHANGELOG.md`, `LICENSE-APACHE` and
+  `LICENSE-MIT`.
+- **Locally:** `cargo build --workspace --release` then
+  `sh tools/package_release.sh <os-tag> [out-dir]` (`VERSION=` overrides the
+  version read from `Cargo.toml` `[workspace.package]`). The script fails
+  loudly if any binary is missing and prints the archive contents.
+
+**First-run caveat:** the release workflow has not executed on GitHub yet.
+It mirrors ci.yml's proven install steps (identical pinned action SHAs) and
+the locally verified packaging script, and the packaged layout is smoke-run
+locally — but watch the first tag run; treat a green manual
+`workflow_dispatch` rehearsal as the real proof.
+
+## What is NOT automated
+
+- **No crates.io publish** and **no automatic GitHub Release creation.** The
+  workflow holds `contents: read` and uploads artifacts only. Publishing —
+  creating the release and attaching the archives — stays a manual,
+  user-approved action.
+- **No Windows job** (see the matrix above).
+
+## How to cut a release
+
+1. Land the changes on `main` with `./verify.sh` green (21/21) at that tree.
+2. (Recommended first time) Run the *release* workflow manually via
+   `workflow_dispatch` and check both artifacts appear.
+3. Bump `[workspace.package] version` in `Cargo.toml` if this is a new
+   version, commit, and tag: `git tag v<version> && git push origin v<version>`.
+4. Watch the release workflow go green on both jobs; download the artifacts,
+   sanity-run `cube`/`demo` from the extracted archive.
+5. Create the GitHub Release **manually** from the tag and attach the two
+   archives. (Publishing is deliberately not part of the workflow.)
+
+## Assets and licences in the archive
+
+`assets/models/` and `assets/textures/` are vendored CC0/CC-BY packs; each
+ships its own `CREDITS.md`, which travels inside the archive untouched
+(`LICENSE-MIT` / `LICENSE-APACHE` cover the engine itself, dual-licensed at
+your option). One known limitation, recorded honestly: the demo's
+`landscape` preset resolves those packs through a **compile-time**
+`CARGO_MANIFEST_DIR` path (the checkout the binary was built in), so a
+packaged `demo` binary on a machine without that checkout cannot find them
+and exits 2 — the archive still carries `assets/` for completeness and for
+the other binaries/presets. The `wide` preset used for the release smoke
+runs is fully procedural and needs no vendored files. Fixing the
+manifest-dir resolution is engine/example code, out of scope for the
+packaging lane.
