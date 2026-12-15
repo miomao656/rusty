@@ -211,6 +211,18 @@ let restored_settings = Settings::from_ron(&settings_ron)?;
 For windowed apps, `settings::load_settings(path)` / `save_settings(path,
 &settings)` wrap the same RON in file I/O (the demo's `--settings PATH`).
 
+Which video rows do what (`Engine::apply_video_settings` is the live
+binding): `video.vsync`, `video.fullscreen` and `video.shadows` apply
+immediately — shadows flip `Renderer::shadows_enabled` (the shadow pass
+is skipped and `shade_lit` custom shaders lose the shadow term too).
+`video.msaa` is startup-only: pass
+`settings.video().map_or(4, |v| v.msaa)` to `Engine::new_with_msaa`
+(1/2/4 supported, everything else falls back to 4) when creating the
+engine; a menu change persists and applies on the next launch. The
+remaining video rows (`reflections`, `ssao`, `fxaa`, `dof`, `bloom`)
+are registry-only preferences — drive the post chain with quality
+presets (`Renderer::set_quality`) instead.
+
 ### Limits of this pattern (measured, not assumed)
 
 - **Kinematic bodies do not raise sensor events against fixed colliders.**
@@ -549,7 +561,10 @@ params at the draw's original slot, and the flag-off instance group.
   pieces. The chunk is the single source of truth: `scene.wgsl`,
   `scene_wind.wgsl` and this prelude all assemble from
   `shaders/scene_lighting.wgsl`, so a custom shader calling `shade_lit`
-  cannot drift from the standard material's math. The lit pattern for a
+  cannot drift from the standard material's math. The sun-shadow term
+  follows the renderer's runtime toggle (`Renderer::shadows_enabled`,
+  the camera block's `shadows_on` flag): off means no shadow
+  contribution for custom and standard materials alike. The lit pattern for a
   plain (untextured) material:
 
   ```wgsl

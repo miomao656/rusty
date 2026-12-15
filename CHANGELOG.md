@@ -7,6 +7,37 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **VID-SHADOW-MSAA: `video.shadows` is a live runtime toggle and
+  `video.msaa` applies at startup** — `Renderer::shadows_enabled`
+  (default on) skips the shadow pass and uploads `shadows_on = 0` in
+  the camera block (the former WGSL `pad3` slot, renamed in place;
+  the block stays 336 B), so `shadow_attenuation` returns 1.0 before
+  sampling — a shadows-off frame is exactly the no-caster frame, and
+  custom `shade_lit` shaders inherit the toggle through the same flag
+  (the mesh shader's duplicated chunk mirrors it). `Engine::apply_video_settings`
+  now drives `video.shadows`; the demo's menu applies it live
+  (windowed), and its evidence/overlay lines read `shadows=ortho(WxH,on|off)`.
+  MSAA: `Engine::new_with_msaa` / `Gpu::new_with_msaa` take the sample
+  count at creation (1/2/4; anything else, including 8x, falls back to
+  4 with a log line — 8x is not attempted). At 1 sample the scene pass
+  renders directly into the single-sample colour/velocity targets (no
+  resolve); 2x is capability-gated on
+  `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` plus per-format 2x support
+  (the spec guarantees only 1x/4x), degrading to 4 where unsupported
+  instead of failing pipeline creation. The demo creates its windowed
+  engine with the loaded settings' `video.msaa`, so the menu row takes
+  effect on the next launch — honestly startup-only, no fake runtime
+  switch. The remaining post rows (`video.reflections`, `video.ssao`,
+  `video.fxaa`, `video.dof`, `video.bloom`) stay registry-only; the
+  demo's `--quality` presets drive the post chain. Tests
+  `coverage_video_rows` 8 + 1 demo unit: shadow quadrant 213.66
+  (cast) vs 216.40 (plain / shadows-off, byte-identical), custom-lit
+  toggle inherited, camera layout pinned at 336 B with `shadows_on`
+  at offset 260, MSAA 1x/2x differ from 4x only at edges (32/29 of
+  6144 px, mean ≤0.20), 4x ≡ `Engine::new` byte-for-byte, invalid
+  counts fall back to 4. Defaults unchanged: all 14 baseline BMPs
+  cmp-identical.
+
 - **A2-lighting: custom shader materials can use the engine's real
   lighting** — the scene lighting now lives in one shared WGSL chunk,
   `crates/rusty/src/render/shaders/scene_lighting.wgsl` (17 shader modules

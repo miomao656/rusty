@@ -29,6 +29,13 @@
 //! an app that wants transparent draws not to cast must keep them out of
 //! `shadow_draws`. Fragments outside the fitted box take the unshadowed
 //! path in the shader — the right answer for geometry that cannot cast.
+//! At runtime [`Renderer::shadows_enabled`] skips the shadow pass and
+//! uploads `shadows_on = 0` in the camera block, so `shadow_attenuation`
+//! returns 1.0 before sampling (custom `shade_lit` shaders inherit this);
+//! a shadows-off frame is exactly the no-caster frame. The MSAA sample
+//! count is fixed at renderer creation (see `backend::Gpu`): at 1 sample
+//! the scene pass renders directly into the single-sample targets instead
+//! of resolving.
 //!
 //! Draw order and transparency: the scene pass partitions the view's draws
 //! into opaque and transparent ([`is_transparent`]) sets. Opaque draws render
@@ -536,7 +543,19 @@ pub struct CameraUniform {
     pub sun_dir: [f32; 4],
     pub fog: [f32; 4],
     pub time_res: [f32; 4],
-    pub light_count: [u32; 4],
+    /// Point-light count for the forward loop (the WGSL `light_count`).
+    pub light_count: u32,
+    /// The runtime shadow toggle: 1 = the shadow map is sampled, 0 = no
+    /// shadow contribution (the WGSL `shadows_on`; formerly the `pad3`
+    /// slot, renamed in place — the block stays 336 B). Driven by
+    /// [`Renderer::shadows_enabled`]; with it on, `shadow_attenuation`
+    /// returns 1.0 immediately, so a shadows-off frame is exactly the
+    /// no-caster frame.
+    pub shadows_on: u32,
+    /// Padding to the WGSL mirror (`pad3b`/`pad3c`).
+    pub pad3b: u32,
+    /// Padding to the WGSL mirror (`pad3b`/`pad3c`).
+    pub pad3c: u32,
     /// The previous frame's (jittered) view-projection; the velocity
     /// output reprojects through it, so the motion vector carries camera
     /// motion and the per-draw translation delta alike.
@@ -1442,6 +1461,16 @@ pub struct Renderer {
     /// The shadow map's edge length in pixels. Fixed at 2048 unless a preset
     /// shrinks it ([`QualityPreset::apply`]).
     shadow_size: u32,
+    /// Whether the directional shadow map affects the frame. On (the
+    /// default) the shadow pass draws `SceneView::shadow_draws` and the
+    /// scene shaders sample the map. Off skips the shadow pass entirely
+    /// and uploads `shadows_on = 0` in the camera block, so
+    /// `shadow_attenuation` returns 1.0 before sampling: the frame is
+    /// exactly the no-caster frame, at any moment — no pass rebuilds, no
+    /// stale-map hazard (the map is simply never read). Custom shaders
+    /// calling `shade_lit` inherit the toggle through the same flag.
+    /// `Engine::apply_video_settings` drives this from `video.shadows`.
+    pub shadows_enabled: bool,
     /// The offscreen colour target, in the swapchain format. Created lazily by
     /// `ensure_offscreen` so the offscreen path matches the composite pass.
     pub offscreen: Option<wgpu::Texture>,
@@ -3540,6 +3569,7 @@ impl Renderer {
             dynamic_res: DynamicRes::default(),
             quality: QualityPreset::default(),
             shadow_size,
+            shadows_enabled: true,
             offscreen: None,
             offscreen_view_cached: None,
             post_layout,
@@ -5342,7 +5372,10 @@ impl Renderer {
                 self.internal_size.height as f32,
                 0.0,
             ],
-            light_count: [view.lights.len().min(MAX_LIGHTS) as u32, 0, 0, 0],
+            light_count: view.lights.len().min(MAX_LIGHTS) as u32,
+            shadows_on: if self.shadows_enabled { 1 } else { 0 },
+            pad3b: 0,
+            pad3c: 0,
             prev_view_proj: prev_vp.m,
         };
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera_uniform));
@@ -5695,7 +5728,10 @@ impl Renderer {
         }
 
         // ---- pass 1: shadow map -------------------------------------------
-        {
+        // Skipped outright when shadows are off: the camera block already
+        // carries `shadows_on = 0`, so nothing reads the map this frame
+        // and its (now stale) contents cannot leak into the image.
+        if self.shadows_enabled {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("shadow pass"),
@@ -6036,15 +6072,32 @@ impl Renderer {
             // discarded at the end — the post chain reads the single-sample
             // depth resolve instead, and TAA reprojects through the velocity
             // buffer, so nothing reads the MSAA depth.
+            //
+            // At a sample count of 1 there is no multisampled attachment to
+            // resolve from (wgpu rejects a resolve target on a single-sample
+            // view), so the pass renders directly into the single-sample
+            // colour/velocity targets with no resolve. The MSAA textures
+            // still exist (created at sample count 1) but stay unused; every
+            // pipeline was already built with `count = gpu.msaa_samples`, so
+            // the scene/sky pipelines match either way.
+            let multisampled = self.gpu.msaa_samples > 1;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene pass"),
                 color_attachments: &[
                     Some(wgpu::RenderPassColorAttachment {
-                        view: &self.msaa_view,
+                        view: if multisampled {
+                            &self.msaa_view
+                        } else {
+                            &self.scene_view
+                        },
                         depth_slice: None,
                         // Resolving here is what turns the multisampled scene into
                         // the HDR target the post chain reads.
-                        resolve_target: Some(&self.scene_view),
+                        resolve_target: if multisampled {
+                            Some(&self.scene_view)
+                        } else {
+                            None
+                        },
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color {
                                 r: 0.0,
@@ -6056,14 +6109,24 @@ impl Renderer {
                         },
                     }),
                     Some(wgpu::RenderPassColorAttachment {
-                        view: &self.msaa_velocity_view,
+                        view: if multisampled {
+                            &self.msaa_velocity_view
+                        } else {
+                            &self.velocity_view
+                        },
                         depth_slice: None,
                         // The velocity buffer resolves alongside the colour:
                         // the clear zeroes it, and every covered pixel writes
                         // its screen-space motion vector (the sky writes
                         // zero). Always written — the colour path never reads
                         // it, so a TAA-off frame is pixel-identical either way.
-                        resolve_target: Some(&self.velocity_view),
+                        // (At one sample the pass writes it directly, as
+                        // with the colour attachment above.)
+                        resolve_target: if multisampled {
+                            Some(&self.velocity_view)
+                        } else {
+                            None
+                        },
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                             store: wgpu::StoreOp::Store,
@@ -7094,7 +7157,8 @@ mod tests {
     #[test]
     fn uniform_blocks_match_their_wgsl_layout() {
         // Each block must be a multiple of 16 bytes and match the field count.
-        // Three mat4s + camera/sun/fog/time_res + light_count + prev_view_proj.
+        // Three mat4s + camera/sun/fog/time_res + light_count/shadows_on/
+        // pad3b/pad3c + prev_view_proj.
         assert_eq!(std::mem::size_of::<CameraUniform>(), 336);
         assert_eq!(std::mem::size_of::<LightBlockUniform>(), 64 + 16 * 32);
         // tint vec4 + roughness/metallic/emissive/alpha + splat_flag +

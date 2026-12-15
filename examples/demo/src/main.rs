@@ -3150,10 +3150,15 @@ fn draw_overlay_commands(cmds: &mut OverlayCmds, engine: &Engine, demo: &Demo) {
         cmds,
         y,
         &format!(
-            "reflections={} shadows=ortho {}x{} single_map (overlay diag)",
+            "reflections={} shadows=ortho {}x{} {} single_map (overlay diag)",
             demo.reflection_path,
             engine.renderer.shadow_size(),
             engine.renderer.shadow_size(),
+            if engine.renderer.shadows_enabled {
+                "on"
+            } else {
+                "off"
+            },
         ),
     );
     y = line(
@@ -3207,11 +3212,15 @@ fn print_capabilities(engine: &Engine) {
 
 /// `shadow_size` is the renderer's live shadow map edge — a quality preset
 /// can shrink it, so the evidence names the map the shadows actually come
-/// from, not a constant.
-fn print_paths(demo: &Demo, shadow_size: u32) {
+/// from, not a constant. `shadows_on` is the renderer's live toggle
+/// (`video.shadows`): with it off the map exists but no frame samples it.
+fn print_paths(demo: &Demo, shadow_size: u32, shadows_on: bool) {
     println!(
-        "demo: reflections={} shadows=ortho({}x{})",
-        demo.reflection_path, shadow_size, shadow_size,
+        "demo: reflections={} shadows=ortho({}x{},{})",
+        demo.reflection_path,
+        shadow_size,
+        shadow_size,
+        if shadows_on { "on" } else { "off" },
     );
 }
 
@@ -3295,11 +3304,16 @@ fn print_evidence(
     // overlay reads).
     let embers = demo.embers_alive();
     println!(
-        "demo: {tag}={}s reflections={} shadows=ortho({}x{}) particles={} embers={} dust={} anim=banner {} skinning={} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} light_grid={} light_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
+        "demo: {tag}={}s reflections={} shadows=ortho({}x{},{}) particles={} embers={} dust={} anim=banner {} skinning={} blend={:.3} physics bodies={} colliders={} meshlets={} meshlets_visible={} light_grid={} light_marked={} light_pairs={} frames={} sim={:.2}s avg={avg_ms:.3}ms worst={worst_ms:.3}ms post={}",
         sim_time,
         demo.reflection_path,
         shadow_size,
         shadow_size,
+        if renderer.shadows_enabled {
+            "on"
+        } else {
+            "off"
+        },
         demo.particle_path,
         embers,
         demo.last_dust,
@@ -3467,7 +3481,11 @@ fn run_offscreen(args: &Args) {
     }
     print_scene_nodes(&engine, args);
     print_capabilities(&engine);
-    print_paths(&demo, engine.renderer.shadow_size());
+    print_paths(
+        &demo,
+        engine.renderer.shadow_size(),
+        engine.renderer.shadows_enabled,
+    );
 
     let state = Arc::new(Mutex::new(demo));
     engine
@@ -3618,6 +3636,17 @@ fn apply_audio_volume(settings: &Settings, engine: &mut Engine) {
     if let Some(SettingValue::Float(volume)) = settings.registry.get("audio.volume") {
         engine.audio.set_volume(volume);
     }
+}
+
+/// The MSAA sample count the windowed engine is created with: the
+/// `video.msaa` row from the loaded settings (4 when the registry has no
+/// video page). MSAA is fixed at engine creation
+/// ([`Engine::new_with_msaa`]) — the engine validates the count (1/2/4,
+/// anything else falls back to 4), so a menu change to `video.msaa`
+/// persists to the settings file and takes effect on the next launch,
+/// never mid-run.
+fn engine_msaa(settings: &Settings) -> u32 {
+    settings.video().map_or(4, |v| v.msaa)
 }
 
 /// The windowed app's starting settings: the `--settings` file when one was
@@ -3786,9 +3815,13 @@ impl App {
                     apply_audio_volume(&self.settings, engine);
                 }
                 // `video.vsync`/`video.fullscreen` reach the engine's window
-                // policy, windowed only: an offscreen adjust must not change
+                // policy and `video.shadows` the renderer's shadow toggle,
+                // windowed only: an offscreen adjust must not change
                 // engine state (or the evidence), only the registry value.
-                if matches!(key, "video.vsync" | "video.fullscreen") {
+                // `video.msaa` is not here on purpose: the sample count is
+                // fixed at engine creation, so the row change persists and
+                // takes effect on the next launch.
+                if matches!(key, "video.vsync" | "video.fullscreen" | "video.shadows") {
                     let windowed = self
                         .engine
                         .as_ref()
@@ -4090,13 +4123,16 @@ impl ApplicationHandler for App {
             .create_window(WindowAttributes::default().with_title(NAME))
             .unwrap_or_else(|e| fail(&format!("window: {e}")));
         let display = el.owned_display_handle();
-        let mut engine = Engine::new(
+        // MSAA is a startup choice: the loaded settings' `video.msaa`
+        // row picks the sample count this engine is created with.
+        let mut engine = Engine::new_with_msaa(
             Some(window),
             Some(display),
             self.args.width,
             self.args.height,
             STEP,
             2,
+            engine_msaa(&self.settings),
         );
         let size = engine.window.as_ref().map_or(
             winit::dpi::PhysicalSize::new(self.args.width, self.args.height),
@@ -4105,7 +4141,9 @@ impl ApplicationHandler for App {
         engine.resize(size.width.max(1), size.height.max(1));
         // The menu's master-volume row applies from the first frame.
         apply_audio_volume(&self.settings, &mut engine);
-        // The menu's vsync/fullscreen rows apply from the first frame too.
+        // The menu's vsync/fullscreen/shadows rows apply from the first
+        // frame too (shadows off means the first frame already skips the
+        // shadow pass).
         engine.apply_video_settings(&self.settings);
         let demo = Demo::new(&mut engine, &self.args);
         apply_preset(&mut engine, self.preset);
@@ -4124,7 +4162,11 @@ impl ApplicationHandler for App {
             .world
             .schedule_system("demo", vec![], demo_system(Arc::clone(&state)));
         print_capabilities(&engine);
-        print_paths(&state.lock().unwrap(), engine.renderer.shadow_size());
+        print_paths(
+            &state.lock().unwrap(),
+            engine.renderer.shadow_size(),
+            engine.renderer.shadows_enabled,
+        );
         self.engine = Some(engine);
         self.state = Some(state);
         self.overlay = Some(overlay);
@@ -4796,6 +4838,115 @@ mod tests {
             "the gpu mirror and the renderer's gpu disagree on the mode"
         );
         assert!(engine.fullscreen, "fullscreen state was not tracked");
+    }
+
+    /// The shadows row is live and the msaa row is startup-only:
+    /// `adjust_setting` + `apply_video_settings` (the windowed wiring)
+    /// lands `video.shadows=false` on `renderer.shadows_enabled`, while
+    /// a `video.msaa` change is only read by `engine_msaa` at engine
+    /// creation — applying settings never moves the running engine's
+    /// sample count.
+    #[test]
+    fn video_shadows_row_reaches_renderer_and_msaa_stays_startup_only() {
+        let engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
+        let mut app = App {
+            engine: Some(engine),
+            state: None,
+            overlay: None,
+            args: Args {
+                offscreen: true,
+                frames: 1,
+                width: 320,
+                height: 240,
+                screenshot: None,
+                seed: 0,
+                preset: Preset::Wide,
+                no_post: false,
+                save_scene: None,
+                load_scene: None,
+                quality: None,
+                fps: false,
+                settings: None,
+                frames_given: false,
+            },
+            sim_time: 0.0,
+            next_evidence: 1.0,
+            frames: 0,
+            total_ms: 0.0,
+            worst_ms: 0.0,
+            paused: false,
+            grid_on: false,
+            overlay_on: true,
+            preset: Preset::Wide,
+            orbit_yaw: 0.0,
+            orbit_pitch: 0.0,
+            orbit_dist: 2000.0,
+            orbit_target: Vec3::ZERO,
+            want_yaw: 0.0,
+            want_pitch: 0.0,
+            want_dist: 2000.0,
+            want_target: Vec3::ZERO,
+            captured: false,
+            menu_open: false,
+            quit: false,
+            settings: Settings::default(),
+            settings_error_reported: false,
+            menu_page: MenuPage::Main,
+            mode: fps::Mode::default(),
+            fps_state: None,
+        };
+        // `engine_msaa` reads the row the windowed constructor will use:
+        // the default (4x), then 8 after one Choice step up from 4x.
+        assert_eq!(engine_msaa(&app.settings), 4);
+        app.adjust_setting(
+            "video.msaa",
+            &Control::Choice {
+                options: &["off", "2x", "4x", "8x"],
+            },
+            1.0,
+        );
+        assert_eq!(engine_msaa(&app.settings), 8);
+        // The running engine does not follow: startup-only, by design.
+        let engine = app.engine.as_ref().expect("engine present");
+        assert_eq!(
+            (engine.gpu.msaa_samples, engine.renderer.gpu.msaa_samples),
+            (4, 4),
+            "a video.msaa menu change moved the running engine"
+        );
+        // Shadows: the offscreen adjust flips the registry only (the
+        // windowed guard, same as vsync/fullscreen)...
+        app.adjust_setting("video.shadows", &Control::Toggle, 1.0);
+        assert_eq!(
+            app.settings.registry.get("video.shadows"),
+            Some(SettingValue::Bool(false))
+        );
+        assert!(
+            app.engine
+                .as_ref()
+                .expect("engine present")
+                .renderer
+                .shadows_enabled,
+            "an offscreen adjust reached the renderer"
+        );
+        // ...and the windowed wiring lands it on the renderer.
+        app.engine
+            .as_mut()
+            .expect("engine present")
+            .apply_video_settings(&app.settings);
+        assert!(
+            !app.engine
+                .as_ref()
+                .expect("engine present")
+                .renderer
+                .shadows_enabled,
+            "apply_video_settings did not land video.shadows=false"
+        );
+        // No video page at all: the startup mapping still defaults to 4.
+        let bare = Settings {
+            registry: rusty::settings::SettingsRegistry::new(),
+            ..Settings::default()
+        };
+        assert_eq!(engine_msaa(&bare), 4);
     }
 
     /// `initial_settings` is the windowed startup seam: no path and a

@@ -362,7 +362,8 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   degradations documented.
 - A10+B10 engine profiler + window policy (`6f1e1f8`) — `Engine.profiler`,
   `set_vsync`/`set_fullscreen`/`set_cursor_captured`/`apply_video_settings`;
-  `video.msaa` remains registry-only (renderer MSAA fixed at 4×).
+  `video.msaa` was registry-only at the time (later applied at startup by
+  VID-SHADOW-MSAA; 1/2/4, 2x capability-gated, 8x falls back to 4).
 - B7 terrain collider helper (round 4) — `Heightfield::collider_strips`/
   `collider_trimesh`, `RapierWorld::add_trimesh`, `Shape::Trimesh` in
   `add_static`, `Engine::add_trimesh`; demo FPS terrain builds from the exact
@@ -416,6 +417,17 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   depth/SSAO/shadow stay aligned); lighting comes from the shared
   `shade_lit` helper (A2-lighting); `docs/recipes.md` Recipe 4; plugin_demo
   renders `tint_stripes` (intentional plugin_demo.bmp change).
+- VID-SHADOW-MSAA — `Renderer::shadows_enabled` (default true) with a
+  `shadows_on` camera-uniform flag (WGSL `pad3` renamed; block stays 336 B),
+  `shadow_attenuation` early-out and a skipped shadow pass when off; custom
+  `shade_lit` and the mesh-path shader inherit the flag. `Gpu::new_with_msaa`/
+  `Engine::new_with_msaa` make MSAA configurable 1/2/4 at engine creation
+  (2x only where `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` and the formats
+  advertise `MULTISAMPLE_X2`, else degrades to 4; 8x never attempted; 1x
+  renders directly into the resolve targets). `apply_video_settings` maps
+  `video.shadows`; the demo creates its windowed engine from `settings.video().msaa`
+  (menu changes take effect next launch) and its evidence prints
+  `shadows=ortho(WxH,on|off)`.
 - A2-lighting shared lighting chunk — `shaders/scene_lighting.wgsl` (group(0)
   interface + `shadow_attenuation`/`fog_amount`/`screen_uv`/`shade_lit`,
   prepended to scene.wgsl, scene_wind.wgsl and `custom_shader::PRELUDE`);
@@ -475,9 +487,12 @@ compute features now have frame paths; the demo's embers and banners draw
 through them on compute-capable devices (CPU fallbacks documented). Optional
 future lanes: switching walk/animation to the skinned draw path (deliberately
 CPU references today); shadow cascades and point-light shadows (the current
-ceiling is documented in A6 above); runtime `video.msaa`; A2 follow-ups
-(custom-shader wind/instancing, custom material texture bindings beyond the
-documented group-1 slots); a first real tag run of `release.yml` on GitHub.
+ceiling is documented in A6 above); wiring the registry-only post rows
+(reflections/ssao/fxaa/dof/bloom/exposure/vignette — the demo's `--quality`
+presets drive the post chain today) or dropping them from the menu; A2
+follow-ups (custom-shader wind/instancing, custom material texture bindings
+beyond the documented group-1 slots); a first real tag run of `release.yml` on
+GitHub.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):
@@ -490,7 +505,14 @@ lanes, follow-ups if they matter):
   indirect records for the opaque phase (pixel-identical, culling saving
   lost); transparent wind loses sway; instanced transparent draws stay
   unsorted; `is_transparent` cannot see albedo-texture alpha.
-- `video.msaa` stays registry-only (renderer MSAA is fixed at 4x).
+- The post rows (`video.reflections`, `video.ssao`, `video.fxaa`, `video.dof`,
+  `video.bloom`, `video.exposure`, `video.vignette`) remain registry-only: the
+  demo's `--quality` presets drive the post chain directly, and wiring the
+  rows would override that tuned look. Recorded as an open honesty gap
+  (either wire with preset precedence or drop the rows from the menu).
+- `video.msaa` applies at startup only (MSAA is fixed for the engine's
+  lifetime; menu changes take effect on the next launch). 8x is not attempted
+  (falls back to 4); 2x requires adapter support, else 4.
 - World snapshots cover ECS components + parent links only; scene graph and
   physics bindings are re-bound by the app after load.
 - wgpu bind-group layouts: a `MESH` stage visibility requires the device to

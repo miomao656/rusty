@@ -34,8 +34,10 @@ back-to-front transparent; cull indirect bypassed on transparent frames,
 transparent draws skipped in the depth pre-pass), A10+B10 engine-owned profiler
 (`Engine.profiler`, `frame`/`simulate`/`render` scopes) + window policy
 (`set_vsync`/`set_fullscreen`/`set_cursor_captured`, `apply_video_settings`
-wires `video.vsync`/`video.fullscreen`; `video.msaa` stays registry-only —
-MSAA is fixed at 4x), B7 terrain collider helper (`Heightfield::collider_strips`/
+wires `video.vsync`/`video.fullscreen`; later VID-SHADOW-MSAA made
+`video.shadows` live through `Renderer::shadows_enabled` and `video.msaa`
+apply at startup via `Engine::new_with_msaa` — 1/2/4 supported, 2x
+capability-gated, 8x never attempted and falls back to 4), B7 terrain collider helper (`Heightfield::collider_strips`/
 `collider_trimesh`, `RapierWorld::add_trimesh` + `Shape::Trimesh` in
 `add_static`, `Engine::add_trimesh`; demo FPS terrain uses it), A5b ECS world
 snapshot (`World::to_ron`/`from_ron`/`from_ron_with`, `register_component`,
@@ -101,12 +103,23 @@ settings-derived `ember_bounds`, GPU alive readback only on the evidence
 cadence; dust field and the non-compute fallback stay CPU bucket meshes;
 evidence `particles=gpu|cpu`) — four courtyard demo BMPs shifted in the ember
 plumes only (2339/2339/3312/446 px, max Δ ≤68, deterministic; pool, landscape
-and the 8 non-demo BMPs identical) — plus the earlier open-cards
+and the 8 non-demo BMPs identical) — VID-SHADOW-MSAA `video.shadows` toggle (`Renderer::shadows_enabled`, the
+camera uniform's `shadows_on` flag in `scene_lighting.wgsl`/`mesh.wgsl`,
+`shadow_attenuation` early-out, shadow pass skipped when off; custom
+`shade_lit` inherits it) and startup MSAA (`Gpu::new_with_msaa`/
+`Engine::new_with_msaa`; 1/2/4 supported, 2x only where the adapter
+advertises `MULTISAMPLE_X2` for the HDR/depth formats else degrades to 4, 8x
+never attempted; scene pass renders directly into the resolve targets at
+1x; `video.msaa` applies at startup, menu changes take effect next launch);
+demo evidence now `shadows=ortho(WxH,on|off)`; the post rows
+(reflections/ssao/fxaa/dof/bloom/exposure/vignette) remain registry-only —
+the demo's `--quality` presets drive the post chain — recorded honestly —
+plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
 `./verify.sh` → **21/21 PASS** (rusty line coverage 96.36%, editor 95.14%,
-1293 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+1302 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -327,14 +340,15 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1293 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1302 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,
   `coverage_recipes`, `coverage_asset_async`, `coverage_material_library`,
   `coverage_custom_shader`, `coverage_custom_shader_lit`,
-  `coverage_gpu_skinning_draw`, `coverage_gpu_particles_draw` and the
-  compute/cull/lighting/scaling/asset/gltf/offscreen/vegetation files; the platform entry lives in `crates/rusty/src/platform.rs` (lib
+  `coverage_gpu_skinning_draw`, `coverage_gpu_particles_draw`,
+  `coverage_video_rows` and the compute/cull/lighting/scaling/asset/gltf/
+  offscreen/vegetation files; the platform entry lives in `crates/rusty/src/platform.rs` (lib
   unit test for the error wording); editor 189 (+ `offscreen_determinism` +
   `draw_model`); examples cover walk, demo, plugin_demo and the rest. Gate
   tests assert the implemented/unimplemented feature lists
@@ -382,8 +396,11 @@ degrades to empty on a bad/foreign blob). Serialize with
   layout; Android/Adreno panicked at renderer creation until
   `velocity_layout_visibility` gated it on `device.features()`). Gate any
   stage visibility on the feature, not on the adapter capability.
-- MSAA is hardcoded to 4 samples (`backend.rs:160`), shadow map 2048²,
-  `MAX_COC = 6.0` — deliberate, keep-small-for-test-frames values.
+- MSAA defaults to 4 samples (`Engine::new`) and is configurable 1/2/4 at
+  engine creation (`Gpu::new_with_msaa`/`Engine::new_with_msaa`; 2x is gated
+  on `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` + the formats' `MULTISAMPLE_X2`
+  and degrades to 4, 8x is not attempted); shadow map 2048², `MAX_COC = 6.0`
+  — deliberate, keep-small-for-test-frames values.
 
 ## Backlog — where work comes from
 

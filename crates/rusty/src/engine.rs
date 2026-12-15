@@ -127,12 +127,54 @@ impl Engine {
         Self::with_pipeline_cache(window, display, width, height, step, threads, None)
     }
 
+    /// Build an engine with an explicit MSAA sample count.
+    ///
+    /// Supported counts are 1, 2 and 4; any other value (including 8)
+    /// falls back to 4 and is logged — 8x is not attempted, because not
+    /// every targeted backend/format advertises it as a renderable
+    /// multisampled attachment (see
+    /// [`crate::render::backend::supported_msaa_samples`]). The count is
+    /// fixed for the engine's lifetime: the renderer builds its pipelines
+    /// and targets from it at construction, so the `video.msaa` settings
+    /// row applies here, at startup, and a menu change takes effect on
+    /// the next launch — there is deliberately no runtime MSAA switch.
+    /// At 1 sample the scene pass renders directly into the
+    /// single-sample targets (no resolve); at 2 and 4 it resolves exactly
+    /// as [`Engine::new`] does. `Engine::new` is this constructor at 4.
+    pub fn new_with_msaa(
+        window: Option<winit::window::Window>,
+        display: Option<winit::event_loop::OwnedDisplayHandle>,
+        width: u32,
+        height: u32,
+        step: f32,
+        threads: usize,
+        msaa_samples: u32,
+    ) -> Engine {
+        let supported = crate::render::backend::supported_msaa_samples(msaa_samples);
+        let engine = Self::build(
+            window, display, width, height, step, threads, None, supported,
+        );
+        if supported != msaa_samples {
+            engine.log.warn(
+                format!(
+                    "msaa samples {msaa_samples} unsupported (supported: 1, 2, 4); \
+                     falling back to {supported}x"
+                ),
+                0.0,
+            );
+        }
+        engine
+    }
+
     /// Build an engine seeded with a serialized pipeline cache.
     ///
     /// `cache_data` must come from a previous [`Engine::pipeline_cache_data`]
     /// on a comparable driver; see [`Renderer::with_pipeline_cache`].
     /// Persist the extracted blob between runs to skip driver-side
-    /// compilation at startup.
+    /// compilation at startup. The MSAA sample count is the default 4;
+    /// use [`Engine::new_with_msaa`] to choose another (the two cannot be
+    /// combined — a restored cache is a startup optimization, not a
+    /// render-target-shape input).
     pub fn with_pipeline_cache(
         window: Option<winit::window::Window>,
         display: Option<winit::event_loop::OwnedDisplayHandle>,
@@ -142,7 +184,27 @@ impl Engine {
         threads: usize,
         cache_data: Option<&[u8]>,
     ) -> Engine {
-        let gpu = Gpu::new(window.as_ref(), display, width, height);
+        Self::build(window, display, width, height, step, threads, cache_data, 4)
+    }
+
+    /// The one construction path behind `new` / `new_with_msaa` /
+    /// `with_pipeline_cache`: builds the GPU at `msaa_samples` (already
+    /// validated by the caller-facing constructors) and everything else.
+    // The eight parameters are the public constructors' own (plus the
+    // sample count); bundling them into a struct for one private fn
+    // would only obscure the mirror.
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        window: Option<winit::window::Window>,
+        display: Option<winit::event_loop::OwnedDisplayHandle>,
+        width: u32,
+        height: u32,
+        step: f32,
+        threads: usize,
+        cache_data: Option<&[u8]>,
+        msaa_samples: u32,
+    ) -> Engine {
+        let gpu = Gpu::new_with_msaa(window.as_ref(), display, width, height, msaa_samples);
         let caps = Capabilities::from_gpu(&gpu);
         let caps_for_gate = caps.clone();
         let renderer = Renderer::with_pipeline_cache(gpu, 256, cache_data);
@@ -316,14 +378,20 @@ impl Engine {
     }
 
     /// Apply the registry's video rows that have a live engine binding:
-    /// `video.vsync` (the present mode, via `set_vsync`) and
-    /// `video.fullscreen` (via `set_fullscreen`). Everything else stays
-    /// registry-only today — notably `video.msaa`: the renderer's MSAA
-    /// sample count is fixed at 4x, so the menu row records a preference
-    /// nothing consumes yet (recorded follow-up). Missing or wrong-shaped
-    /// rows are ignored, never a panic. Headless, vsync still stores its
-    /// present mode and fullscreen still tracks state; only the window
-    /// call is skipped.
+    /// `video.vsync` (the present mode, via `set_vsync`),
+    /// `video.fullscreen` (via `set_fullscreen`) and `video.shadows`
+    /// (the renderer's runtime shadow toggle,
+    /// [`Renderer::shadows_enabled`]; custom `shade_lit` shaders inherit
+    /// it through the same camera-block flag). `video.msaa` is
+    /// deliberately NOT applied here: the sample count is fixed at engine
+    /// creation ([`Engine::new_with_msaa`]), so the menu row is a
+    /// startup preference that takes effect on the next launch. The
+    /// remaining post rows (`video.reflections`, `video.ssao`,
+    /// `video.fxaa`, `video.dof`, `video.bloom`) stay registry-only —
+    /// the demo's `--quality` presets drive the post chain. Missing or
+    /// wrong-shaped rows are ignored, never a panic. Headless, vsync
+    /// still stores its present mode, fullscreen still tracks state and
+    /// the shadow toggle still flips; only the window call is skipped.
     pub fn apply_video_settings(&mut self, settings: &crate::settings::Settings) {
         if let Some(crate::settings::SettingValue::Bool(on)) = settings.registry.get("video.vsync")
         {
@@ -333,6 +401,11 @@ impl Engine {
             settings.registry.get("video.fullscreen")
         {
             self.set_fullscreen(on);
+        }
+        if let Some(crate::settings::SettingValue::Bool(on)) =
+            settings.registry.get("video.shadows")
+        {
+            self.renderer.shadows_enabled = on;
         }
     }
 

@@ -30,7 +30,10 @@ struct Camera {
   resolution_y : f32,
   pad2 : f32,
   light_count : u32,
-  pad3 : u32,
+  // 1 = the shadow map is sampled, 0 = no shadow contribution at all
+  // (`Renderer::shadows_enabled`, uploaded once per frame with the camera
+  // block). Renamed from the former `pad3` slot; the layout is unchanged.
+  shadows_on : u32,
   pad3b : u32,
   pad3c : u32,
   // The previous frame's (jittered) view-projection: the velocity output
@@ -117,6 +120,13 @@ fn cluster_depth_to_slice(z : f32) -> u32 {
 }
 
 fn shadow_attenuation(light_uv : vec4<f32>, normal : vec3<f32>, world : vec3<f32>) -> f32 {
+  // The runtime shadow toggle: with shadows off the map is not sampled at
+  // all and every fragment is fully lit — exactly the no-caster result.
+  // With the flag on (the default) this branch never fires and the frame
+  // is pixel-identical to the pre-toggle shader.
+  if camera.shadows_on == 0u {
+    return 1.0;
+  }
   if light_uv.w <= 0.0 {
     return 1.0;
   }

@@ -88,6 +88,12 @@ pub struct CustomShader {
 /// stage's exact screen-space velocity formula, so TAA reprojection
 /// treats custom draws like scene draws).
 ///
+/// The chunk's `shadow_attenuation` honours the renderer's runtime
+/// shadow toggle (`Renderer::shadows_enabled`, uploaded as the camera
+/// block's `shadows_on` flag): with shadows off, a `shade_lit` custom
+/// draw receives no shadow contribution, exactly like a standard
+/// material.
+///
 /// Append `@vertex fn vs_main(@builtin(instance_index) inst: u32, input:
 /// VertexInput) -> VertexOutput` and `@fragment fn fs_main(input:
 /// VertexOutput) -> FragmentOutput` definitions of your own; do not

@@ -91,6 +91,10 @@ pub struct Gpu {
     pub surface_format: wgpu::TextureFormat,
     pub depth_format: wgpu::TextureFormat,
     pub size: wgpu::Extent3d,
+    /// The MSAA sample count fixed at construction (1, 2 or 4; see
+    /// [`supported_msaa_samples`]). The renderer threads it through every
+    /// pipeline and target; at 1 the scene pass renders directly into
+    /// the single-sample targets (no resolve).
     pub msaa_samples: u32,
     /// Swapchain present mode (the vsync policy): `Fifo` by default — frames
     /// cap at the display refresh. Set it through
@@ -100,16 +104,88 @@ pub struct Gpu {
     pub present_mode: wgpu::PresentMode,
 }
 
+/// The MSAA sample counts the renderer can build attachments for: 1 (off),
+/// 2 and 4. Anything else — including 8, which not every targeted
+/// backend/format advertises as a renderable multisampled attachment —
+/// falls back to 4 rather than failing construction (the engine degrades,
+/// it does not panic). This is the single validation site:
+/// [`Gpu::new_with_msaa`] applies it, and `Engine::new_with_msaa` uses it
+/// to decide when to log the fallback.
+#[must_use]
+pub fn supported_msaa_samples(samples: u32) -> u32 {
+    match samples {
+        1 | 2 | 4 => samples,
+        _ => 4,
+    }
+}
+
+/// The sample count this adapter/device will actually build: the
+/// statically supported count ([`supported_msaa_samples`]), except that
+/// 2x additionally requires the device to have requested
+/// `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` (see `Gpu::new_with_msaa`)
+/// and every format the renderer multisamples — `Rgba16Float` (scene),
+/// `Rg16Float` (velocity) and `Depth32Float` (depth) — to advertise 2x.
+/// 1x and 4x are spec-guaranteed for those formats, so they pass
+/// unconditionally. A 2x request that cannot be honoured degrades to 4
+/// (logged on stderr, like the surface failures) rather than letting
+/// pipeline creation panic on a validation error.
+fn effective_msaa_samples(
+    adapter: &wgpu::Adapter,
+    device_features: wgpu::Features,
+    requested: u32,
+) -> u32 {
+    let wanted = supported_msaa_samples(requested);
+    if wanted != 2 {
+        return wanted;
+    }
+    let specific =
+        device_features.contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
+    let x2 = |format: wgpu::TextureFormat| {
+        adapter
+            .get_texture_format_features(format)
+            .flags
+            .contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X2)
+    };
+    if specific
+        && x2(wgpu::TextureFormat::Rgba16Float)
+        && x2(wgpu::TextureFormat::Rg16Float)
+        && x2(wgpu::TextureFormat::Depth32Float)
+    {
+        2
+    } else {
+        eprintln!("quake3rs: 2x MSAA unsupported by this adapter; falling back to 4x");
+        4
+    }
+}
+
 impl Gpu {
-    /// Create the backend. With `window` it makes a presentable surface; with
-    /// `None` it renders offscreen, which is what the bench mode uses.
-    /// `display` is the winit owned display handle, which wgpu needs in order
-    /// to create a surface on some platforms.
+    /// Create the backend at the default 4x MSAA. With `window` it makes a
+    /// presentable surface; with `None` it renders offscreen, which is what
+    /// the bench mode uses. `display` is the winit owned display handle,
+    /// which wgpu needs in order to create a surface on some platforms.
+    /// Equivalent to [`Gpu::new_with_msaa`] with 4 samples.
     pub fn new(
         window: Option<&winit::window::Window>,
         display: Option<winit::event_loop::OwnedDisplayHandle>,
         width: u32,
         height: u32,
+    ) -> Gpu {
+        Self::new_with_msaa(window, display, width, height, 4)
+    }
+
+    /// Create the backend with an explicit MSAA sample count.
+    ///
+    /// The count is fixed for the backend's lifetime: the renderer builds
+    /// its pipelines and targets from `msaa_samples` at construction, so
+    /// changing it later would mean rebuilding the renderer — there is no
+    /// runtime MSAA switch. Supported counts are 1, 2 and 4 (see
+    /// [`supported_msaa_samples`]); any other value falls back to 4.
+    pub fn new_with_msaa(
+        window: Option<&winit::window::Window>,
+        display: Option<winit::event_loop::OwnedDisplayHandle>,
+        width: u32,
+        height: u32,
+        msaa_samples: u32,
     ) -> Gpu {
         let mut descriptor = match display {
             Some(d) => wgpu::InstanceDescriptor::new_with_display_handle(Box::new(d)),
@@ -139,6 +215,23 @@ impl Gpu {
         }
         if adapter.features().contains(wgpu::Features::SHADER_INT64) {
             features |= wgpu::Features::SHADER_INT64;
+        }
+        // Adapter-specific texture format features: the WebGPU spec only
+        // guarantees 1x/4x MSAA for every format, so a 2x MSAA attachment
+        // (the `video.msaa` 2x choice) validates only where the adapter
+        // advertises 2x for the format AND this feature is requested —
+        // the Metal adapter supports Rgba16Float [1, 2, 4] with it
+        // (without it, pipeline creation at 2 samples is a validation
+        // error). Requested additively like the others; where it is not
+        // offered, `effective_msaa_samples` keeps 2x off (falls back to
+        // 4) instead of letting the renderer build an invalid pipeline.
+        // The feature only widens format validation — no 1x/4x frame
+        // changes.
+        if adapter
+            .features()
+            .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+        {
+            features |= wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
         }
         if adapter
             .features()
@@ -279,6 +372,8 @@ impl Gpu {
             depth_or_array_layers: 1,
         };
 
+        let effective_samples = effective_msaa_samples(&adapter, features, msaa_samples);
+
         Gpu {
             instance,
             adapter,
@@ -288,7 +383,7 @@ impl Gpu {
             surface_format,
             depth_format,
             size,
-            msaa_samples: 4,
+            msaa_samples: effective_samples,
             present_mode: wgpu::PresentMode::Fifo,
         }
     }

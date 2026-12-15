@@ -337,11 +337,15 @@ impl SettingsGroup for AudioGroup {
     }
 }
 
-/// Video settings. Only `vsync` and `fullscreen` are applied live today
-/// (`Engine::apply_video_settings` drives the swapchain present mode and
-/// the window's fullscreen state); the remaining rows are registry-only
-/// preferences — including `msaa`, because the renderer's sample count is
-/// fixed at 4x and nothing consumes the row yet.
+/// Video settings. `vsync`, `fullscreen` and `shadows` are applied live
+/// (`Engine::apply_video_settings` drives the swapchain present mode, the
+/// window's fullscreen state and the renderer's shadow toggle).
+/// `msaa` is a startup preference: the sample count is fixed at engine
+/// creation (`Engine::new_with_msaa`), so changing the row takes effect
+/// on the next launch. The remaining post rows (`reflections`,
+/// `ambient_occlusion`, `antialiasing`, `depth_of_field`, `bloom`) are
+/// registry-only preferences — the demo's `--quality` presets drive the
+/// post chain, not these rows.
 #[derive(Clone, Debug)]
 pub struct VideoGroup {
     /// Window width in pixels.
@@ -352,10 +356,14 @@ pub struct VideoGroup {
     pub fullscreen: bool,
     /// Cap frames to the display refresh rate.
     pub vsync: bool,
-    /// MSAA sample count; 1 disables it. Registry-only today: the renderer
-    /// runs at a fixed 4x, so this row records a preference nothing applies.
+    /// MSAA sample count; 1 disables it. Startup-only: consumed when the
+    /// engine is created (`Engine::new_with_msaa` supports 1/2/4; any
+    /// other value, including this row's 8x option, falls back to 4), so
+    /// a menu change takes effect on the next launch.
     pub msaa: u32,
-    /// Draw shadows.
+    /// Draw shadows. Live: applied through `Engine::apply_video_settings`
+    /// to the renderer's `shadows_enabled` toggle, so flipping the row
+    /// takes effect on the next frame.
     pub shadows: bool,
     /// Screen-space reflections, the fallback when ray tracing is unavailable.
     pub reflections: bool,
@@ -394,7 +402,9 @@ impl Default for VideoGroup {
 }
 
 impl VideoGroup {
-    /// The MSAA choices, as sample counts.
+    /// The MSAA choices, as sample counts. The engine builds 1/2/4;
+    /// the 8x choice is recorded but falls back to 4x at engine creation
+    /// (see [`crate::render::backend::supported_msaa_samples`]).
     pub const MSAA_OPTIONS: [u32; 4] = [1, 2, 4, 8];
 }
 

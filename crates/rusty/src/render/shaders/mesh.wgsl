@@ -45,7 +45,9 @@ struct Camera {
   resolution_y : f32,
   pad2 : f32,
   light_count : u32,
-  pad3 : u32,
+  // 1 = shadows sampled, 0 = none (`Renderer::shadows_enabled`); the former
+  // `pad3` slot, layout unchanged. Mirrors `scene_lighting.wgsl`.
+  shadows_on : u32,
   pad3b : u32,
   pad3c : u32,
   prev_view_proj : mat4x4<f32>,
@@ -334,6 +336,12 @@ struct FragmentOutput {
 };
 
 fn shadow_attenuation(light_uv : vec4<f32>, normal : vec3<f32>, world : vec3<f32>) -> f32 {
+  // Runtime shadow toggle (`Renderer::shadows_enabled`): off means no
+  // shadow contribution; on (the default) this never fires. Mirrors
+  // `scene_lighting.wgsl`.
+  if camera.shadows_on == 0u {
+    return 1.0;
+  }
   if light_uv.w <= 0.0 {
     return 1.0;
   }
