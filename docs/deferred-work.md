@@ -336,3 +336,37 @@ the backend's state and a separate concrete world's state.
   implemented/unimplemented lists move with it.
 - Docs ship in the same turn: `lib.rs`, README table, `post.rs`/`architecture.md`
   as touched, demo module doc, CHANGELOG, and this file's status updated.
+
+---
+
+## 2026-12-15 campaign — plan-2026-12-14 lanes closed / open
+
+Closed on `main` (each lane: full `./verify.sh` 21/21 at the tree, Lead
+re-run, docs same turn; details in the CHANGELOG and plan §F):
+
+- B1 `Draw::model` in the raster path (`7b332ba`) — editor node transforms
+  render; examples with baked world-space meshes pass identity.
+- B5+B8 input (`14f6f4f`) — text input, gamepad held-state API (no dependency;
+  winit has no gamepad API), touch state machine in `rusty::input::touch`.
+- A1+B9 text layout + minimal UI (`5e79f5a`) — `render::text_layout`,
+  `Overlay::text_block`/`text_wrapped`, `render::ui` (Rect/Ui/button/toggle/
+  slider); demo menu wrapped footer.
+- B3 physics events (`a2e1451`) — `CollisionEvent`, `drain_collision_events`,
+  `add_sensor` on the physics seam; rapier `ActiveEvents` + channel collector.
+- B4 audio (`a42b317`) — WAV decode (no dependency), `load_file_sound`,
+  `Engine::play_sound`, `AudioBackend::play_clip`, walk jump/land sounds,
+  demo master-volume wiring.
+- A5a settings (`e9ee36a`) — versioned RON settings files + demo `--settings`.
+- B6a transparency (`3ff3ac8`) — back-to-front sorted transparent pass, no
+  depth write, skipped by the depth pre-pass; cull/mesh/wind/instanced
+  degradations documented.
+- A10+B10 engine profiler + window policy (`6f1e1f8`) — `Engine.profiler`,
+  `set_vsync`/`set_fullscreen`/`set_cursor_captured`/`apply_video_settings`;
+  `video.msaa` remains registry-only (renderer MSAA fixed at 4×).
+
+Still open from the plan (not started; each needs its own card + verify):
+A5b ECS/game-save seam; A3 async asset upload queue; B6b `MaterialLibrary` /
+`AlphaMode::Blend` wiring; B2 GPU particles/skinning draw path (or an honest
+gate); A2 custom shader material seam; A6/B7 shadow cascades-or-delete
+decision + point-light shadows; B7 terrain collider helper; A11 Android
+engine entry; A12/B11 CI release workflow; A9/A4 docs recipes.
