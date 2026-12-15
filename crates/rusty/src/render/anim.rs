@@ -8,16 +8,24 @@
 //! vertex shader's skinning stage.
 //! [`skin`] is the oracle and stays untouched; [`GpuSkin`] is its compute
 //! mirror (storage buffers, one invocation per vertex, proven component for
-//! component against `skin()` in `tests/coverage_compute.rs`). The frame draw
-//! path still skins on the CPU — wiring `GpuSkin` into the renderer is a
-//! later card.
+//! component against `skin()` in `tests/coverage_compute.rs`) whose output
+//! buffer is also directly drawable: input and output share one 64-byte
+//! record (pos/normal transformed by the pass, uv/tangent/colour copied
+//! through; colour alpha reads 1.0 — see [`GpuSkin`]), and
+//! `Renderer::add_skinned_mesh` draws that buffer through the renderer's
+//! skinned pipelines with no CPU readback (`tests/
+//! coverage_gpu_skinning_draw.rs`). Skinned draws bypass the cull's indirect
+//! records and the mesh-shader path; wind and custom shaders are ignored for
+//! them, the instanced queue does not support them, and the ray-tracing path
+//! skips them (their CPU mirror is empty). Depth pre-pass and shadow draws
+//! use the same skinned layout.
 //!
 //! Quaternions are stored as `[x, y, z, w]` throughout, matching glTF.
 
 use crate::engine::Capabilities;
 use crate::math::{Mat4, Vec3, lerp};
 use crate::render::compute;
-use crate::render::mesh::Vertex;
+use crate::render::mesh::{SKIN_RECORD_FLOATS, SKIN_STRIDE, Vertex};
 use bytemuck::{Pod, Zeroable};
 
 /// Seconds a cross-fade takes.
@@ -553,13 +561,40 @@ struct SkinUniform {
     _pad: [u32; 2],
 }
 
-/// One vertex's rest pose for the pass: position and normal in the w-padded
-/// form the shader reads. 32 bytes, mirrored in WGSL.
+/// One vertex's skinning record, shared by the rest input and the skinned
+/// output: four `vec4`s — `a` = (pos.xyz, 0), `b` = (normal.xyz, 0),
+/// `c` = (uv.xy, tangent.xy), `d` = (tangent.z, colour.rgb). 64 bytes,
+/// mirrored in WGSL (`SkinVertex`) and in
+/// [`crate::render::mesh::skinned_vertex_layout`]. Colour alpha is not
+/// carried: the skinned layout exposes colour as `Float32x3`, so the scene
+/// shader's `vec4` colour reads alpha 1.0.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct SkinInput {
-    pos: [f32; 4],
-    nrm: [f32; 4],
+struct SkinVertex {
+    a: [f32; 4],
+    b: [f32; 4],
+    c: [f32; 4],
+    d: [f32; 4],
+}
+
+impl SkinVertex {
+    /// Pack one vertex's attributes into the record: position and normal in
+    /// `a`/`b` (w unused), uv and tangent split across `c`/`d`, colour rgb
+    /// in `d` (alpha dropped — see the struct doc).
+    fn pack(
+        pos: [f32; 3],
+        normal: [f32; 3],
+        uv: [f32; 2],
+        tangent: [f32; 3],
+        color_rgb: [f32; 3],
+    ) -> SkinVertex {
+        SkinVertex {
+            a: [pos[0], pos[1], pos[2], 0.0],
+            b: [normal[0], normal[1], normal[2], 0.0],
+            c: [uv[0], uv[1], tangent[0], tangent[1]],
+            d: [tangent[2], color_rgb[0], color_rgb[1], color_rgb[2]],
+        }
+    }
 }
 
 /// One vertex's skinning weights: four bone indices and four weight values,
@@ -571,24 +606,21 @@ struct SkinWeights {
     values: [f32; 4],
 }
 
-/// One skinned vertex: the shader's output, in the dynamic vertex buffer's
-/// pos/normal order (w unused). 32 bytes, mirrored in WGSL.
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct SkinOutput {
-    pos: [f32; 4],
-    nrm: [f32; 4],
-}
-
 /// GPU skinning: [`skin`] as a compute pass, and the first consumer of the
 /// [`compute`] foundation besides the particle sim.
 ///
-/// The buffers: the rest pose (`pos`/`nrm` from the mesh's CPU vertex data),
-/// per-vertex bone indices and weights (the [`skin`] shapes interleaved),
-/// the bone matrices as column-major `mat4x4` (the flat layout [`Mat4`]
-/// stores), and the skinned `pos`/`nrm` out — in the dynamic vertex buffer's
-/// pos/normal order, so [`GpuSkin::skin_into`] feeds straight into
-/// [`crate::render::mesh::GpuMesh::update_vertices`].
+/// The buffers: the rest pose (the full 64-byte [`SkinVertex`] record — see
+/// [`GpuSkin::set_rest`]), per-vertex bone indices and weights (the
+/// [`skin`] shapes interleaved), the bone matrices as column-major `mat4x4`
+/// (the flat layout [`Mat4`] stores), and the skinned vertices out in the
+/// same record: the pass transforms pos/normal (`a`/`b`) and copies
+/// uv/tangent/colour (`c`/`d`) through. The output buffer carries `VERTEX`
+/// usage ([`GpuSkin::vertex_buffer`]), so the renderer draws it directly
+/// through its skinned pipelines (`Renderer::add_skinned_mesh`) with no CPU
+/// readback; [`GpuSkin::skin_into`] remains the readback seam into
+/// [`crate::render::mesh::GpuMesh::update_vertices`]. Colour alpha is not
+/// carried by the record — skinned vertices read alpha 1.0 in the scene
+/// shader.
 ///
 /// The arithmetic mirrors [`skin`] for step: weights normalised over the
 /// bones that exist, the blend accumulated k-ascending, the position through
@@ -597,9 +629,9 @@ struct SkinOutput {
 /// `tests/coverage_compute.rs` holds the two paths to 1e-4 per component
 /// (the GPU may contract some mul+adds into FMAs).
 ///
-/// [`GpuSkin`] is not wired into rendering yet: it ships the pass and the
-/// readback seam; the frame draw path still skins on the CPU, and wiring it
-/// in is a later card.
+/// The pass itself is the draw path's producer: call [`GpuSkin::skin`] after
+/// uploading rest/weights/bones, then draw (via `add_skinned_mesh`) — the
+/// demos still skin on the CPU for now; switching them is a follow-up card.
 pub struct GpuSkin {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -630,10 +662,23 @@ impl GpuSkin {
         bone_count: u32,
     ) -> GpuSkin {
         let workgroup = compute::compute_workgroup_size(caps.max_compute_workgroup_size);
-        let input = compute::storage_buffer(device, u64::from(vertex_count) * 32, "skin input");
+        let input =
+            compute::storage_buffer(device, u64::from(vertex_count) * SKIN_STRIDE, "skin input");
         let weights = compute::storage_buffer(device, u64::from(vertex_count) * 32, "skin weights");
         let bones = compute::storage_buffer(device, u64::from(bone_count) * 64, "skin bones");
-        let output = compute::storage_buffer(device, u64::from(vertex_count) * 32, "skin output");
+        // The output is a drawable vertex buffer as well as the compute
+        // target: `VERTEX` rides along so `add_skinned_mesh` can bind it
+        // straight into the scene pass (no CPU readback). Created directly
+        // rather than through `storage_buffer`, which knows nothing of the
+        // vertex usage; `COPY_SRC` stays for the readback seam.
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("skin output"),
+            size: (u64::from(vertex_count) * SKIN_STRIDE).max(4),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: false,
+        });
         let uniform = compute::uniform_buffer(device, 16, "skin counts");
         queue.write_buffer(
             &uniform,
@@ -737,21 +782,59 @@ impl GpuSkin {
         }
     }
 
-    /// Upload the rest pose from the mesh's CPU vertex data. Missing normals
-    /// default to +Z and missing positions to the origin, the same fallbacks
-    /// [`skin`] applies to short slices.
+    /// Upload the rest pose from the mesh's CPU vertex data: positions and
+    /// normals only, with the record's `c`/`d` lanes filled with the
+    /// defaults (uv origin, tangent +X, white colour) — the drawable-output
+    /// path wants [`GpuSkin::set_rest`] for real attributes; this seam keeps
+    /// the pos/normal-only callers (and their equivalence proofs) unchanged.
+    /// Missing normals default to +Z and missing positions to the origin,
+    /// the same fallbacks [`skin`] applies to short slices.
     pub fn set_input(&self, positions: &[[f32; 3]], normals: &[[f32; 3]]) {
         let mut verts = Vec::with_capacity(self.vertex_count as usize);
         for i in 0..self.vertex_count as usize {
             let p = positions.get(i).copied().unwrap_or([0.0; 3]);
             let n = normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
-            verts.push(SkinInput {
-                pos: [p[0], p[1], p[2], 0.0],
-                nrm: [n[0], n[1], n[2], 0.0],
-            });
+            verts.push(SkinVertex::pack(
+                p,
+                n,
+                [0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 1.0],
+            ));
         }
         self.queue
             .write_buffer(&self.input, 0, bytemuck::cast_slice(&verts));
+    }
+
+    /// Upload the rest pose with full vertex attributes (pos, normal, uv,
+    /// tangent, colour rgb — alpha is dropped, see [`SkinVertex`]). Short
+    /// slices default per missing vertex: position origin, normal +Z, uv
+    /// origin, tangent +X, colour white. The pass transforms pos/normal and
+    /// copies uv/tangent/colour through, so the output draws with the mesh's
+    /// own attributes intact.
+    pub fn set_rest(&self, verts: &[Vertex]) {
+        let mut records = Vec::with_capacity(self.vertex_count as usize);
+        for i in 0..self.vertex_count as usize {
+            let v = verts.get(i).copied();
+            records.push(match v {
+                Some(v) => SkinVertex::pack(
+                    v.pos,
+                    v.normal,
+                    v.uv,
+                    v.tangent,
+                    [v.color[0], v.color[1], v.color[2]],
+                ),
+                None => SkinVertex::pack(
+                    [0.0; 3],
+                    [0.0, 0.0, 1.0],
+                    [0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                ),
+            });
+        }
+        self.queue
+            .write_buffer(&self.input, 0, bytemuck::cast_slice(&records));
     }
 
     /// Upload per-vertex bone indices and weights — the [`skin`] shapes,
@@ -804,42 +887,61 @@ impl GpuSkin {
     }
 
     /// The skinned positions and normals in dynamic-vertex order — the
-    /// readback seam a consumer (or the equivalence test) reads through.
+    /// readback seam a consumer (or the equivalence test) reads through:
+    /// pos from record lane `a` (floats 0..3), normal from `b` (4..7),
+    /// sixteen floats per vertex.
     pub fn skinned(&mut self) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
         let floats = self.output_floats();
         let mut pos = Vec::with_capacity(self.vertex_count as usize);
         let mut nrm = Vec::with_capacity(self.vertex_count as usize);
         for i in 0..self.vertex_count as usize {
-            pos.push([floats[i * 8], floats[i * 8 + 1], floats[i * 8 + 2]]);
-            nrm.push([floats[i * 8 + 4], floats[i * 8 + 5], floats[i * 8 + 6]]);
+            let base = i * SKIN_RECORD_FLOATS;
+            pos.push([floats[base], floats[base + 1], floats[base + 2]]);
+            nrm.push([floats[base + 4], floats[base + 5], floats[base + 6]]);
         }
         (pos, nrm)
     }
 
     /// Skin and write the result into a vertex slice — the dynamic-buffer
     /// upload seam: `pos` and `normal` are overwritten in [`Vertex`]'s
-    /// layout order, `uv` and `tangent` are left as the caller had them.
-    /// Vertices past the slice are still skinned (the pass covers the whole
-    /// mesh) but not written.
+    /// layout order, `uv`, `tangent` and `color` are left as the caller had
+    /// them. Vertices past the slice are still skinned (the pass covers the
+    /// whole mesh) but not written.
     pub fn skin_into(&mut self, verts: &mut [Vertex]) {
         self.skin();
         let floats = self.output_floats();
         let n = verts.len().min(self.vertex_count as usize);
         for (i, v) in verts.iter_mut().enumerate().take(n) {
-            v.pos = [floats[i * 8], floats[i * 8 + 1], floats[i * 8 + 2]];
-            v.normal = [floats[i * 8 + 4], floats[i * 8 + 5], floats[i * 8 + 6]];
+            let base = i * SKIN_RECORD_FLOATS;
+            v.pos = [floats[base], floats[base + 1], floats[base + 2]];
+            v.normal = [floats[base + 4], floats[base + 5], floats[base + 6]];
         }
     }
 
+    /// The skinned output buffer, ready to draw: the compute output in the
+    /// 64-byte record layout ([`crate::render::mesh::skinned_vertex_layout`]),
+    /// with `STORAGE | COPY_SRC | VERTEX` usage. `Renderer::add_skinned_mesh`
+    /// clones this handle into a `GpuMesh`; run [`GpuSkin::skin`] first so
+    /// the buffer holds the current pose.
+    pub fn vertex_buffer(&self) -> &wgpu::Buffer {
+        &self.output
+    }
+
+    /// The vertex count the pass (and its buffers) were built for.
+    pub fn vertex_count(&self) -> u32 {
+        self.vertex_count
+    }
+
     /// The output buffer as `f32`s, read back on demand and cached until the
-    /// pass runs again: eight floats per vertex (`pos`, `nrm`, w unused).
+    /// pass runs again: sixteen floats per vertex (the full record; `a.w`
+    /// and `b.w` unused).
     fn output_floats(&mut self) -> Vec<f32> {
         if self.cache.is_none() {
             self.cache = Some(compute::readback(
                 &self.device,
                 &self.queue,
                 &self.output,
-                u64::from(self.vertex_count) * 32,
+                u64::from(self.vertex_count) * SKIN_STRIDE,
             ));
         }
         let cache = self.cache.as_ref().expect("readback cache");
@@ -856,13 +958,30 @@ mod tests {
 
     #[test]
     fn gpu_skin_buffer_structs_mirror_the_wgsl_layouts() {
-        // The WGSL mirrors: a 16-byte uniform (u32 counts + pad), 32 bytes
-        // per input/weights/output vertex. A size drift here desynchronises
-        // the Rust and shader sides; the equivalence tests catch the rest.
+        // The WGSL mirrors: a 16-byte uniform (u32 counts + pad), 64 bytes
+        // per skin record (input and output share `SkinVertex`) and 32
+        // bytes per weights vertex. A size drift here desynchronises the
+        // Rust and shader sides; the equivalence tests catch the rest.
         assert_eq!(std::mem::size_of::<SkinUniform>(), 16);
-        assert_eq!(std::mem::size_of::<SkinInput>(), 32);
+        assert_eq!(std::mem::size_of::<SkinVertex>(), 64);
+        assert_eq!(
+            std::mem::size_of::<SkinVertex>(),
+            crate::render::mesh::SKIN_STRIDE as usize
+        );
         assert_eq!(std::mem::size_of::<SkinWeights>(), 32);
-        assert_eq!(std::mem::size_of::<SkinOutput>(), 32);
+        // The packing lanes: a = pos, b = normal, c = uv/tangent.xy,
+        // d = tangent.z/colour.rgb (alpha dropped).
+        let rec = SkinVertex::pack(
+            [1.0, 2.0, 3.0],
+            [4.0, 5.0, 6.0],
+            [7.0, 8.0],
+            [9.0, 10.0, 11.0],
+            [12.0, 13.0, 14.0],
+        );
+        assert_eq!(rec.a, [1.0, 2.0, 3.0, 0.0]);
+        assert_eq!(rec.b, [4.0, 5.0, 6.0, 0.0]);
+        assert_eq!(rec.c, [7.0, 8.0, 9.0, 10.0]);
+        assert_eq!(rec.d, [11.0, 12.0, 13.0, 14.0]);
     }
 
     #[test]

@@ -3170,12 +3170,14 @@ fn feature_fallbacks_and_capabilities() {
             assert_eq!(f.fallback(), None, "{f:?} has no fallback");
         }
     }
-    // B2: GPU particles + GPU skinning are compute-only (pass + readback
-    // proven, no renderer draw path); every other feature is not.
+    // B2: GPU particles are compute-only (pass + readback proven, no
+    // renderer draw path); GPU skinning left the class when its compute
+    // output became drawable through the skinned pipelines; every other
+    // feature is not compute-only.
     assert!(Feature::GpuParticles.compute_only());
-    assert!(Feature::GpuSkinning.compute_only());
+    assert!(!Feature::GpuSkinning.compute_only());
     for f in Feature::ALL {
-        if *f != Feature::GpuParticles && *f != Feature::GpuSkinning {
+        if *f != Feature::GpuParticles {
             assert!(!f.compute_only(), "{f:?} must not be compute-only");
         }
     }

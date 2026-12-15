@@ -7,6 +7,29 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **B2-skin-a: GPU skinning wired into the frame draw path** — `GpuSkin`'s
+  record is now the shared 64-byte `SkinVertex` (pos/normal transformed,
+  uv/tangent/colour copied through; colour alpha reads 1.0):
+  `set_rest(&[Vertex])` uploads full attributes (`set_input` keeps its
+  pos/normal-only contract), the output buffer gains `VERTEX` usage plus
+  `vertex_buffer()`/`vertex_count()` accessors, and `skinned()`/
+  `skin_into` read the new 16-float stride with unchanged semantics.
+  `Renderer::add_skinned_mesh(indices, &skin, bounds)` registers the
+  compute-output buffer as a normal `Draw.mesh` (empty indices ⇒ no-op
+  draw); four skinned pipeline variants (scene, transparent, depth
+  pre-pass, shadow) mirror the regular state with
+  `skinned_vertex_layout()`. Routing: any skinned draw bypasses the cull's
+  indirect records and the mesh-shader path; wind and custom shaders are
+  ignored on skinned draws (custom would misread the record — documented
+  degrade); the instanced queue does not support skinned meshes; the RT
+  path skips them (empty CPU mirror). `Feature::GpuSkinning` leaves
+  `compute_only()` (now exactly `GpuParticles`); implemented/active
+  unchanged. Tests: `coverage_gpu_skinning_draw` (11) — posed frames match
+  the CPU control bit-for-bit (shadow edges: 33/19200 px), plus moving
+  bones, model, depth, shadow, transparent, SSAO pre-pass and degrade
+  proofs; `coverage_compute` green unchanged. Engine only — no example
+  uses the path yet (demo wiring is the next card), all 14 BMPs identical.
+
 - **A12+B11: release workflow + platform matrix decision** (plan §A12/§B11,
   the last open plan lane) — new `.github/workflows/release.yml` (tag `v*`
   push or manual `workflow_dispatch`; pinned SHAs identical to ci.yml,

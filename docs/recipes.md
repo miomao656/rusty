@@ -23,6 +23,9 @@ proven by `crates/rusty/tests/coverage_custom_shader.rs` and the
   `render::custom_shader::PRELUDE`; a `Material` selects the pipeline by
   handle; invalid/unknown shaders degrade to the forward path. Proven by
   `coverage_custom_shader.rs` and `examples/plugin_demo`.
+- **GPU skinning** — pose a mesh on the GPU (`GpuSkin`) and draw its
+  compute output directly, with no CPU readback. Proven by
+  `coverage_gpu_skinning_draw.rs` (Recipe 5, below).
 
 ## Recipe 1: a gameplay loop
 
@@ -494,3 +497,58 @@ original slot, and the flag-off instance group.
   ignore, prelude-formula pin) and `examples/plugin_demo` (the plugin
   registers `tint_stripes` in `build`; evidence `shader=tint_stripes`;
   the cube renders striped through the custom pipeline).
+
+## Recipe 5: GPU skinning (draw the compute output directly)
+
+Pose a skinned mesh entirely on the GPU and draw the compute output —
+no CPU readback, no per-frame vertex upload. The pass
+(`render::anim::GpuSkin`) transforms position/normal through the bone
+blend (the exact `anim::skin` oracle math) and copies uv/tangent/colour
+through a shared 64-byte record; the renderer draws that buffer through
+its skinned pipelines.
+
+```rust
+use rusty::render::anim::GpuSkin;
+use rusty::render::mesh::Vertex;
+use rusty::render::renderer::Draw;
+
+// Once (or whenever the mesh/skeleton shape changes): build the pass for
+// the rest mesh's vertex count and the skeleton's bone count, upload the
+// rest attributes (full Vertex records — colour alpha is dropped, the
+// skinned layout reads alpha 1.0) and the per-vertex weights, then
+// register the mesh under its indices with the posed bounds.
+let caps = /* the engine's Capabilities */;
+let mut skin = GpuSkin::new(&device, &queue, &caps, rest.len() as u32, bones.len() as u32);
+skin.set_rest(&rest);                       // &[Vertex]; short slices default
+skin.set_weights(&indices4, &values4);      // [[u32; 4]] / [[f32; 4]] per vertex
+let mesh = renderer.add_skinned_mesh(&indices, &skin, posed_bounds);
+
+// Per frame: upload the current world bone matrices, run the pass, draw
+// with an ordinary Draw (model applies on top of the pose).
+skin.set_bones(&world_bones);
+skin.skin();
+view.draws.push(Draw { mesh, material, model });
+```
+
+Notes and degradations (also in the `render::anim`/`render::renderer`
+module docs):
+
+- Re-posing is `set_bones` + `skin()` only — the vertex buffer handle
+  never changes, so no re-registration. `set_input(positions, normals)`
+  remains the pos/normal-only upload seam (c/d lanes default).
+- Depth pre-pass and shadow draws use the same skinned layout, so a
+  posed caster shadows from its posed geometry.
+- Wind and custom shaders are ignored on skinned draws (no wind variant
+  exists for the record layout; a custom pipeline would misread it) —
+  the skinned scene/transparent pipeline draws them instead.
+- The instanced queue does not support skinned meshes, and the
+  ray-tracing path skips them (their CPU mirror is empty).
+- Any skinned draw bypasses the cull's indirect records for the frame
+  (direct draws, pixels unchanged).
+
+Proven by `crates/rusty/tests/coverage_gpu_skinning_draw.rs`: posed
+skinned frames match the CPU-oracle control bit-for-bit (shadow edges
+aside), moving bones move the render, models/depth/shadows/transparency
+and the SSAO depth pre-pass all agree, and the custom-shader fallback is
+byte-identical to the plain skinned draw. The readback seam
+(`GpuSkin::skinned`/`skin_into`) stays proven by `coverage_compute.rs`.

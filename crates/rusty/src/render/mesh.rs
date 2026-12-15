@@ -88,6 +88,59 @@ pub fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
+/// Floats in one GPU skinning record (`render::anim::GpuSkin`'s rest input
+/// and skinned output share this packing): four `vec4<f32>` —
+/// `a = (pos.xyz, 0)`, `b = (normal.xyz, 0)`, `c = (uv.xy, tangent.xy)`,
+/// `d = (tangent.z, color.rgb)`. Colour alpha is not carried; the skinned
+/// vertex layout exposes colour as `Float32x3`, so the shader's `vec4`
+/// colour reads alpha 1.0.
+pub const SKIN_RECORD_FLOATS: usize = 16;
+
+/// Bytes in one GPU skinning record (see [`SKIN_RECORD_FLOATS`]).
+pub const SKIN_STRIDE: u64 = 64;
+
+/// The GPU layout matching the skinning record ([`SKIN_STRIDE`] bytes):
+/// the same shader locations as [`vertex_layout`], at the record's packed
+/// offsets — pos `Float32x3`@0 (`a.xyz`), normal `Float32x3`@16 (`b.xyz`),
+/// uv `Float32x2`@32 (`c.xy`), tangent `Float32x3`@40 (`c.zw`, `d.x`) and
+/// colour `Float32x3`@52 (`d.yzw`; alpha reads 1.0, see
+/// [`SKIN_RECORD_FLOATS`]). Used by the renderer's skinned pipelines, which
+/// draw a [`crate::render::anim::GpuSkin`] output buffer with no CPU
+/// readback.
+pub fn skinned_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: SKIN_STRIDE,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &[
+            wgpu::VertexAttribute {
+                offset: 0,
+                shader_location: 0,
+                format: wgpu::VertexFormat::Float32x3,
+            },
+            wgpu::VertexAttribute {
+                offset: 16,
+                shader_location: 1,
+                format: wgpu::VertexFormat::Float32x3,
+            },
+            wgpu::VertexAttribute {
+                offset: 32,
+                shader_location: 2,
+                format: wgpu::VertexFormat::Float32x2,
+            },
+            wgpu::VertexAttribute {
+                offset: 40,
+                shader_location: 3,
+                format: wgpu::VertexFormat::Float32x3,
+            },
+            wgpu::VertexAttribute {
+                offset: 52,
+                shader_location: 4,
+                format: wgpu::VertexFormat::Float32x3,
+            },
+        ],
+    }
+}
+
 /// World units one texture repeat covers when the caller does not choose.
 ///
 /// It sits in the middle of the range [`TexId::world_tile`] reports, so a mesh
@@ -423,6 +476,13 @@ pub struct GpuMesh {
     /// CPU-side and the GPU buffers are not readable back cheaply.
     pub cpu_positions: Vec<[f32; 3]>,
     pub cpu_indices: Vec<u32>,
+    /// True when `vertex_buffer` is a [`crate::render::anim::GpuSkin`]
+    /// compute output (the 64-byte skin record, drawn through the renderer's
+    /// skinned pipelines — see [`skinned_vertex_layout`]). Set only by
+    /// `Renderer::add_skinned_mesh`; every other constructor leaves it
+    /// false. A skinned mesh's CPU mirror is empty (the geometry lives on
+    /// the GPU), so the ray-tracing path contributes nothing for it.
+    pub skinned: bool,
 }
 
 impl GpuMesh {
@@ -448,6 +508,7 @@ impl GpuMesh {
             bounds: mb.bounds(),
             cpu_positions: mb.vertices.iter().map(|v| v.pos).collect(),
             cpu_indices: mb.indices.clone(),
+            skinned: false,
         }
     }
 
@@ -482,6 +543,7 @@ impl GpuMesh {
             bounds: Aabb::empty(),
             cpu_positions: Vec::new(),
             cpu_indices: Vec::new(),
+            skinned: false,
         }
     }
 
@@ -567,6 +629,40 @@ mod tests {
             .expect("colour attribute");
         assert_eq!(color.offset, 44);
         assert_eq!(color.format, wgpu::VertexFormat::Float32x4);
+    }
+
+    /// The skinned layout matches the 64-byte skin record packing
+    /// (`a` pos, `b` normal, `c` uv/tangent.xy, `d` tangent.z/colour.rgb):
+    /// stride, constant and attribute offsets/formats are pinned, and the
+    /// regular layout is untouched.
+    #[test]
+    fn skinned_vertex_layout_matches_the_skin_record() {
+        assert_eq!(SKIN_RECORD_FLOATS, 16);
+        assert_eq!(SKIN_STRIDE, 64);
+        assert_eq!(SKIN_STRIDE, (SKIN_RECORD_FLOATS * 4) as u64);
+        let layout = skinned_vertex_layout();
+        assert_eq!(layout.array_stride, SKIN_STRIDE);
+        assert_eq!(layout.attributes.len(), 5);
+        let expected: [(u32, u64, wgpu::VertexFormat); 5] = [
+            (0, 0, wgpu::VertexFormat::Float32x3),
+            (1, 16, wgpu::VertexFormat::Float32x3),
+            (2, 32, wgpu::VertexFormat::Float32x2),
+            (3, 40, wgpu::VertexFormat::Float32x3),
+            (4, 52, wgpu::VertexFormat::Float32x3),
+        ];
+        for attr in layout.attributes {
+            let want = expected
+                .iter()
+                .find(|(loc, _, _)| *loc == attr.shader_location)
+                .expect("known shader location");
+            assert_eq!(attr.offset, want.1, "location {}", attr.shader_location);
+            assert_eq!(attr.format, want.2, "location {}", attr.shader_location);
+        }
+        // The record's field lanes, in floats: pos 0..3 (a), normal 4..7
+        // (b), uv 8..10 (c.xy), tangent 10..13 (c.z, c.w, d.x), colour
+        // 13..16 (d.yzw). The attribute byte offsets above are those lanes
+        // times four.
+        assert_eq!(vertex_layout().array_stride, 60);
     }
 
     /// The colour attribute defaults to white at every construction site:

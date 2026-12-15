@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="docs/architecture.md"><img src="https://img.shields.io/badge/docs-architecture-C1440E" alt="docs"/></a>
-  <img src="https://img.shields.io/badge/tests-1254%20passing-C1440E" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-1266%20passing-C1440E" alt="tests"/>
   <img src="https://img.shields.io/badge/coverage-95%25%20gated-C1440E" alt="coverage"/>
   <img src="https://img.shields.io/badge/wgpu-31-C1440E" alt="wgpu"/>
 </p>
@@ -141,16 +141,16 @@ toggle, scale slider — on the ESC menu's Quality page.
 | ray-traced shadows/reflections, ray queries (`render::rt` CPU-side BLAS/TLAS + trace evaluation; `render::gpu_rt` wgpu ray-tracing pipeline where the adapter exposes it) | **implemented** — the frame knob is off by default (frames byte-identical); active where the adapter supports ray tracing (Vulkan adapter's Vulkan verified end-to-end; ray-query-only adapters keep the CPU path), SSR fallback where it does not |
 | mesh/task-shader draws (`render::meshpass`: task+mesh stages pixel-identical to the raster path; degrades to raster where unsupported) | **implemented** — off by default; also degrades to raster on software rasterizers (lavapipe's LLVM aborts on the mesh pipeline) |
 | GPU particles (compute simulation proven slot-for-slot against the CPU reference) | **implemented — compute-only** (`Feature::compute_only`): sim + readback ship and are proven against the CPU reference; no renderer draw pass consumes them — demo/walk particle draws are CPU + dynamic mesh (recipes: `docs/recipes.md` §Recipe 2 dynamic meshes) |
-| GPU skinning (compute pass proven against the CPU `skin()` oracle) | **implemented — compute-only** (`Feature::compute_only`): pass + readback ship and are proven against the CPU oracle; no renderer draw path consumes it — demo/walk skin draws are CPU + dynamic mesh |
+| GPU skinning (compute pass proven against the CPU `skin()` oracle; output drawable through the renderer) | **implemented**: pass + readback proven against the CPU oracle, and the 64-byte-record compute output draws directly via `Renderer::add_skinned_mesh` (skinned scene/transparent/depth/shadow pipelines, no CPU readback; wind/custom shaders ignored, instancing unsupported, RT skips it) — demo wiring follows in a later card, so demo/walk skin draws are still CPU + dynamic mesh |
 | GPU culling (compute frustum cull into an indirect draw buffer, proven index-set-equal to the CPU frustum test and pixel-identical to direct draws; depth-based occlusion half — fully-hidden draws never reach the list, conservative by construction) | **implemented** — the frame knobs are off by default; per-draw granularity, shadow draws not culled |
 | clustered lighting (compute per-cluster light lists, proven index-set-equal to the CPU cluster-grid reference, un-clamped past the 16-light forward loop) | **implemented** — the frame knob is off by default; the scene shader's flag-gated path replaces the point-light loop |
 | custom shader materials (`render::custom_shader::PRELUDE` + your `vs_main`/`fs_main`, registered by name via `Engine::register_custom_shader`, selected per material with `Material::custom_shader`) | **implemented** — opaque-phase only (no transparent routing, wind, mesh or instancing for custom draws); invalid WGSL returns `Err` and unknown handles degrade to the forward lit pipeline (`docs/recipes.md` §Recipe 4; `plugin_demo` draws its cube through one) |
 
 The capability gate (`render::features`) reports what the hardware supports and
 what the engine actually ships (`Feature::implemented` — 19 features; GPU
-particles and GPU skinning are among them but are compute-only per
-`Feature::compute_only`, so for those two "implemented/active" means the
-compute pass + readback run, not a frame draw), so "active" always
+particles is among them but is compute-only per `Feature::compute_only`,
+so for it "implemented/active" means the compute pass + readback run, not
+a frame draw — GPU skinning has a draw path and is not compute-only), so "active" always
 means "runs". The frame path consults the extension seams: registered
 `RenderPass`es run at their declared stage boundaries, and a set
 `PhysicsBackend`/`AudioBackend` dispatches the simulation step and play/mute —

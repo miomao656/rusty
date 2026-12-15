@@ -79,18 +79,40 @@
 //! nothing — the renderer stays usable and the caller never panics on bad
 //! plugin WGSL.
 //!
+//! Skinned meshes (GPU skinning draw path): a mesh registered through
+//! [`Renderer::add_skinned_mesh`] carries a
+//! [`crate::render::anim::GpuSkin`] compute output buffer (the 64-byte skin
+//! record, [`crate::render::mesh::skinned_vertex_layout`]) as its vertex
+//! buffer — no CPU mirror, no readback. Skinned draws route through the
+//! skinned pipeline variants (scene, transparent, depth pre-pass and
+//! shadow — identical state and shaders, only the vertex layout differs).
+//! Recorded degradations: a skinned draw ignores the wind pipeline and any
+//! custom shader on its material (the custom pipeline expects the regular
+//! layout and would misread the record; the skinned scene/transparent
+//! pipeline draws it instead, and a transparent skinned+custom material
+//! still joins the transparent pass); skinned meshes are skipped by the
+//! mesh-shader path; when any skinned draw is present the cull's indirect
+//! records are not consumed (direct draws, pixels unchanged); the instanced
+//! queue does not support skinned meshes (documented unsupported — it
+//! draws them through the regular scene pipeline); and the ray-tracing
+//! path skips them (their CPU mirror is empty, so no BLAS is built). With
+//! no skinned draws the frame is byte-identical to the pre-skinning-path
+//! renderer. Colour alpha reads 1.0 on skinned vertices (the record
+//! carries rgb only).
+//!
 //! The HUD is drawn afterwards by [`crate::render::overlay`].
 
 use crate::asset::server::{AssetServer, TextureHandle};
 use crate::asset::texture::{TexId, TextureData};
 use crate::engine::Capabilities;
 use crate::math::{Aabb, Mat4, Vec2, Vec3};
+use crate::render::anim::GpuSkin;
 use crate::render::backend::{Camera, Gpu};
 use crate::render::cull::{self, MAX_CULL_DRAWS, world_bounds};
 use crate::render::gpu_rt;
 use crate::render::lightgrid::{self, ClusterLightParams, MAX_CLUSTERED_LIGHTS};
 use crate::render::material::MaterialDef;
-use crate::render::mesh::{GpuMesh, Vertex, vertex_layout};
+use crate::render::mesh::{GpuMesh, Vertex, skinned_vertex_layout, vertex_layout};
 use crate::render::meshpass::{self, MeshDrawRecord};
 use crate::render::post::taa_jitter_offset;
 use crate::render::rt;
@@ -1066,6 +1088,16 @@ pub struct Renderer {
     /// the opaque pass without occluding each other. Routed per draw for
     /// materials [`is_transparent`] reports transparent.
     pub scene_transparent_pipeline: wgpu::RenderPipeline,
+    /// The skinned variant of `scene_pipeline`: identical state (same
+    /// module and layout) with the 64-byte skin-record vertex layout
+    /// ([`skinned_vertex_layout`]). Routed per draw for meshes registered
+    /// through [`Self::add_skinned_mesh`]; skinned draws ignore wind and
+    /// custom shaders (see the module doc).
+    pub scene_skinned_pipeline: wgpu::RenderPipeline,
+    /// The skinned variant of `scene_transparent_pipeline` (depth writes
+    /// off, `LessEqual`, skinned vertex layout): the transparent-skinned
+    /// draws' pipeline.
+    pub scene_transparent_skinned_pipeline: wgpu::RenderPipeline,
     /// The scene pipeline's layout (globals, material, per-draw params,
     /// instance group), stored so [`Self::register_custom_shader`] can
     /// build custom pipelines against the exact bind-group layouts the
@@ -1077,6 +1109,10 @@ pub struct Renderer {
     /// materials are unchanged.
     pub custom_shaders: Vec<crate::render::custom_shader::CustomShader>,
     pub shadow_pipeline: wgpu::RenderPipeline,
+    /// The skinned variant of `shadow_pipeline` (same state and module,
+    /// skinned vertex layout): skinned shadow casters draw through it so
+    /// their posed (compute-output) geometry casts the shadow.
+    pub shadow_skinned_pipeline: wgpu::RenderPipeline,
     pub sky_pipeline: wgpu::RenderPipeline,
     pub composite_pipeline: wgpu::RenderPipeline,
     /// The composite variant that writes the Rgba16Float intermediate when
@@ -1125,6 +1161,9 @@ pub struct Renderer {
     pub depth_resolve_texture: wgpu::Texture,
     pub depth_resolve_view: wgpu::TextureView,
     pub depth_pipeline: wgpu::RenderPipeline,
+    /// The skinned variant of `depth_pipeline` (same vertex-only state,
+    /// skinned vertex layout): skinned draws' depth-resolve entries.
+    pub depth_skinned_pipeline: wgpu::RenderPipeline,
     /// The DoF output: full-resolution linear colour the post chain reads
     /// when DoF runs.
     pub dof_texture: wgpu::Texture,
@@ -2318,12 +2357,17 @@ impl Renderer {
         // variant (`scene_wind.wgsl` — identical to `scene.wgsl` except for
         // the flag-gated vertex sway) shares every layout, target, blend,
         // depth and MSAA state: off-flag draws keep the untouched scene
-        // shader, so their frames stay byte-identical by construction.
+        // shader, so their frames stay byte-identical by construction. The
+        // skinned variants pass `skinned_vertex_layout()` instead of
+        // `vertex_layout()` — the only difference (the attribute locations
+        // are identical; stride/offsets differ), so every other state bit
+        // matches its regular counterpart by construction.
         let make_scene_pipeline = |module: &wgpu::ShaderModule,
                                    label: &'static str,
                                    layout: &wgpu::PipelineLayout,
                                    depth_write_enabled: bool,
-                                   depth_compare: wgpu::CompareFunction|
+                                   depth_compare: wgpu::CompareFunction,
+                                   buffers: wgpu::VertexBufferLayout<'static>|
          -> wgpu::RenderPipeline {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -2332,7 +2376,7 @@ impl Renderer {
                     module,
                     entry_point: Some("vs_main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(vertex_layout())],
+                    buffers: &[Some(buffers)],
                 },
                 fragment: Some(wgpu::FragmentState {
                     module,
@@ -2395,6 +2439,7 @@ impl Renderer {
             &scene_pipeline_layout,
             true,
             wgpu::CompareFunction::Less,
+            vertex_layout(),
         );
         // The wind-sway variant: routed per draw below, only for materials
         // whose `wind` flag is on.
@@ -2410,6 +2455,7 @@ impl Renderer {
             &scene_wind_layout,
             true,
             wgpu::CompareFunction::Less,
+            vertex_layout(),
         );
         // The transparent variant: the same module and state as the scene
         // pipeline, but no depth writes and a `LessEqual` compare, so the
@@ -2422,6 +2468,25 @@ impl Renderer {
             &scene_pipeline_layout,
             false,
             wgpu::CompareFunction::LessEqual,
+            vertex_layout(),
+        );
+        // The skinned variants: same modules/layouts/depth state as the
+        // scene and transparent pipelines, the skin-record vertex layout.
+        let scene_skinned_pipeline = make_scene_pipeline(
+            &scene_module,
+            "scene skinned",
+            &scene_pipeline_layout,
+            true,
+            wgpu::CompareFunction::Less,
+            skinned_vertex_layout(),
+        );
+        let scene_transparent_skinned_pipeline = make_scene_pipeline(
+            &scene_module,
+            "scene transparent skinned",
+            &scene_pipeline_layout,
+            false,
+            wgpu::CompareFunction::LessEqual,
+            skinned_vertex_layout(),
         );
         // The depth-resolve pre-pass: the scene's vertex stage with no
         // fragment stage and no colour targets, writing single-sample depth.
@@ -2430,48 +2495,58 @@ impl Renderer {
         // resolve their depth unswayed (the pre-pass runs the untouched
         // `scene.wgsl` vertex stage); at vegetation amplitudes the mismatch
         // is sub-pixel.
-        let depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("depth resolve"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("depth resolve layout"),
-                    // The scene vertex stage reads the instance group; the
-                    // pre-pass binds the flag-off group (or the instanced
-                    // queue's) exactly as the scene pass does. The layout
-                    // entry sits at index 3 — wgpu maps entries to group
-                    // indices positionally.
-                    bind_group_layouts: &[
-                        Some(&global_layout),
-                        None,
-                        Some(&velocity_layout),
-                        Some(&instance_layout),
-                    ],
-                    immediate_size: 0,
+        let depth_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("depth resolve layout"),
+                // The scene vertex stage reads the instance group; the
+                // pre-pass binds the flag-off group (or the instanced
+                // queue's) exactly as the scene pass does. The layout
+                // entry sits at index 3 — wgpu maps entries to group
+                // indices positionally.
+                bind_group_layouts: &[
+                    Some(&global_layout),
+                    None,
+                    Some(&velocity_layout),
+                    Some(&instance_layout),
+                ],
+                immediate_size: 0,
+            });
+        // The depth pre-pass pipeline through a closure so the skinned
+        // variant shares its exact state, differing only in the vertex
+        // layout (see `make_scene_pipeline`).
+        let make_depth_pipeline = |label: &'static str,
+                                   buffers: wgpu::VertexBufferLayout<'static>|
+         -> wgpu::RenderPipeline {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&depth_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &scene_module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(buffers)],
+                },
+                fragment: None,
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: gpu.depth_format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
                 }),
-            ),
-            vertex: wgpu::VertexState {
-                module: &scene_module,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(vertex_layout())],
-            },
-            fragment: None,
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: gpu.depth_format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: pipeline_cache.as_ref(),
-        });
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: pipeline_cache.as_ref(),
+            })
+        };
+        let depth_pipeline = make_depth_pipeline("depth resolve", vertex_layout());
+        let depth_skinned_pipeline =
+            make_depth_pipeline("depth resolve skinned", skinned_vertex_layout());
 
         let shadow_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shadow shaders"),
@@ -2479,53 +2554,65 @@ impl Renderer {
                 "shaders/shadow.wgsl"
             ))),
         });
-        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shadow"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("shadow layout"),
-                    bind_group_layouts: &[
-                        Some(&shadow_layout),
-                        Some(&material_layout),
-                        Some(&velocity_layout),
-                    ],
-                    immediate_size: 0,
+        let shadow_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("shadow layout"),
+                bind_group_layouts: &[
+                    Some(&shadow_layout),
+                    Some(&material_layout),
+                    Some(&velocity_layout),
+                ],
+                immediate_size: 0,
+            });
+        // The shadow pipeline through a closure so the skinned variant
+        // shares its exact state (front-face culling included), differing
+        // only in the vertex layout (`shadow.wgsl` reads locations 0..3,
+        // identical in both layouts). Skinned casters draw their posed
+        // compute-output geometry through the variant.
+        let make_shadow_pipeline = |label: &'static str,
+                                    buffers: wgpu::VertexBufferLayout<'static>|
+         -> wgpu::RenderPipeline {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&shadow_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shadow_module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(buffers)],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shadow_module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[],
                 }),
-            ),
-            vertex: wgpu::VertexState {
-                module: &shadow_module,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(vertex_layout())],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shadow_module,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                // Front faces toward the light are culled (a standard acne
-                // strategy paired with the small constant bias in
-                // `shadow_attenuation`). The trade: a single-sided caster
-                // whose front faces point away from the light contributes
-                // nothing to the map. Two-sided casters need `None` here or
-                // a per-draw flag; the demo's banners are single-sided.
-                cull_mode: Some(wgpu::Face::Front),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: gpu.depth_format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: pipeline_cache.as_ref(),
-        });
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    // Front faces toward the light are culled (a standard acne
+                    // strategy paired with the small constant bias in
+                    // `shadow_attenuation`). The trade: a single-sided caster
+                    // whose front faces point away from the light contributes
+                    // nothing to the map. Two-sided casters need `None` here or
+                    // a per-draw flag; the demo's banners are single-sided.
+                    cull_mode: Some(wgpu::Face::Front),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: gpu.depth_format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: pipeline_cache.as_ref(),
+            })
+        };
+        let shadow_pipeline = make_shadow_pipeline("shadow", vertex_layout());
+        let shadow_skinned_pipeline =
+            make_shadow_pipeline("shadow skinned", skinned_vertex_layout());
 
         let sky_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky shaders"),
@@ -3290,9 +3377,12 @@ impl Renderer {
             scene_pipeline,
             scene_wind_pipeline,
             scene_transparent_pipeline,
+            scene_skinned_pipeline,
+            scene_transparent_skinned_pipeline,
             scene_pipeline_layout,
             custom_shaders: Vec::new(),
             shadow_pipeline,
+            shadow_skinned_pipeline,
             sky_pipeline,
             composite_pipeline,
             composite_fxaa_pipeline,
@@ -3333,6 +3423,7 @@ impl Renderer {
             depth_resolve_texture,
             depth_resolve_view,
             depth_pipeline,
+            depth_skinned_pipeline,
             dof_texture,
             dof_view,
             dof_pipeline,
@@ -3512,6 +3603,66 @@ impl Renderer {
                 })
         });
         self.mesh_data_groups.push(group);
+        id
+    }
+
+    /// Whether the mesh at `mesh_id` is a skinned mesh (its vertex buffer
+    /// is a [`GpuSkin`] compute output). Out-of-range ids are not skinned:
+    /// frame routing asks per draw and degrades to the ordinary paths.
+    fn mesh_is_skinned(&self, mesh_id: u32) -> bool {
+        self.meshes.get(mesh_id as usize).is_some_and(|m| m.skinned)
+    }
+
+    /// Register a GPU-skinned mesh and return its index (a normal
+    /// `Draw.mesh`): the vertex buffer is `skin`'s compute output
+    /// ([`GpuSkin::vertex_buffer`], cloned — build the mesh after the
+    /// skin's vertex/weights/bones uploads), the index buffer is created
+    /// from `indices` (u32), and `bounds` is the caller-supplied AABB of
+    /// the posed geometry (the shadow fit and cull scratch read it; the
+    /// CPU mirror stays empty because the geometry never leaves the GPU).
+    ///
+    /// Run the skin (`skin.skin()`) before the frame that draws the mesh;
+    /// re-posing is `set_bones` + `skin()` again — the buffer handle never
+    /// changes, so no re-registration is needed. Empty `indices` register
+    /// a mesh with `index_count` 0: draws against it issue nothing.
+    ///
+    /// Skinned meshes are skipped by the mesh-shader path (no mesh-data
+    /// group is built, exactly like a device without the feature), are
+    /// ignored by the ray-tracing path (empty CPU mirror ⇒ no BLAS), and
+    /// are unsupported in the instanced queue (documented). See the module
+    /// doc for the full routing and degradations.
+    pub fn add_skinned_mesh(&mut self, indices: &[u32], skin: &GpuSkin, bounds: Aabb) -> u32 {
+        let device = self.gpu.device.clone();
+        let queue = self.gpu.queue.clone();
+        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("skinned mesh indices"),
+            // STORAGE rides along for parity with `GpuMesh::new` (the mesh
+            // path never binds a skinned mesh's buffers, but the usage is
+            // harmless); `.max(4)` keeps an empty slice's buffer valid.
+            size: ((indices.len() * 4) as u64).max(4),
+            usage: wgpu::BufferUsages::INDEX
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !indices.is_empty() {
+            queue.write_buffer(&index_buffer, 0, bytemuck::cast_slice(indices));
+        }
+        self.meshes.push(GpuMesh {
+            vertex_buffer: skin.vertex_buffer().clone(),
+            index_buffer,
+            index_count: indices.len() as u32,
+            bounds,
+            cpu_positions: Vec::new(),
+            cpu_indices: Vec::new(),
+            skinned: true,
+        });
+        let id = (self.meshes.len() - 1) as u32;
+        // No mesh-data group: the mesh-shader path skips skinned meshes
+        // (its `None` entry degrades that draw to the raster skinned
+        // pipeline, exactly like an unsupported device). The slot keeps
+        // `mesh_data_groups` parallel to `meshes`.
+        self.mesh_data_groups.push(None);
         id
     }
 
@@ -5208,7 +5359,9 @@ impl Renderer {
         let (has_transparent, transparent_order, has_custom) = {
             let draw_transparent = |draw: &Draw| -> bool {
                 self.materials.get(draw.material as usize).is_some_and(|m| {
-                    is_transparent(&m.def) && self.custom_pipeline_index(&m.def).is_none()
+                    is_transparent(&m.def)
+                        && (self.custom_pipeline_index(&m.def).is_none()
+                            || self.mesh_is_skinned(draw.mesh))
                 })
             };
             let mut order: Vec<usize> = view
@@ -5241,6 +5394,11 @@ impl Renderer {
             });
             (has_transparent, order, has_custom)
         };
+        // Any skinned draw (opaque or transparent) forces the direct path:
+        // the cull's indirect records cannot carry the skinned pipeline
+        // switch, exactly like `has_custom`/`has_transparent`. The cull AABB
+        // scratch above still runs (its records go unused this frame).
+        let has_skinned = view.draws.iter().any(|d| self.mesh_is_skinned(d.mesh));
         // The compacted list — (visible count, source slots in compacted
         // order) — read back before the passes; None outside compacted mode.
         let mut compacted_list: Option<(u32, Vec<u32>)> = None;
@@ -5436,6 +5594,16 @@ impl Renderer {
                     let Some(material) = self.materials.get(draw.material as usize) else {
                         continue;
                     };
+                    // Skinned casters draw their posed compute-output
+                    // geometry through the skinned-layout variant; every
+                    // other caster keeps the regular shadow pipeline. Set
+                    // per draw (both ways) so a mixed caster list cannot
+                    // leak the previous draw's pipeline.
+                    pass.set_pipeline(if mesh.skinned {
+                        &self.shadow_skinned_pipeline
+                    } else {
+                        &self.shadow_pipeline
+                    });
                     // Bind per-shadow-draw velocity/model params at the correct offset.
                     let slot = VELOCITY_MAX_DRAWS + j;
                     pass.set_bind_group(
@@ -5500,11 +5668,20 @@ impl Renderer {
                 // those records go unused on this frame's direct path.)
                 if has_transparent
                     && self.materials.get(draw.material as usize).is_some_and(|m| {
-                        is_transparent(&m.def) && self.custom_pipeline_index(&m.def).is_none()
+                        is_transparent(&m.def)
+                            && (self.custom_pipeline_index(&m.def).is_none() || mesh.skinned)
                     })
                 {
                     continue;
                 }
+                // Skinned draws resolve depth through the skinned-layout
+                // variant; set per draw (both ways) so mixed lists cannot
+                // leak the previous draw's pipeline into an indirect draw.
+                pass.set_pipeline(if mesh.skinned {
+                    &self.depth_skinned_pipeline
+                } else {
+                    &self.depth_pipeline
+                });
                 // Bind per-draw velocity/model params at the correct offset.
                 pass.set_bind_group(
                     2,
@@ -5520,7 +5697,13 @@ impl Renderer {
                 // variant. The same direct fallback applies when any
                 // transparent draw is present (records are not consumed on a
                 // transparent frame — see the partition above).
-                if culling && !has_transparent && !has_custom && !occlusion && i < MAX_CULL_DRAWS {
+                if culling
+                    && !has_transparent
+                    && !has_custom
+                    && !has_skinned
+                    && !occlusion
+                    && i < MAX_CULL_DRAWS
+                {
                     if compacted {
                         // Compacted: the visible draws only, each at its
                         // compacted position; culled draws issue nothing.
@@ -5544,6 +5727,11 @@ impl Renderer {
             }
             // The instanced queue, appended exactly as the scene pass draws
             // it: same mesh, material and instance count, same skip rules.
+            // The instanced entries draw through the regular-layout depth
+            // pipeline (skinned meshes are unsupported here — see the module
+            // doc), so restore it in case the view draws left the skinned
+            // variant bound.
+            pass.set_pipeline(&self.depth_pipeline);
             let base = view.draws.len();
             for (k, &(mesh_id, material_id, instance_id)) in self.instanced_queue.iter().enumerate()
             {
@@ -5784,8 +5972,39 @@ impl Renderer {
                 // unused. When no transparent draw exists this never fires.
                 if has_transparent
                     && is_transparent(&material.def)
-                    && self.custom_pipeline_index(&material.def).is_none()
+                    && (self.custom_pipeline_index(&material.def).is_none() || mesh.skinned)
                 {
+                    continue;
+                }
+                // A skinned draw goes through the skinned scene pipeline
+                // (the compute-output vertex buffer with the skin-record
+                // layout), opaque-phase, always direct: it skips the mesh
+                // path, the wind pipeline and the cull's indirect records.
+                // A custom-shader handle on the material is IGNORED here —
+                // the custom pipeline expects the regular vertex layout and
+                // would misread the record (documented degrade, see the
+                // module doc) — as is the wind flag (no wind variant exists
+                // for the skinned layout).
+                if mesh.skinned {
+                    if mesh_armed {
+                        self.mesh_report.draws_fallback += 1;
+                    }
+                    pass.set_pipeline(&self.scene_skinned_pipeline);
+                    pass.set_bind_group(0, &self.global_bind_group, &[]);
+                    pass.set_bind_group(
+                        1,
+                        material.bind_group.as_ref().expect("material bind group"),
+                        &[],
+                    );
+                    pass.set_bind_group(
+                        2,
+                        &self.velocity_bind_group,
+                        &[i as u32 * VELOCITY_STRIDE as u32],
+                    );
+                    pass.set_bind_group(3, &self.instance_bind_group, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                     continue;
                 }
                 // A valid custom-shader handle draws through its own
@@ -5887,9 +6106,15 @@ impl Renderer {
                     // not consumed (they cannot skip transparent slots), so
                     // opaque draws take the direct path below. The same
                     // bypass applies on a frame with any valid custom draw
-                    // (`has_custom`): the indirect list cannot carry the
-                    // custom pipeline switch.
-                    if culling && !has_transparent && !has_custom && i < MAX_CULL_DRAWS {
+                    // (`has_custom`) and on a frame with any skinned draw
+                    // (`has_skinned`): the indirect list cannot carry the
+                    // custom/skinned pipeline switch.
+                    if culling
+                        && !has_transparent
+                        && !has_custom
+                        && !has_skinned
+                        && i < MAX_CULL_DRAWS
+                    {
                         if compacted {
                             // Compacted: the visible draws only, each at its
                             // compacted position; culled draws issue nothing.
@@ -5940,7 +6165,16 @@ impl Renderer {
                     if mesh_armed {
                         self.mesh_report.draws_fallback += 1;
                     }
-                    pass.set_pipeline(&self.scene_transparent_pipeline);
+                    // Skinned transparent draws use the skinned-layout
+                    // transparent variant (same depth state); a skinned
+                    // mesh whose material also carries a custom handle
+                    // reaches this phase through the partition's skinned
+                    // allowance and ignores the custom pipeline here too.
+                    pass.set_pipeline(if mesh.skinned {
+                        &self.scene_transparent_skinned_pipeline
+                    } else {
+                        &self.scene_transparent_pipeline
+                    });
                     pass.set_bind_group(
                         1,
                         material.bind_group.as_ref().expect("material bind group"),

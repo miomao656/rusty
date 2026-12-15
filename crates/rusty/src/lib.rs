@@ -39,11 +39,13 @@
 //!   foundation
 //!   ([`render::compute`]), the GPU particle simulation
 //!   ([`render::particles::GpuSim`], proven slot-for-slot against the CPU
-//!   reference), GPU skinning ([`render::anim::GpuSkin`], proven component
-//!   for component against the CPU `skin()` oracle) — both compute-only
-//!   (`Feature::compute_only`: simulation/skinning compute proven against
-//!   the CPU reference and read back; no renderer draw pass consumes them,
-//!   and demo/walk particle/skin draws are CPU + dynamic mesh) — and GPU culling
+//!   reference — compute-only per `Feature::compute_only`: sim + readback
+//!   proven, no renderer draw pass; demo/walk particle draws are CPU +
+//!   dynamic mesh), GPU skinning ([`render::anim::GpuSkin`], proven
+//!   component for component against the CPU `skin()` oracle, whose
+//!   64-byte-record compute output the renderer also draws directly
+//!   through `Renderer::add_skinned_mesh` with no readback — demos still
+//!   skin on the CPU for now) — and GPU culling
 //!   ([`render::cull::GpuCull`], index-set-equal to the CPU frustum test and
 //!   pixel-identical to direct draws, with a conservative depth-based
 //!   occlusion half; the frame knobs are off by default)

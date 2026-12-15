@@ -11,8 +11,15 @@
 // Buffers: the rest pose (`input`, read-only), per-vertex bone indices and
 // weights (`weights`, read-only), the bone matrices (`bones`, column-major
 // `mat4x4` — the same flat layout `crate::math::Mat4` stores), and the
-// skinned pos/nrm (`output`, mirroring the dynamic vertex buffer's
-// pos/normal attribute order; w unused).
+// skinned vertices (`output`, read-write). Input and output share one
+// 64-byte record (`SkinVertex`, four `vec4<f32>`): `a` = (pos.xyz, 0),
+// `b` = (normal.xyz, 0), `c` = (uv.xy, tangent.xy), `d` = (tangent.z,
+// color.rgb) — colour alpha is not carried (the skinned vertex layout
+// exposes colour as `Float32x3`, so the scene shader's `vec4` colour reads
+// alpha 1.0). The pass transforms `a`/`b` (position/normal through the bone
+// blend, the exact math below) and copies `c`/`d` through untouched, so the
+// output buffer is directly drawable through the renderer's skinned
+// pipelines (`render::mesh::skinned_vertex_layout`) with no CPU readback.
 //
 // `@WORKGROUP_SIZE@` is substituted with the adapter-clamped edge before the
 // module compiles (see `render::compute`).
@@ -23,9 +30,11 @@ struct SkinUniform {
     _pad: vec2<u32>,
 };
 
-struct SkinInput {
-    pos: vec4<f32>,
-    nrm: vec4<f32>,
+struct SkinVertex {
+    a: vec4<f32>,
+    b: vec4<f32>,
+    c: vec4<f32>,
+    d: vec4<f32>,
 };
 
 struct SkinWeights {
@@ -33,16 +42,11 @@ struct SkinWeights {
     values: vec4<f32>,
 };
 
-struct SkinOutput {
-    pos: vec4<f32>,
-    nrm: vec4<f32>,
-};
-
 @group(0) @binding(0) var<uniform> u: SkinUniform;
-@group(0) @binding(1) var<storage, read> input: array<SkinInput>;
+@group(0) @binding(1) var<storage, read> input: array<SkinVertex>;
 @group(0) @binding(2) var<storage, read> weights: array<SkinWeights>;
 @group(0) @binding(3) var<storage, read> bones: array<mat4x4<f32>>;
-@group(0) @binding(4) var<storage, read_write> output: array<SkinOutput>;
+@group(0) @binding(4) var<storage, read_write> output: array<SkinVertex>;
 
 /// `Mat4::inverse`: the cofactor expansion, element for element, including
 /// the identity fallback for a singular blend. The flat view keeps the CPU's
@@ -127,8 +131,8 @@ fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i >= u.vertex_count {
         return;
     }
-    let p = input[i].pos.xyz;
-    let n = input[i].nrm.xyz;
+    let p = input[i].a.xyz;
+    let n = input[i].b.xyz;
     let idx = weights[i].indices;
     var values = weights[i].values;
 
@@ -141,7 +145,7 @@ fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     if (total <= 1e-6) {
         // No usable bone: the vertex keeps its rest position and normal.
-        output[i] = SkinOutput(vec4<f32>(p, 0.0), vec4<f32>(n, 0.0));
+        output[i] = SkinVertex(vec4<f32>(p, 0.0), vec4<f32>(n, 0.0), input[i].c, input[i].d);
         return;
     }
     values = values / total;
@@ -166,5 +170,10 @@ fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (the CPU's `normal_matrix`), direction-transformed and renormalised.
     let skinned = transform_point(blended, p);
     let skinned_normal = unit(transform_dir(transpose(mat_inverse(blended)), n));
-    output[i] = SkinOutput(vec4<f32>(skinned, 0.0), vec4<f32>(skinned_normal, 0.0));
+    output[i] = SkinVertex(
+        vec4<f32>(skinned, 0.0),
+        vec4<f32>(skinned_normal, 0.0),
+        input[i].c,
+        input[i].d,
+    );
 }

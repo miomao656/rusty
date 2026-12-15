@@ -72,12 +72,18 @@ matrix: Linux/macOS released, Android device-tested, Windows unsupported),
 A12b demo asset-root fallback (`models::asset_root`/`pick_asset_root`:
 `RUSTY_ASSET_DIR` → exe-adjacent `assets/` → cwd `assets/` → compile-time
 source root; packaged `landscape` smoke-tested from an extracted archive,
-from another cwd, and via the env override) — plus the earlier open-cards
+from another cwd, and via the env override), B2-skin-a GPU skinning draw path
+(`GpuSkin` rest/scan records now a shared 64 B layout, output buffer
+`VERTEX|STORAGE|COPY_SRC`, `skinned_vertex_layout`/`SKIN_STRIDE`,
+`Renderer::add_skinned_mesh` + skinned scene/transparent/depth/shadow
+pipelines, `has_skinned` bypasses cull indirect; GPU-vs-CPU rendered output
+bit-identical; `compute_only()` is now exactly GPU particles; wind/custom/
+instancing degradations documented) — plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.30%, editor 95.14%,
-1254 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.33%, editor 95.14%,
+1266 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -212,13 +218,15 @@ Linux (build + smoke + package) and macOS (build + package) archives via
   pixel-identical to raster on Metal). Unimplemented (0).
   The CPU references (cluster grid, meshlets, CPU ray traces, CPU particles)
   are **diagnostics, not the rendering path** — except where a GPU path is
-  proven ≡ them (cull, light grid). `Feature::compute_only()` marks
-  **GpuParticles** and **GpuSkinning**: their `implemented()` means compute
-  pass + CPU readback proven against the CPU oracle (`coverage_compute.rs`),
-  NOT a renderer draw pass — demo/walk particle and skin draws are CPU +
-  dynamic meshes; `active()`/`implemented()` values are unchanged. Compute
-  since P7a (`render/compute.rs` + `shaders/particles.wgsl`, `skin.wgsl`,
-  `cull.wgsl`, `lightgrid.wgsl`).
+  proven ≡ them (cull, light grid, skinning). `Feature::compute_only()` marks
+  only **GpuParticles** now: its `implemented()` means compute pass + CPU
+  readback proven against the CPU oracle (`coverage_compute.rs`), NOT a
+  renderer draw pass — the demo's embers are CPU + dynamic meshes.
+  **GpuSkinning has a frame path** (`GpuSkin` output is a `VERTEX` buffer;
+  `Renderer::add_skinned_mesh` draws it with skinned scene/transparent/depth/
+  shadow pipelines; GPU-vs-CPU pixels are bit-identical in the coverage test;
+  demo wiring follows). Compute since P7a (`render/compute.rs` +
+  `shaders/particles.wgsl`, `skin.wgsl`, `cull.wgsl`, `lightgrid.wgsl`).
 - **Adding a technology** = new `Feature` variant + `requires()` + optional
   `fallback()`; every caller already asks `FeatureGate::active`. See
   `CONTRIBUTING.md` for the full seam recipes.
@@ -290,13 +298,13 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1254 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1266 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,
   `coverage_recipes`, `coverage_asset_async`, `coverage_material_library`,
-  `coverage_custom_shader` and the compute/cull/lighting/scaling/asset/gltf/
-  offscreen/vegetation files; the platform entry lives in `crates/rusty/src/platform.rs` (lib
+  `coverage_custom_shader`, `coverage_gpu_skinning_draw` and the compute/
+  cull/lighting/scaling/asset/gltf/offscreen/vegetation files; the platform entry lives in `crates/rusty/src/platform.rs` (lib
   unit test for the error wording); editor 189 (+ `offscreen_determinism` +
   `draw_model`); examples cover walk, demo, plugin_demo and the rest. Gate
   tests assert the implemented/unimplemented feature lists
