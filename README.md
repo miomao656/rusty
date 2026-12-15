@@ -34,7 +34,7 @@ engine/
     particles/          CPU particle plume (GPU sim lives in rusty)
     animation/          skeletal animation with cross-fade (GPU skinning where compute is available)
     raytracing/         CPU ray-traced shadows and reflections
-    demo/               the showcase: every technology at once
+    demo/               the showcase: every technology at once (also an Android APK example, via `--app demo`)
     walk/               the FPS walkthrough (also the Android APK example; its animals skin on the GPU where compute is available)
     plugin_demo/        the plugin seam, end to end (pass + loader + system + custom shader)
   assets/               logo, sample scenes, vendored models + terrain textures (credits per pack)
@@ -80,14 +80,19 @@ reimplementing it per app. Walk is the working example end to end
 (manifest in `examples/walk/android/`, touch input through
 `rusty::input::touch`): `sh tools/make_android_apk.sh` builds and signs
 `/tmp/walk.apk`. The APK installs and runs on the Android test device (`walk: t=1s..8s
-pos=… grounded=true` in logcat, the world rendered on screen). See
-`docs/recipes.md` §Recipe 3.
+pos=… grounded=true` in logcat, the world rendered on screen). The demo
+showcase packages the same way (manifest in `examples/demo/android/`;
+its Android entry is added): `sh tools/make_android_apk.sh --app demo`
+builds the default courtyard preset — GPU skinning, GPU particles and
+shadows — as `/tmp/demo.apk`; the demo APK builds, and its device run is
+recorded by the Lead after review. See `docs/recipes.md` §Recipe 3.
 
 ## Platforms and releases
 
 Linux x86_64 is gated in CI (lavapipe headless) and gets release archives;
 macOS arm64 is verified on the test machine (`./verify.sh`) and also gets release
-archives; Android arm64 is the device-tested `walk` APK above. Windows is
+archives; Android arm64 is the device-tested `walk` APK above (the `demo`
+APK builds the same way). Windows is
 **not supported/verified** and excluded from the matrix until a runner can
 prove it. Releases are tag-driven (`v*` → `.github/workflows/release.yml`,
 artifacts retained 14 days; packaging via `sh tools/package_release.sh`) —

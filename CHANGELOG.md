@@ -7,6 +7,34 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **DEMO-ANDROID: the demo showcase gains an Android APK path** — the
+  demo crate splits walk-style: the application moves from
+  `examples/demo/src/main.rs` to `src/lib.rs` (`[lib] name = "main"`,
+  cdylib + rlib) behind a thin desktop `src/main.rs`, so the Android
+  build links the same source as `libmain.so` entering through
+  `android_main` → `rusty::platform::run_android` with the flagless
+  `Args::defaults` shape (windowed, the default courtyard/`wide`
+  preset — the device proof for GPU skinning, GPU particles and the
+  fitted shadow map). `Args::defaults` is now the parser's single
+  source (a pure `parse_from` core the env parser wraps; unknown-arg
+  exit 2 and every flag unchanged), the windowed `App` construction is
+  one shared `App::new` for both entries, and desktop behavior
+  (evidence lines, pixels) is unchanged. New
+  `examples/demo/android/AndroidManifest.xml` (`com.example.rusty.demo`,
+  label `rusty demo`) mirrors walk's, and `tools/make_android_apk.sh`
+  generalizes to `--app walk|demo` (default `walk`, default out
+  `/tmp/<app>.apk`; the historical one-arg form still means walk +
+  that path, with `-h/--help` usage). Tests: demo unit 27→28
+  (`default_args_match_the_flagless_desktop_parse` pins flagless-parse
+  ≡ `Args::defaults` ≡ the Android args on every target), integration
+  24 unchanged; workspace 1333→1334/0; coverage rusty LINES 96.57% /
+  REGIONS 97.37%, editor LINES 95.14% / REGIONS 95.56%; verify 21/21;
+  14/14 BMPs cmp-identical to the pre-change baselines. The demo APK
+  builds (`com.example.rusty.demo`, NativeActivity launchable, arm64-v8a,
+  `android_main` exported from `libmain.so`, zero warnings) and the
+  walk one-arg form is re-verified; the demo's device run is recorded
+  by the Lead after review.
+
 - **A2-instancing: custom shader materials work on the instanced draw
   path** — the instanced queue stops ignoring `Material::custom_shader`:
   an entry with a valid handle bypasses the mesh path (counted in
