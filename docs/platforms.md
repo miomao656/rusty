@@ -35,14 +35,21 @@ workspace, then recording it here.
   `rusty-<version>-<os-tag>/` directory: the eight release binaries
   (`cube particles animation raytracing demo walk plugin_demo editor`), the
   `assets/` tree (logo, vendored models + textures **with their `CREDITS.md`
-  files**), `scenes/`, `README.md`, `CHANGELOG.md`, `LICENSE-APACHE` and
-  `LICENSE-MIT`.
+  files**), `scenes/` **when present** (it is runtime output — `--save-scene`
+  writes it and a fresh checkout has no such directory), `README.md`,
+  `CHANGELOG.md`, `LICENSE-APACHE` and `LICENSE-MIT`.
 - **Locally:** `cargo build --workspace --release` then
   `sh tools/package_release.sh <os-tag> [out-dir]` (`VERSION=` overrides the
   version read from `Cargo.toml` `[workspace.package]`). The script fails
   loudly if any binary is missing and prints the archive contents.
 
-**First-run caveat:** the release workflow has not executed on GitHub yet.
+**First-run record:** the release workflow first ran on GitHub via
+`workflow_dispatch` on 2026-12-15 and surfaced one packaging bug — the script
+required a `scenes/` directory that a git checkout never has (it is runtime
+output, and git does not track empty directories). `scenes/` is now optional
+(included when present) and the Linux packaging path was re-run to green; the
+macOS job was cancelled by the service before a runner started on the first
+run (see the run's job list) and is retried separately.
 It mirrors ci.yml's proven install steps (identical pinned action SHAs) and
 the locally verified packaging script, and the packaged layout is smoke-run
 locally — but watch the first tag run; treat a green manual

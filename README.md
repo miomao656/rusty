@@ -38,7 +38,7 @@ engine/
     walk/               the FPS walkthrough (also the Android APK example; its animals skin on the GPU where compute is available)
     plugin_demo/        the plugin seam, end to end (pass + loader + system + custom shader)
   assets/               logo, sample scenes, vendored models + terrain textures (credits per pack)
-  scenes/               RON scene files
+  scenes/               saved RON scenes (runtime output; created by --save-scene)
   docs/                 architecture, ADRs, subsystems and the surface specs
   tools/                logo generator
   art/                  screenshots written by the headless mode

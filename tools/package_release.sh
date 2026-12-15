@@ -72,12 +72,18 @@ for f in README.md CHANGELOG.md LICENSE-APACHE LICENSE-MIT; do
         exit 1
     fi
 done
-for d in assets scenes; do
-    if [ ! -d "$d" ]; then
-        echo "package_release.sh: missing $d/ at repo root" >&2
-        exit 1
-    fi
-done
+if [ ! -d assets ]; then
+    echo "package_release.sh: missing assets/ at repo root" >&2
+    exit 1
+fi
+# scenes/ is runtime output, not a tracked tree: a fresh git checkout has no
+# scenes/ directory (git cannot track an empty one), so it is optional. The
+# demo generates its scenes procedurally and `--save-scene` writes files into
+# it; include the directory when the caller has one, otherwise omit it.
+HAVE_SCENES=0
+if [ -d scenes ]; then
+    HAVE_SCENES=1
+fi
 
 PKG="rusty-$VERSION-$OS_TAG"
 STAGE_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/rusty-package.XXXXXX")
@@ -88,7 +94,12 @@ mkdir -p "$STAGE"
 for bin in $BINARIES; do
     cp "target/release/$bin" "$STAGE/$bin"
 done
-cp -R assets scenes "$STAGE/"
+cp -R assets "$STAGE/"
+if [ "$HAVE_SCENES" = 1 ]; then
+    cp -R scenes "$STAGE/"
+else
+    echo "package_release.sh: no scenes/ at repo root — omitting it (created at runtime)"
+fi
 cp README.md CHANGELOG.md LICENSE-APACHE LICENSE-MIT "$STAGE/"
 
 mkdir -p "$OUT_DIR"

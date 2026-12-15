@@ -83,7 +83,10 @@ and `plugin_demo.bmp` is the one intentionally changed baseline), A12+B11
 release workflow + platform matrix (`tools/package_release.sh`,
 `.github/workflows/release.yml` — tag `v*`/dispatch → linux + macOS archives
 via `actions/upload-artifact`, no crates.io/Release automation; `docs/platforms.md`
-matrix: Linux/macOS released, Android device-tested, Windows unsupported),
+matrix: Linux/macOS released, Android device-tested, Windows unsupported;
+first real CI run 2026-12-15 surfaced the `scenes/` packaging bug —
+REL-1 made `scenes/` optional in the package script, Linux re-run green,
+macOS job cancelled by the service before a runner started and retried),
 A12b demo asset-root fallback (`models::asset_root`/`pick_asset_root`:
 `RUSTY_ASSET_DIR` → exe-adjacent `assets/` → cwd `assets/` → compile-time
 source root; packaged `landscape` smoke-tested from an extracted archive,
@@ -469,8 +472,8 @@ Swept 2026-12-13 (campaign-2 lanes fixed what they touched). Still stale:
   **unretired lane work orders**, not reference (they predate the whole
   campaign; some technologies they demand now exist, others don't). Treat
   the code and `art/*.log` evidence lines as truth.
-- `README.md`: badge test count and the `scenes/`/`assets/` lines drift —
-  check the tree before quoting them.
+- `README.md`: badge test count can drift — check the tree before quoting it
+  (the `scenes/` line was corrected in REL-1: it is runtime output).
 - Code comments pointing at `docs/font-spec.md` / `docs/texture-spec.md` —
   those now live in `docs/archive/lane-specs/`.
 - `HANDOFF.md` is **untracked** (working-tree only). `tasks.md` **is

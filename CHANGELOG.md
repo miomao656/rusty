@@ -550,6 +550,16 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Fixed
 
+- **Release packaging no longer requires a `scenes/` directory** (REL-1) — the
+  first real run of `.github/workflows/release.yml` (`workflow_dispatch`,
+  2026-12-15) failed in the Linux packaging step with "missing scenes/ at repo
+  root": `scenes/` is runtime output (`demo --save-scene` writes it) and a git
+  checkout never contains it, because git cannot track an empty directory.
+  `tools/package_release.sh` now requires only the tracked `assets/` tree and
+  includes `scenes/` when the caller has one (printing a note otherwise); the
+  `docs/platforms.md` artifact description and the README tree say so. The
+  Linux release job (build + smoke + package + upload) is re-run to green.
+
 - **The 2x MSAA test is capability-relative (first pushed-main CI fix)** —
   `coverage_video_rows::gpu_new_with_msaa_threads_and_falls_back` asserted
   `Gpu::new_with_msaa(…, 2).msaa_samples == 2`, which holds on Metal but not
