@@ -134,6 +134,11 @@
 //! the resolution-scale slider.
 //! `--save-scene PATH` and `--load-scene PATH` round-trip the scene graph through
 //! RON.
+//! `--settings PATH` (windowed only) loads the settings from a RON file at
+//! startup and saves them back after every ESC-menu change and on quit; a
+//! missing or invalid file keeps the defaults with a note on stderr.
+//! Offscreen runs ignore `--settings` entirely — no file I/O, evidence
+//! unchanged.
 //!
 //! Once per simulated second, and again at the end, the demo prints the
 //! capability line, the reflection and shadow paths, the particle alive counts,
@@ -166,7 +171,7 @@ use rusty::render::renderer::{QualityPreset, Renderer, SplatLayerTextures, Splat
 use rusty::render::sky::{self, SkySettings};
 use rusty::render::text_layout::Align;
 use rusty::render::{Camera, Draw, Material, PointLightGpu, SceneView};
-use rusty::settings::{Control, SettingValue, Settings};
+use rusty::settings::{Control, SettingValue, Settings, load_settings, save_settings};
 use rusty::terrain::{Heightfield, TerrainConfig};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -305,6 +310,10 @@ struct Args {
     /// The offscreen scripted first-person run (`--fps`): the landscape
     /// preset walked by a scripted [`PlayerController`].
     fps: bool,
+    /// The settings file (`--settings PATH`, windowed only): loaded at
+    /// startup, saved on every menu change and on quit. Offscreen runs
+    /// ignore it.
+    settings: Option<String>,
     /// Whether `--frames` was given explicitly; `--fps` defaults its run to
     /// 240 frames when it was not.
     frames_given: bool,
@@ -383,6 +392,7 @@ impl Args {
             load_scene: None,
             quality: None,
             fps: false,
+            settings: None,
             frames_given: false,
         };
         let mut it = std::env::args().skip(1);
@@ -407,6 +417,7 @@ impl Args {
                 "--save-scene" => a.save_scene = Some(value()),
                 "--load-scene" => a.load_scene = Some(value()),
                 "--fps" => a.fps = true,
+                "--settings" => a.settings = Some(value()),
                 other => fail(&format!("unknown argument {other}")),
             }
         }
@@ -3307,6 +3318,9 @@ struct App {
     /// The engine's settings. The demo owns the instance; the engine defines
     /// what is in it and what the ranges are.
     settings: rusty::settings::Settings,
+    /// Whether a settings-save failure has already been reported on stderr;
+    /// [`App::persist_settings`] reports only the first one per run.
+    settings_error_reported: bool,
     /// Which page the ESC menu is showing.
     menu_page: MenuPage,
     /// The camera mode: the orbit rig, or the first-person player (F on the
@@ -3326,6 +3340,36 @@ struct App {
 fn apply_audio_volume(settings: &Settings, engine: &mut Engine) {
     if let Some(SettingValue::Float(volume)) = settings.registry.get("audio.volume") {
         engine.audio.set_volume(volume);
+    }
+}
+
+/// The windowed app's starting settings: the `--settings` file when one was
+/// given and loads cleanly, the defaults otherwise. A missing or invalid
+/// file degrades to the defaults with a note on stderr — a bad settings
+/// file must not stop the app from opening.
+fn initial_settings(path: Option<&str>) -> Settings {
+    let Some(path) = path else {
+        return Settings::default();
+    };
+    match load_settings(path) {
+        Ok(settings) => settings,
+        Err(e) => {
+            eprintln!("{NAME}: {e}; keeping default settings");
+            Settings::default()
+        }
+    }
+}
+
+/// Save settings to `path` best-effort: a write failure is reported on
+/// stderr once per run (`error_reported` latches), never panics — quitting
+/// or tweaking a menu row must not crash because a disk is full or a
+/// directory went away.
+fn save_settings_best_effort(settings: &Settings, path: &str, error_reported: &mut bool) {
+    if let Err(e) = save_settings(path, settings)
+        && !*error_reported
+    {
+        eprintln!("{NAME}: {e}");
+        *error_reported = true;
     }
 }
 
@@ -3465,6 +3509,22 @@ impl App {
                     apply_audio_volume(&self.settings, engine);
                 }
             }
+        }
+        self.persist_settings();
+    }
+
+    /// Save the settings to the `--settings` path, windowed only.
+    ///
+    /// `adjust_setting` is shared with the offscreen tests, whose engine has
+    /// no window; the `window.is_some()` guard keeps the offscreen path
+    /// byte-identical (no file I/O). A write error is reported on stderr
+    /// once (see [`save_settings_best_effort`]).
+    fn persist_settings(&mut self) {
+        if !self.engine.as_ref().is_some_and(|e| e.window.is_some()) {
+            return;
+        }
+        if let Some(path) = self.args.settings.clone() {
+            save_settings_best_effort(&self.settings, &path, &mut self.settings_error_reported);
         }
     }
 
@@ -3827,6 +3887,7 @@ impl ApplicationHandler for App {
         // The menu's Quit row can only raise the flag; leaving the loop is the
         // event loop's job.
         if self.quit {
+            self.persist_settings();
             el.exit();
             return;
         }
@@ -3983,6 +4044,7 @@ fn run_windowed(args: &Args) {
             load_scene: args.load_scene.clone(),
             quality: args.quality,
             fps: args.fps,
+            settings: args.settings.clone(),
             frames_given: args.frames_given,
         },
         sim_time: 0.0,
@@ -4005,7 +4067,8 @@ fn run_windowed(args: &Args) {
         captured: false,
         menu_open: false,
         quit: false,
-        settings: rusty::settings::Settings::default(),
+        settings: initial_settings(args.settings.as_deref()),
+        settings_error_reported: false,
         menu_page: MenuPage::Main,
         mode: fps::Mode::default(),
         fps_state: None,
@@ -4049,6 +4112,7 @@ mod tests {
             load_scene: None,
             quality: None,
             fps: false,
+            settings: None,
             frames_given: false,
         };
         let mut demo = Demo::new(&mut engine, &args);
@@ -4090,9 +4154,17 @@ mod tests {
 
     /// The ESC menu's master-volume row reaches the audio backend (here the
     /// offscreen `NullAudio`), while the effects row stays registry-only:
-    /// the mixer has one master volume and no per-bus gains.
+    /// the mixer has one master volume and no per-bus gains. The same clicks
+    /// must not write a settings file: this engine has no window, so
+    /// `persist_settings` stays out of the offscreen path even with
+    /// `--settings` set (the offscreen guard).
     #[test]
     fn audio_volume_menu_row_reaches_the_mixer() {
+        let settings_path = std::env::temp_dir().join(format!(
+            "demo_settings_offscreen_guard_{}.ron",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&settings_path);
         let engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
         let mut app = App {
             engine: Some(engine),
@@ -4111,6 +4183,7 @@ mod tests {
                 load_scene: None,
                 quality: None,
                 fps: false,
+                settings: Some(settings_path.to_str().expect("utf8 temp path").to_string()),
                 frames_given: false,
             },
             sim_time: 0.0,
@@ -4134,6 +4207,7 @@ mod tests {
             menu_open: false,
             quit: false,
             settings: Settings::default(),
+            settings_error_reported: false,
             menu_page: MenuPage::Main,
             mode: fps::Mode::default(),
             fps_state: None,
@@ -4170,6 +4244,90 @@ mod tests {
             "the effects row reached the mixer: {}",
             engine.audio.volume()
         );
+        assert!(
+            !settings_path.exists(),
+            "an offscreen adjust_setting wrote {}",
+            settings_path.display()
+        );
+    }
+
+    /// `initial_settings` is the windowed startup seam: no path and a
+    /// missing file both degrade to the defaults, and a saved file loads
+    /// its values into the app's settings.
+    #[test]
+    fn initial_settings_defaults_and_loads() {
+        let default = Settings::default();
+        for got in [
+            initial_settings(None),
+            initial_settings(Some(
+                std::env::temp_dir()
+                    .join(format!("demo_settings_missing_{}.ron", std::process::id()))
+                    .to_str()
+                    .expect("utf8 temp path"),
+            )),
+        ] {
+            assert_eq!(got.fov, default.fov);
+            assert_eq!(
+                got.registry.get("audio.volume"),
+                default.registry.get("audio.volume")
+            );
+        }
+
+        let path =
+            std::env::temp_dir().join(format!("demo_settings_initial_{}.ron", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut saved = Settings {
+            fov: 88.0,
+            ..Settings::default()
+        };
+        saved.registry.set("audio.volume", SettingValue::Float(0.3));
+        save_settings(path.to_str().expect("utf8 temp path"), &saved)
+            .expect("the settings file writes");
+        let loaded = initial_settings(Some(path.to_str().expect("utf8 temp path")));
+        assert_eq!(loaded.fov, 88.0, "the saved scalar reached the app");
+        assert_eq!(
+            loaded.registry.get("audio.volume"),
+            Some(SettingValue::Float(0.3)),
+            "the saved registry value reached the app"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `save_settings_best_effort` writes on the happy path and latches its
+    /// reported flag on the first failure instead of panicking or spamming.
+    #[test]
+    fn save_settings_best_effort_writes_and_reports_once() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let path = dir.join(format!("demo_settings_save_{pid}.ron"));
+        let _ = std::fs::remove_file(&path);
+        let mut reported = false;
+        let settings = Settings {
+            fov: 77.0,
+            ..Settings::default()
+        };
+        save_settings_best_effort(
+            &settings,
+            path.to_str().expect("utf8 temp path"),
+            &mut reported,
+        );
+        assert!(!reported, "a successful save reports nothing");
+        let loaded = load_settings(path.to_str().expect("utf8 temp path"))
+            .expect("the saved file reads back");
+        assert_eq!(loaded.fov, 77.0);
+        let _ = std::fs::remove_file(&path);
+
+        // A regular file where a directory is needed makes the write fail;
+        // the flag latches so later saves stay silent.
+        let blocker = dir.join(format!("demo_settings_blocker_{pid}"));
+        std::fs::write(&blocker, b"not a directory").expect("the blocker writes");
+        let bad = blocker.join("settings.ron");
+        let bad_str = bad.to_str().expect("utf8 temp path");
+        save_settings_best_effort(&settings, bad_str, &mut reported);
+        assert!(reported, "the first failure is reported (flag latched)");
+        save_settings_best_effort(&settings, bad_str, &mut reported);
+        assert!(reported, "the flag stays latched");
+        let _ = std::fs::remove_file(&blocker);
     }
 
     /// The panel height accounts for the wrapped footer strip, and a click

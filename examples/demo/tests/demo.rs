@@ -1178,6 +1178,67 @@ fn read_file_waits_for_a_late_file() {
     assert_eq!(bytes, b"late");
 }
 
+/// 21. `--settings PATH` is accepted offscreen and ignored there: the run
+///     succeeds, prints its evidence, and neither reads nor creates the
+///     file (a nonexistent settings file must not fail or be written by an
+///     offscreen run).
+#[test]
+fn settings_flag_is_accepted_and_ignored_offscreen() {
+    let dir = scratch("settings-offscreen");
+    let settings_path = dir.join("settings.ron");
+    let stdout = run_checked(&[
+        "--offscreen",
+        "--frames",
+        "5",
+        "--width",
+        "64",
+        "--height",
+        "48",
+        "--settings",
+        settings_path.to_str().unwrap(),
+    ]);
+    assert!(
+        stdout.contains("frames=5"),
+        "missing frame count in:\n{stdout}"
+    );
+    assert!(
+        !settings_path.exists(),
+        "the offscreen run wrote {}",
+        settings_path.display()
+    );
+}
+
+/// 22. An unknown argument still fails with exit 2 now that `--settings`
+///     exists.
+#[test]
+fn an_unknown_argument_still_fails_with_exit_two() {
+    let out = run(&["--offscreen", "--frames", "1", "--bogus"]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// 23. `--settings` without its PATH value fails with exit 2, like every
+///     other valued flag.
+#[test]
+fn settings_without_a_path_fails_with_exit_two() {
+    let out = run(&["--offscreen", "--settings"]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--settings needs a value"),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The guard does not mask a real path bug: a file that never appears fails
 /// after the bounded poll, and the panic names the path and the attempt count.
 #[test]

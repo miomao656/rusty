@@ -62,6 +62,7 @@ Every binary accepts the same headless contract:
 | `--seed N` | deterministic seed |
 | `--screenshot PATH` | write a 24-bit BMP of the last frame |
 | `--scene PATH` | load a scene on start (editor) |
+| `--settings PATH` | load/save settings (demo, windowed only; ignored offscreen) |
 
 The headless path prints frame counts, simulated seconds, average and worst
 tick milliseconds, and whatever the binary is measuring, then exits zero. That

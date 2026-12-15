@@ -38,6 +38,29 @@
 //! registry.add(Box::new(GameplayGroup { difficulty: 1 }));
 //! assert_eq!(registry.groups()[0].title(), "Gameplay");
 //! ```
+//!
+//! # Settings files
+//!
+//! [`Settings::to_ron`] writes [`Settings`] as a versioned RON document
+//! ([`SettingsFile`], [`SETTINGS_VERSION`] today) and [`Settings::from_ron`]
+//! reads one back. The file carries the scalar fields plus every registry
+//! row in row order ([`SettingsRegistry::all_rows`]), so it is
+//! self-describing and its output is stable. [`load_settings`] and
+//! [`save_settings`] are the file wrappers around that pair.
+//!
+//! Loading is tolerant, in the degrade-don't-panic spirit: a field the file
+//! omits takes its default, an unknown top-level field is ignored, and an
+//! unknown key in `values` is ignored (it may belong to a newer build). The
+//! scalar fields are then clamped by [`Settings::clamp`] and each registry
+//! value goes through its group's setter, which clamps sliders and refuses
+//! wrong-shaped or out-of-range choices. What is *not* tolerated is a file
+//! from a newer format version (rejected by name) or malformed RON. Keys a
+//! group accepts through `set` but never lists as a row (today
+//! `video.width`/`video.height`) are not persisted, because `values` is
+//! built from the rows.
+
+use ron::ser::{PrettyConfig, to_string_pretty};
+use serde::{Deserialize, Serialize};
 
 /// The fixed simulation step used by the movement defaults below.
 pub const DEFAULT_SENSITIVITY: f32 = 0.0008;
@@ -51,7 +74,7 @@ pub const DEFAULT_FOV: f32 = 62.0;
 pub const DEFAULT_VOLUME: f32 = 1.0;
 
 /// A value a setting can hold.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SettingValue {
     /// A checkbox.
     Bool(bool),
@@ -535,6 +558,60 @@ impl SettingsGroup for VideoGroup {
     }
 }
 
+/// Settings file format version written by [`Settings::to_ron`] and accepted
+/// by [`Settings::from_ron`]. A file naming a newer version is rejected by
+/// name; a file that omits `version` takes this version through
+/// [`SettingsFile`]’s `Default`.
+pub const SETTINGS_VERSION: u32 = 1;
+
+/// The on-disk shape of a [`Settings`]: the scalar fields plus every
+/// registry row as a `(key, value)` pair, in row order.
+///
+/// `values` is a `Vec` rather than a map so the file lists rows in the
+/// order [`SettingsRegistry::all_rows`] yields them — the same order a
+/// settings menu shows — which keeps the written file stable and readable.
+/// Every field defaults (see the `Default` impl, which mirrors
+/// [`Settings::default`]’s scalars), so a hand-written file may carry only
+/// the fields it overrides.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingsFile {
+    /// Format version; [`SETTINGS_VERSION`] today.
+    pub version: u32,
+    /// Radians of yaw and pitch per pixel of mouse travel.
+    pub mouse_sensitivity: f32,
+    /// Invert the vertical mouse axis.
+    pub invert_y: bool,
+    /// Walking speed in world units per second.
+    pub move_speed: f32,
+    /// Speed multiplier while sprinting.
+    pub sprint_multiplier: f32,
+    /// Horizontal field of view in degrees.
+    pub fov: f32,
+    /// Draw the debug overlay.
+    pub overlay: bool,
+    /// Draw the cluster grid.
+    pub grid: bool,
+    /// Every registry row, in row order. Unknown keys are ignored on load.
+    pub values: Vec<(String, SettingValue)>,
+}
+
+impl Default for SettingsFile {
+    fn default() -> SettingsFile {
+        SettingsFile {
+            version: SETTINGS_VERSION,
+            mouse_sensitivity: DEFAULT_SENSITIVITY,
+            invert_y: false,
+            move_speed: DEFAULT_MOVE_SPEED,
+            sprint_multiplier: DEFAULT_SPRINT,
+            fov: DEFAULT_FOV,
+            overlay: true,
+            grid: false,
+            values: Vec::new(),
+        }
+    }
+}
+
 /// Everything a player can turn that is common to every game built on the
 /// engine. Game-specific options belong in a [`SettingsGroup`], not here.
 pub struct Settings {
@@ -644,6 +721,86 @@ impl Settings {
         }
     }
 
+    /// Write these settings as pretty RON ([`SettingsFile`]).
+    ///
+    /// `values` lists *every* row from [`SettingsRegistry::all_rows`] in row
+    /// order, including values still at their defaults, so the file is
+    /// self-describing and the output is stable for a given `Settings`.
+    /// Serialisation cannot fail for a well-formed [`SettingsFile`]; the
+    /// error branch writes a comment line instead of panicking, which the
+    /// reader then reports as a parse error (the `scene::serialize`
+    /// pattern).
+    #[must_use]
+    pub fn to_ron(&self) -> String {
+        let file = SettingsFile {
+            version: SETTINGS_VERSION,
+            mouse_sensitivity: self.mouse_sensitivity,
+            invert_y: self.invert_y,
+            move_speed: self.move_speed,
+            sprint_multiplier: self.sprint_multiplier,
+            fov: self.fov,
+            overlay: self.overlay,
+            grid: self.grid,
+            values: self
+                .registry
+                .all_rows()
+                .into_iter()
+                .map(|row| (row.key.to_string(), row.value))
+                .collect(),
+        };
+        match to_string_pretty(&file, PrettyConfig::default()) {
+            Ok(text) => text,
+            Err(e) => format!("// settings file could not be written: {e}\n"),
+        }
+    }
+
+    /// Read settings back from RON text written by [`Settings::to_ron`].
+    ///
+    /// Starts from [`Settings::default`], applies the file’s scalar fields
+    /// and clamps them ([`Settings::clamp`]), then applies each `values`
+    /// entry through the registry: an unknown key (a newer build’s row) is
+    /// ignored, and each group’s setter clamps or refuses out-of-range
+    /// values. A field the file omits takes its default; an unknown
+    /// top-level field is ignored.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the problem when the text is not valid RON,
+    /// when its `version` is newer than [`SETTINGS_VERSION`], or when it
+    /// names the unsupported version 0.
+    pub fn from_ron(text: &str) -> Result<Settings, String> {
+        let file: SettingsFile =
+            ron::from_str(text).map_err(|e| format!("settings file is not valid RON: {e}"))?;
+        if file.version > SETTINGS_VERSION {
+            return Err(format!(
+                "settings file version {} is newer than the supported version {SETTINGS_VERSION}",
+                file.version
+            ));
+        }
+        if file.version == 0 {
+            return Err(format!(
+                "settings file version 0 is not supported (expected {SETTINGS_VERSION})"
+            ));
+        }
+        let mut settings = Settings {
+            mouse_sensitivity: file.mouse_sensitivity,
+            invert_y: file.invert_y,
+            move_speed: file.move_speed,
+            sprint_multiplier: file.sprint_multiplier,
+            fov: file.fov,
+            overlay: file.overlay,
+            grid: file.grid,
+            ..Settings::default()
+        };
+        settings.clamp();
+        for (key, value) in &file.values {
+            // Unknown keys from a newer version are tolerated: `set`
+            // returns false and the entry is skipped.
+            let _ = settings.registry.set(key, *value);
+        }
+        Ok(settings)
+    }
+
     /// The signed yaw and pitch deltas for a frame of mouse travel.
     ///
     /// Keeping the sign convention here means an application cannot invert one
@@ -669,6 +826,30 @@ impl Settings {
             .group("video")
             .and_then(|g| g.as_any().downcast_ref::<VideoGroup>())
     }
+}
+
+/// Load [`Settings`] from the RON file at `path` (see [`Settings::from_ron`]
+/// for the format and its tolerance rules).
+///
+/// # Errors
+///
+/// Returns a message naming `path` when the file cannot be read or does not
+/// parse as a settings file.
+pub fn load_settings(path: &str) -> Result<Settings, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read settings file {path}: {e}"))?;
+    Settings::from_ron(&text).map_err(|e| format!("settings file {path}: {e}"))
+}
+
+/// Save [`Settings`] to the RON file at `path`, overwriting any previous
+/// file. Parent directories are not created.
+///
+/// # Errors
+///
+/// Returns a message naming `path` when the file cannot be written.
+pub fn save_settings(path: &str, settings: &Settings) -> Result<(), String> {
+    std::fs::write(path, settings.to_ron())
+        .map_err(|e| format!("cannot write settings file {path}: {e}"))
 }
 /// The seam, proved.
 ///

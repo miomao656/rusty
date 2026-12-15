@@ -26,12 +26,14 @@ audio (WAV decode, `load_file_sound`/`play_sound`, play_clip, walk
 jump/land sounds, demo master-volume wiring), A1+B9 text layout
 (`render::text_layout`: measure/wrap/align; overlay `text_block`/`text_wrapped`)
 + a minimal immediate-mode UI helper (`render::ui`: Rect/Ui/button/toggle/
-slider; demo menu footer uses the wrapped text) — plus the earlier open-cards
+slider; demo menu footer uses the wrapped text), A5a settings persistence
+(`Settings::to_ron/from_ron`, `settings::load_settings/save_settings`; demo
+`--settings PATH` windowed load/save) — plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.31%, editor 95.14%,
-1160 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.46%, editor 95.14%,
+1175 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -83,7 +85,7 @@ export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 | **Everything** | `./verify.sh` — 21 gates; captured gates log to `art/*.log`, BMPs land in `art/*.bmp` |
 | Everything, quick | `./verify.sh --fast` — skips the **coverage block** (clean + both 95% gates); release build + headless binaries still run (`verify.sh`'s own usage comment claiming it also skips headless is stale) |
 | Smoke test | `./target/release/cube --offscreen --frames 200 --screenshot art/cube.bmp` |
-| Demo | `./target/release/demo --offscreen --frames 240 --preset wide\|pool\|colonnade\|overlay\|landscape --screenshot art/demo-*.bmp` (also `--no-post`, `--quality low\|medium\|high\|ultra`, `--save-scene`, `--load-scene`) |
+| Demo | `./target/release/demo --offscreen --frames 240 --preset wide\|pool\|colonnade\|overlay\|landscape --screenshot art/demo-*.bmp` (also `--no-post`, `--quality low\|medium\|high\|ultra`, `--save-scene`, `--load-scene`, `--fps`, and windowed-only `--settings PATH`) |
 | Editor | `./target/release/editor --offscreen --frames N --screenshot PATH [--scene PATH] [--width N] [--height N]` (unknown flags silently ignored; defaults 1600×900, 1 frame) |
 | Walk (FPS) | `./target/release/walk --offscreen --frames 300 --screenshot art/walk.bmp` — FPS walkthrough of the generated world (forest, animated stream, walk-in house, mountains, wandering animals): deterministic scripted walk with movement/jump/grounded/scene evidence; windowed: click grabs cursor, mouse-look, WASD, Space jump, ESC releases |
 
@@ -231,7 +233,7 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1160 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1175 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips` and the compute/cull/lighting/scaling/asset/gltf/

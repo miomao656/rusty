@@ -49,6 +49,28 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Added
 
+- **Settings persistence + demo `--settings PATH` (plan A5 part 1).**
+  `SettingValue` derives serde, and `Settings` round-trips through a
+  versioned RON file (`SettingsFile` with `SETTINGS_VERSION` = 1,
+  `Settings::to_ron`/`from_ron`, plus `load_settings`/`save_settings` in
+  `rusty::settings`): the scalar fields plus every registry row in row
+  order (`values: Vec<(String, SettingValue)>`), so the file is
+  self-describing. Loading degrades, never panics: missing fields take
+  defaults, unknown keys and unknown top-level fields are ignored, a
+  newer version is rejected by name, malformed RON is rejected by name,
+  scalars are clamped by `Settings::clamp` and registry values by their
+  group's setter. The demo's `--settings PATH` is windowed-only: it loads
+  at startup (a bad/missing file keeps the defaults with a stderr note),
+  saves after every ESC-menu change and on quit (a write error is
+  reported on stderr once), and offscreen runs ignore it with no file
+  I/O. Tests: `crates/rusty/tests/coverage_settings.rs` (10: default and
+  modified round-trips incl. registry rows, unknown-key/field tolerance,
+  clamps incl. NaN, malformed/future-version rejection, missing-file and
+  unwritable-path errors, temp-file save/load) + demo unit (initial
+  settings load/default degrade, best-effort save latch, offscreen
+  no-write guard in the audio-volume test) and integration (`--settings`
+  accepted and ignored offscreen, unknown arg and valueless `--settings`
+  still exit 2).
 - **Text layout + minimal immediate-mode UI (plan A1+B9).** New pure
   `render::text_layout` (`measure`/`wrap`/`layout`, `TextMetrics`/
   `TextBlock`/`Align`): per-line `font::text_width` measurement (explicit
