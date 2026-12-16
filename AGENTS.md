@@ -552,7 +552,8 @@ through agent harness subagents or directly, under the same review gate.
 1. ~~Merge to `main`?~~ **DONE 2026-12-13** (user approval; fast-forward to
    `627ad19`).
 2. ~~Push?~~ **DONE 2026-12-13** (`origin/main` == `627ad19`).
-3. Android lane on the Android test device (extension, user-chosen 2026-12-12):
+3. ~~First real release?~~ **DONE 2026-12-16** — `main` `848bb82` + annotated tag `v0.1.0` pushed; release workflow run `49821078639` green on both jobs; GitHub Release `v0.1.0` published manually with both archives attached (see `docs/platforms.md` first-tag record).
+4. Android lane on the Android test device (extension, user-chosen 2026-12-12):
    **done on device** — `sh tools/make_android_apk.sh` builds the signed
    walk APK from `examples/walk/android/AndroidManifest.xml`; installed and
    running on the Android test device (landscape, full world, live sim). Touch: left-half

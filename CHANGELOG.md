@@ -5,6 +5,12 @@ Keep a Changelog; the versioning follows SemVer.
 
 ## [Unreleased]
 
+- **v0.1.0 released (2026-12-16)** — tag `v0.1.0` on `848bb82`; release workflow run
+  `49821078639` green on both jobs (Linux x86_64 + macOS arm64 archives);
+  GitHub Release `v0.1.0` published with
+  `rusty-0.1.0-linux-x86_64.tar.gz` and `rusty-0.1.0-macos-arm64.tar.gz`
+  attached. See `docs/platforms.md` first-tag record.
+
 ### Changed
 
 - **GPU particle path: one command buffer + one submit per frame for all GPU

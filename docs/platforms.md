@@ -10,7 +10,7 @@ the machinery is `.github/workflows/release.yml` + `tools/package_release.sh`.
 |---|---|---|
 | **Linux x86_64** | CI (`.github/workflows/ci.yml`, `ubuntu-latest`): fmt / clippy / build, the full test suite and both 95% coverage gates under `xvfb-run`, plus headless evidence screenshots — all on lavapipe (software Vulkan), the same setup `verify.sh` uses locally | `rusty-<version>-linux-x86_64.tar.gz` from the release workflow (with offscreen smoke runs before packaging) |
 | **macOS arm64** | The test machine: full `./verify.sh` (21 gates, incl. coverage and headless runs) locally on Apple Silicon/Metal | `rusty-<version>-macos-arm64.tar.gz` from the release workflow (build-only job: compiles + packages; no GPU smoke on the headless runner) |
-| **Android arm64** | `walk` APK via `sh tools/make_android_apk.sh`, installed and run on the Android test device (device-tested; `docs/recipes.md` Recipe 3); `demo` APK via `sh tools/make_android_apk.sh --app demo` — installed and run on the Android test device: logcat `demo: caps … compute=true int64=false`, `particles=gpu embers=288..680 dust=600 anim=banner … skinning=gpu`, `shadows=ortho(2048x2048,on)`, physics/cull/light-grid/post active, 11 s of evidence + courtyard screenshot, no panic. GPU particles require only compute (PRNG-32: xorshift32 emission RNG, no shader uses 64-bit integers; `SHADER_INT64` is informational only — the int64-less Adreno 640 runs the GPU embers). Measured tradeoff on that device: ~37 ms/frame with GPU embers vs ~16 ms/frame with the P-INT64 CPU-ember fallback — correct but slower at this load; recorded for adaptive selection | Not in the tag release — the APKs are built separately, on demand |
+| **Android arm64** | `walk` APK via `sh tools/make_android_apk.sh`, installed and run on the Android test device (device-tested; `docs/recipes.md` Recipe 3); `demo` APK via `sh tools/make_android_apk.sh --app demo` — installed and run on the Android test device: logcat `demo: caps … compute=true int64=false`, `particles=gpu embers=288..680 dust=600 anim=banner … skinning=gpu`, `shadows=ortho(2048x2048,on)`, physics/cull/light-grid/post active, 11 s of evidence + courtyard screenshot, no panic. GPU particles require only compute (PRNG-32: xorshift32 emission RNG, no shader uses 64-bit integers; `SHADER_INT64` is informational only — the int64-less Adreno 640 runs the GPU embers). Measured tradeoff on that device: ~37 ms/frame with GPU embers vs ~16 ms/frame with the P-INT64 CPU-ember fallback — correct but slower at this load; follow-up closed 2026-12-16 by the cheaper-dispatch route (`GpuSim::submit_batch`: one command buffer + one submit per frame for all ember columns; the Android test device was not re-measured) | Not in the tag release — the APKs are built separately, on demand |
 | **Windows** | **Not supported / not verified.** Excluded from CI and from the release matrix until a runner can prove the build. No claim is made. | None |
 
 The rule behind the table: a platform is in the matrix only where a runner or
@@ -59,6 +59,25 @@ It mirrors ci.yml's proven install steps (identical pinned action SHAs) and
 the locally verified packaging script, and the packaged layout is smoke-run
 locally — but watch the first tag run; treat a green manual
 `workflow_dispatch` rehearsal as the real proof.
+
+**First tag release (v0.1.0, 2026-12-16).** Tag `v0.1.0` on `848bb82` was
+pushed to GitHub; the release workflow run
+[`49821078639`](https://github.com/example/rusty/actions/runs/49821078639)
+went **green on both jobs** — Linux x86_64 build + cube/demo smoke + package
++ upload (10m02s), macOS arm64 on `macos-15` build + package + upload
+(10m09s). Artifacts were downloaded and the **macOS archive smoke-run
+locally** on the test machine from an extracted archive in another cwd: `cube
+--offscreen --frames 20` exit 0 (`rotation=143.2deg`) and `demo --offscreen
+--frames 30 --preset landscape` exit 0 (models `trees/96 rocks/36 grass/504
+bushes/16 tree_verts/1581 water=on`), both BMPs 960x600; the Linux archive
+cannot run on macOS and its smoke is the workflow's own job (green). The
+release was published manually as
+[GitHub Release `v0.1.0`](https://github.com/example/rusty/releases/tag/v0.1.0)
+with both archives attached:
+`rusty-0.1.0-linux-x86_64.tar.gz` (69,664,102 B, sha256 `8f4e15e8…`)
+and `rusty-0.1.0-macos-arm64.tar.gz` (49,358,659 B, sha256 `3c23aa61…`).
+Main CI run `49821074705` on `848bb82` was in progress at write time
+(fmt/clippy/build and headless evidence green; tests job running).
 
 ## What is NOT automated
 
