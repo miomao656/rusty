@@ -68,19 +68,23 @@
 //! [`Renderer::register_custom_shader`] (the source is
 //! [`crate::render::custom_shader::PRELUDE`] plus the caller's entry
 //! points) and a [`Material`] selects the resulting pipelines with
-//! [`Material::custom_shader`]. Registration builds two variants per
-//! shader — the opaque-phase pipeline and a transparent variant mirroring
-//! `scene_transparent_pipeline` (depth writes off, `LessEqual`) — and a
-//! draw whose material carries a *valid* custom handle routes by the
+//! [`Material::custom_shader`]. Registration builds the opaque-phase
+//! pipeline, a transparent variant mirroring `scene_transparent_pipeline`
+//! (depth writes off, `LessEqual`), and — where the mesh path was
+//! built — a mesh variant (the engine's task/mesh stages with the
+//! custom `fs_main`, [`meshpass::MeshPass::build_custom_pipeline`]) — and
+//! a draw whose material carries a *valid* custom handle routes by the
 //! material alone: an opaque custom draw renders in the opaque phase
 //! through the custom pipeline (same layout/targets/depth/MSAA as the
 //! scene pipeline, group 3 flag-off, per-draw params at the draw's
-//! original slot), while a transparent custom draw ([`is_transparent`]:
+//! original slot), or through its mesh variant when the mesh path is
+//! armed and the draw is unblocked (see the mesh-path paragraph
+//! below), while a transparent custom draw ([`is_transparent`]:
 //! `blend`/alpha<1/tint alpha<1) joins the sorted transparent pass —
 //! back-to-front by model translation, like ordinary transparent draws —
 //! and renders through the custom transparent pipeline with depth writes
-//! off, so the WGSL fragment alpha is the blend alpha. Both paths skip
-//! the mesh-shader, built-in wind and indirect-cull paths (a custom shader
+//! off, so the WGSL fragment alpha is the blend alpha. Both paths skip the
+//! built-in wind and indirect-cull paths (a custom shader
 //! can still apply the shared `wind_displace` sway itself); when any valid custom
 //! draw is present (or any transparent draw) the cull's indirect records
 //! are not consumed for the frame (pixels unchanged, only the culling
@@ -100,9 +104,25 @@
 //! is transparent — still unsorted in the instanced phase) with the
 //! entry's instance group bound at group 3, so a vertex stage that passes
 //! its `@builtin(instance_index)` to `std_vertex`/`std_vertex_wind` gets
-//! the per-instance matrix; the mesh path never carries a custom entry
-//! (counted in `mesh_report.instanced_fallback` on an armed frame), and
-//! an unknown handle degrades to the ordinary instanced scene pipeline.
+//! the per-instance matrix; an unknown handle degrades to the ordinary
+//! instanced scene pipeline.
+//! Custom draws on the mesh-shader path: an **opaque** custom draw (a view
+//! draw or an instanced entry) rides the mesh path when the path is armed,
+//! the draw is not wind-flagged (the mesh stage mirrors the non-wind vertex
+//! math — and a custom instanced material with wind on sways through
+//! `std_vertex_wind` while a standard instanced entry never does), within
+//! the draw-table capacity (and, for an instanced entry, the adapter's
+//! task-grid limit), not transparent and carrying its mesh-data group; it
+//! counts in `mesh_report.draws_routed` / `instanced_routed` +
+//! `task_workgroups`. Everything else keeps the raster custom pipeline and
+//! counts `draws_fallback` / `instanced_fallback` on an armed frame: wind-
+//! flagged draws, transparent custom draws (the mesh path has no
+//! transparent variant: a transparent draw stays on the custom transparent
+//! pipeline in the sorted transparent pass, and a transparent instanced
+//! entry stays on the custom transparent variant, still unsorted), skinned
+//! draws, past-capacity slots, and adapters without the path
+//! (`pipeline_mesh` is `None`). The pixels are identical either way — the
+//! raster path is the reference.
 //! Registration validates through wgpu error scopes: a shader
 //! that fails to compile or link returns `Err` naming it and registers
 //! nothing — the renderer stays usable and the caller never panics on bad
@@ -431,9 +451,10 @@ impl Material {
     /// with a valid handle draws through the custom pipeline (transparent
     /// variant for a transparent material, still unsorted) with its
     /// instance group bound, so `std_vertex(inst, input)` applies the
-    /// per-instance matrix; the mesh path never carries it. An unknown
-    /// handle degrades to the forward (scene, or scene-transparent)
-    /// pipeline.
+    /// per-instance matrix; a non-wind opaque entry also rides the mesh
+    /// path when it is armed (its per-shader mesh variant), while a wind-
+    /// flagged or transparent entry stays raster. An unknown handle
+    /// degrades to the forward (scene, or scene-transparent) pipeline.
     #[must_use]
     pub fn custom_shader(mut self, handle: u32) -> Material {
         self.custom_shader = Some(handle);
@@ -3924,11 +3945,14 @@ impl Renderer {
     /// a transparent custom material uses the transparent variant (depth
     /// writes off) but stays unsorted in the instanced phase, while an
     /// ordinary transparent instanced material keeps the legacy scene
-    /// pipeline (depth writes on). The mesh path never carries a custom
-    /// entry (counted as an instanced fallback when armed); an unknown
-    /// handle degrades to the scene pipeline. Instanced draws are not
-    /// frustum-culled (the cull pass tests the view's own draws) and
-    /// contribute no per-instance velocity (their velocity slot is zeroed).
+    /// pipeline (depth writes on). A non-wind opaque custom entry rides the
+    /// mesh path through the shader's mesh variant when it is armed and
+    /// fits the adapter's task-grid limit (`instanced_routed`); a
+    /// wind-flagged or transparent custom entry stays raster
+    /// (`instanced_fallback` when armed). An unknown handle degrades to
+    /// the scene pipeline. Instanced draws are not frustum-culled (the
+    /// cull pass tests the view's own draws) and contribute no
+    /// per-instance velocity (their velocity slot is zeroed).
     pub fn queue_instanced_draw(&mut self, mesh: u32, material: u32, instances: u32) {
         self.instanced_queue.push((mesh, material, instances));
     }
@@ -4265,17 +4289,23 @@ impl Renderer {
     /// [`crate::render::custom_shader::PRELUDE`] — with the scene
     /// pipeline's layout, vertex buffers, colour targets (colour +
     /// velocity), depth state and MSAA, and store them under `name`. Two
-    /// variants are built from the same module: the opaque-phase pipeline
-    /// and a transparent one (depth writes off, `LessEqual` compare,
-    /// mirroring `scene_transparent_pipeline`'s state exactly — same
-    /// targets/blend/vertex layout/layout/MSAA/pipeline cache). Returns
-    /// the registration index a material selects through
+    /// raster variants are built from the same module: the opaque-phase
+    /// pipeline and a transparent one (depth writes off, `LessEqual`
+    /// compare, mirroring `scene_transparent_pipeline`'s state exactly —
+    /// same targets/blend/vertex layout/layout/MSAA/pipeline cache). Where
+    /// the mesh-shader path was built ([`Self::mesh_pass`] is `Some`), a
+    /// third pipeline joins them: the engine's task/mesh stages with this
+    /// module's `fs_main` as the fragment stage
+    /// ([`meshpass::MeshPass::build_custom_pipeline`]), so opaque custom
+    /// draws can ride the mesh path; it is `None` where the adapter lacks
+    /// the path. Returns the registration index a material selects through
     /// [`Material::custom_shader`].
     ///
     /// Semantics are replace-by-name: registering an already-registered
-    /// name swaps both pipelines in place and returns the same index;
+    /// name swaps all three in place and returns the same index;
     /// a new name appends. Validation runs under wgpu error scopes around
-    /// both shader-module and pipeline creation (both variants under one
+    /// both shader-module and pipeline creation (all raster/mesh variants
+    /// under one
     /// scope), so invalid WGSL, a missing `vs_main`/`fs_main` entry point,
     /// or a layout mismatch in either variant returns
     /// `Err("custom shader '<name>': <validation error>")` instead of the
@@ -4296,11 +4326,11 @@ impl Renderer {
         if let Some(err) = pollster::block_on(module_scope.pop()) {
             return Err(format!("custom shader '{name}': {err}"));
         }
-        // Both variants share every state bit except depth — the same
+        // Both raster variants share every state bit except depth — the same
         // factoring as `make_scene_pipeline` in `Renderer::new`, so the
         // transparent variant mirrors `scene_transparent_pipeline` by
-        // construction. Both are created under one error scope below: a
-        // validation error in either registers nothing.
+        // construction. All three variants are created under one error scope
+        // below: a validation error in any of them registers nothing.
         let make_pipeline = |variant: &str,
                              depth_write_enabled: bool,
                              depth_compare: wgpu::CompareFunction|
@@ -4368,6 +4398,14 @@ impl Renderer {
         let pipeline = make_pipeline("opaque", true, wgpu::CompareFunction::Less);
         let pipeline_transparent =
             make_pipeline("transparent", false, wgpu::CompareFunction::LessEqual);
+        // The mesh variant: the engine's task/mesh stages with this module's
+        // fragment stage, built on the mesh path's own layout. `None` where
+        // the adapter lacks the path — the opaque custom draws then stay on
+        // the raster pipeline (same pixels).
+        let pipeline_mesh = self
+            .mesh_pass
+            .as_ref()
+            .map(|mp| mp.build_custom_pipeline(device, &module, self.pipeline_cache.as_ref()));
         if let Some(err) = pollster::block_on(pipeline_scope.pop()) {
             return Err(format!("custom shader '{name}': {err}"));
         }
@@ -4378,6 +4416,7 @@ impl Renderer {
         {
             self.custom_shaders[idx].pipeline = pipeline;
             self.custom_shaders[idx].pipeline_transparent = pipeline_transparent;
+            self.custom_shaders[idx].pipeline_mesh = pipeline_mesh;
             return Ok(idx as u32);
         }
         self.custom_shaders
@@ -4385,6 +4424,7 @@ impl Renderer {
                 name: name.to_owned(),
                 pipeline,
                 pipeline_transparent,
+                pipeline_mesh,
             });
         Ok((self.custom_shaders.len() - 1) as u32)
     }
@@ -6235,18 +6275,65 @@ impl Renderer {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                     continue;
                 }
-                // A valid custom-shader handle on an opaque material
-                // draws through its own pipeline here, opaque-phase:
-                // groups 0..=3 exactly as the scene pipeline binds them
-                // (globals, this material, per-draw params at the original
-                // slot `i`, flag-off instance group), mesh path/wind/
-                // cull-indirect skipped, always a direct draw. (A
-                // transparent custom draw never reaches here — the
-                // transparent skip above routed it to the transparent
-                // phase's custom variant.) An unknown handle never reaches
-                // here (`custom_pipeline_index` is `None`) and degrades to
-                // the ordinary paths below.
+                // A valid custom-shader handle on an opaque material draws
+                // here, opaque-phase: first through the mesh path when it is
+                // armed and this draw is unblocked (not wind — the mesh stage
+                // mirrors the non-wind vertex math — within the table capacity
+                // and carrying a mesh-data group), else through the custom
+                // raster pipeline with groups 0..=3 exactly as the scene
+                // pipeline binds them (globals, this material, per-draw params
+                // at the original slot `i`, flag-off instance group). Either
+                // way the cull's indirect records are skipped and the draw is
+                // direct. (A transparent custom draw never reaches here — the
+                // transparent skip above routed it to the transparent phase's
+                // custom variant.) An unknown handle never reaches here
+                // (`custom_pipeline_index` is `None`) and degrades to the
+                // ordinary paths below.
                 if let Some(custom_idx) = self.custom_pipeline_index(&material.def) {
+                    let custom_mesh_entry = if mesh_frame
+                        && i < meshpass::TABLE_MAX_DRAWS
+                        && material.def.wind[0] <= 0.5
+                    {
+                        self.mesh_data_groups
+                            .get(draw.mesh as usize)
+                            .and_then(|o| o.as_ref())
+                    } else {
+                        None
+                    };
+                    if let (Some(mp), Some(cgp), Some(group), Some(inst_group)) = (
+                        self.mesh_pass.as_ref(),
+                        self.custom_shaders[custom_idx as usize]
+                            .pipeline_mesh
+                            .as_ref(),
+                        custom_mesh_entry,
+                        self.mesh_instance_bind_group.as_ref(),
+                    ) {
+                        pass.set_pipeline(cgp);
+                        pass.set_bind_group(0, &self.global_bind_group, &[]);
+                        pass.set_bind_group(
+                            1,
+                            material.bind_group.as_ref().expect("material bind group"),
+                            &[],
+                        );
+                        pass.set_bind_group(
+                            2,
+                            &self.velocity_bind_group,
+                            &[i as u32 * VELOCITY_STRIDE as u32],
+                        );
+                        pass.set_bind_group(3, inst_group, &[]);
+                        pass.set_bind_group(
+                            4,
+                            mp.table_bind_group(),
+                            &[i as u32 * meshpass::TABLE_STRIDE as u32],
+                        );
+                        pass.set_bind_group(5, group, &[]);
+                        pass.draw_mesh_tasks(1, 1, 1);
+                        self.mesh_report.draws_routed += 1;
+                        self.mesh_report.task_workgroups += 1;
+                        self.mesh_report.ran = true;
+                        continue;
+                    }
+                    // Raster fallback: armed-but-unrouted counts as one.
                     if mesh_armed {
                         self.mesh_report.draws_fallback += 1;
                     }
@@ -6449,22 +6536,87 @@ impl Renderer {
                     continue;
                 };
                 // A valid custom-shader handle on an instanced entry draws
-                // through its own pipeline here, raster and direct: groups
-                // 0..=3 exactly as the scene pipeline binds them (globals,
-                // this material, the per-entry velocity slot, this entry's
-                // instance group — so a `std_vertex(inst, input)` vs_main
-                // gets the instance transform). The mesh path cannot run
-                // custom shaders, so an armed frame counts the entry as an
-                // instanced fallback; the table record pushed for it above
-                // stays unused at its slot (keeping the slots of later
-                // mesh-routed entries aligned). An opaque material uses the
-                // opaque custom pipeline; a transparent one uses the
-                // transparent variant (depth writes off) — still unsorted
-                // in the instanced phase, like every instanced draw. An
-                // unknown handle never reaches here
+                // here: through the mesh path when it is armed, this entry is
+                // unblocked (not wind, within the table capacity and the
+                // adapter's task-grid limit) and carrying its mesh-data and
+                // instance groups — through the shader's mesh pipeline, so a
+                // `std_vertex(inst, input)` vs_main's instance transform comes
+                // from the mesh stage's copy of the same math — else raster
+                // and direct with groups 0..=3 exactly as the scene pipeline
+                // binds them (globals, this material, the per-entry velocity
+                // slot, this entry's instance group). The wind check is
+                // required, not cosmetic: a standard instanced entry never
+                // sways, while a custom instanced material with wind on uses
+                // `std_vertex_wind`, so wind custom entries must stay raster.
+                // A raster entry's table record (pushed above) stays unused at
+                // its slot, keeping the slots of later mesh-routed entries
+                // aligned. An opaque material uses the opaque custom pipeline
+                // (or its mesh variant); a transparent one uses the transparent
+                // variant (depth writes off) — still unsorted in the instanced
+                // phase, like every instanced draw, and never the mesh path.
+                // An unknown handle never reaches here
                 // (`custom_pipeline_index` is `None`) and degrades to the
                 // ordinary instanced paths below.
                 if let Some(custom_idx) = self.custom_pipeline_index(&material.def) {
+                    let mesh_entry = mesh_frame
+                        && base + k < meshpass::TABLE_MAX_DRAWS
+                        && material.def.wind[0] <= 0.5
+                        // The mesh pipeline is an opaque pipeline (depth
+                        // writes on): a transparent entry keeps the raster
+                        // transparent variant, exactly like the transparent
+                        // phase, which the mesh path never carries.
+                        && !is_transparent(&material.def)
+                        && self.mesh_pass.as_ref().is_some_and(|mp| {
+                            let rec = MeshDrawRecord {
+                                vertex_count: 0,
+                                index_count: mesh.index_count,
+                                instance_count: inst.count,
+                                pad0: 0,
+                            };
+                            meshpass::MeshPass::task_grid_size(&rec) <= mp.max_task_workgroups
+                        });
+                    let entry_group = if mesh_entry {
+                        self.mesh_data_groups
+                            .get(mesh_id as usize)
+                            .and_then(|o| o.as_ref())
+                    } else {
+                        None
+                    };
+                    if let (Some(mp), Some(cgp), Some(group), Some(inst_group)) = (
+                        self.mesh_pass.as_ref(),
+                        self.custom_shaders[custom_idx as usize]
+                            .pipeline_mesh
+                            .as_ref(),
+                        entry_group,
+                        inst.mesh_bind_group.as_ref(),
+                    ) {
+                        pass.set_pipeline(cgp);
+                        pass.set_bind_group(0, &self.global_bind_group, &[]);
+                        pass.set_bind_group(
+                            1,
+                            material.bind_group.as_ref().expect("material bind group"),
+                            &[],
+                        );
+                        let slot = (base + k).min(VELOCITY_MAX_DRAWS.saturating_sub(1));
+                        pass.set_bind_group(
+                            2,
+                            &self.velocity_bind_group,
+                            &[slot as u32 * VELOCITY_STRIDE as u32],
+                        );
+                        pass.set_bind_group(3, inst_group, &[]);
+                        pass.set_bind_group(
+                            4,
+                            mp.table_bind_group(),
+                            &[(base + k) as u32 * meshpass::TABLE_STRIDE as u32],
+                        );
+                        pass.set_bind_group(5, group, &[]);
+                        pass.draw_mesh_tasks(1, 1, 1);
+                        self.mesh_report.instanced_routed += 1;
+                        self.mesh_report.task_workgroups += 1;
+                        self.mesh_report.ran = true;
+                        continue;
+                    }
+                    // Raster fallback: armed-but-unrouted counts as one.
                     if mesh_armed {
                         self.mesh_report.instanced_fallback += 1;
                     }

@@ -787,3 +787,89 @@ fn add_gpu_mesh_with_empty_indices_draws_nothing() {
     let frame = render(&mut renderer, &view);
     assert_eq!(frame, empty_frame, "empty-indices GPU mesh drew pixels");
 }
+
+/// The batched encode path (the second Android test device perf follow-up): encoding
+/// several sims' steps and quad expansions into ONE command buffer +
+/// submit produces the same particle state and expanded vertices as the
+/// one-shot `step` + `expand_quads` helpers, bit for bit. A zero-dt
+/// encode is a no-op for the step and still expands (the paused-redraw
+/// shape the demo's `upload_particles` uses).
+#[test]
+fn encoded_batch_matches_the_one_shot_helpers_bit_for_bit() {
+    let _gpu = gpu_lock();
+    let gpu = Gpu::new(None, None, 64, 64);
+    let settings = test_settings(32);
+    let cam = test_camera(64, 64);
+    let origin = Vec3::new(40.0, 0.0, 0.0);
+
+    // Empty slice: a no-op (no encoder, no submit).
+    let mut none: [GpuSim; 0] = [];
+    GpuSim::submit_batch(&gpu.device, &gpu.queue, 1.0 / 60.0, &cam, &mut none);
+
+    let mut one_shot_a = make_sim(&gpu, settings);
+    let mut one_shot_b = make_sim(&gpu, settings);
+    let mut batched = [make_sim(&gpu, settings), make_sim(&gpu, settings)];
+    one_shot_a.emit(origin, Vec3::new(-1.0, 0.0, 0.0), 10);
+    one_shot_b.emit(origin, Vec3::new(-1.0, 0.0, 0.0), 10);
+    for s in &mut batched {
+        s.emit(origin, Vec3::new(-1.0, 0.0, 0.0), 10);
+    }
+
+    for _ in 0..30 {
+        one_shot_a.step(1.0 / 60.0);
+        one_shot_b.step(1.0 / 60.0);
+        // One submit for both sims' steps and both expansions.
+        GpuSim::submit_batch(&gpu.device, &gpu.queue, 1.0 / 60.0, &cam, &mut batched);
+    }
+    one_shot_a.expand_quads(&cam);
+    one_shot_b.expand_quads(&cam);
+
+    // Paused-redraw shape: dt == 0 encodes no step, still expands.
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("paused expand"),
+        });
+    batched[0].encode_step(&mut encoder, 0.0);
+    batched[0].encode_expand_quads(&mut encoder, &cam);
+    gpu.queue.submit([encoder.finish()]);
+
+    let raw = |sim: &GpuSim| -> Vec<u8> {
+        compute::readback(
+            &gpu.device,
+            &gpu.queue,
+            sim.quad_buffer(),
+            sim.quad_buffer().size(),
+        )
+    };
+    for (label, batched_sim, one_shot) in [
+        ("a", &batched[0], &one_shot_a),
+        ("b", &batched[1], &one_shot_b),
+    ] {
+        let got = raw(batched_sim);
+        let want = raw(one_shot);
+        assert_eq!(
+            got, want,
+            "batched quad buffer {label} differs from the one-shot path"
+        );
+    }
+    assert_eq!(
+        batched[0].positions(),
+        one_shot_a.positions(),
+        "batched particle state differs (a)"
+    );
+    assert_eq!(
+        batched[1].positions(),
+        one_shot_b.positions(),
+        "batched particle state differs (b)"
+    );
+    assert_eq!(batched[0].alive(), one_shot_a.alive());
+    assert_eq!(batched[1].alive(), one_shot_b.alive());
+    assert!(batched[0].alive() > 0, "the burst is vacuously dead");
+    eprintln!(
+        "evidence: submit_batch (2 sims, 1 submit/frame, 30 frames) bit-identical to \
+         one-shot step+expand; alive={} quads_bytes={}",
+        batched[0].alive(),
+        raw(&batched[0]).len()
+    );
+}

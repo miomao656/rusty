@@ -874,6 +874,7 @@ impl Demo {
             sims: Vec::new(),
             dust_index: 0,
             gpu_sims: Vec::new(),
+            pending_gpu_dt: 0.0,
             ember_meshes: Vec::new(),
             ember_mat: u32::MAX,
             particle_path: "cpu",
@@ -1076,10 +1077,19 @@ struct Demo {
     /// the dust sits at index 0).
     dust_index: usize,
     /// GPU ember sims, one per column, present only when the adapter
-    /// reported compute and `SHADER_INT64` at build time (empty on the CPU
-    /// fallback and in the landscape preset). Stepped in `simulate`,
-    /// expanded in `upload_particles`, drawn through `ember_meshes`.
+    /// reported compute (the emission RNG is xorshift32 — PRNG-32 — so no
+    /// `SHADER_INT64` is needed; empty on the CPU fallback and in the
+    /// landscape preset). `simulate` accumulates `pending_gpu_dt`; the
+    /// steps and quad expansions are encoded together into ONE command
+    /// buffer + submit per frame in `upload_particles` (eight submits per
+    /// frame was the recorded likely cause of the Android test device reading: ~37 ms/frame
+    /// with GPU embers vs ~16 ms with CPU embers), drawn through
+    /// `ember_meshes`.
     gpu_sims: Vec<GpuSim>,
+    /// Simulated seconds accumulated in `simulate` and consumed by the next
+    /// `upload_particles` for the GPU ember sims. Zero while paused (no
+    /// `simulate` ran), so a redraw without a step expands without stepping.
+    pending_gpu_dt: f32,
     /// Meshes registered from each GPU sim's quad buffer
     /// (`Renderer::add_gpu_mesh`); parallel to `gpu_sims`, empty exactly
     /// when `gpu_sims` is.
@@ -1837,6 +1847,7 @@ impl Demo {
             sims,
             dust_index,
             gpu_sims,
+            pending_gpu_dt: 0.0,
             ember_meshes,
             ember_mat,
             particle_path: particle_path_name(engine.caps.compute),
@@ -1894,19 +1905,20 @@ impl Demo {
             let next = usize::from(self.animator.current == 0);
             self.animator.play(next);
         }
-        for sim in &mut self.gpu_sims {
-            sim.step(dt);
+        // The GPU ember work is deferred to `upload_particles`: every
+        // column's step and quad expansion is encoded into ONE command
+        // buffer and submitted once per frame. Accumulating dt here keeps
+        // the paused case right (`simulate` not called => dt stays zero).
+        if !self.gpu_sims.is_empty() {
+            self.pending_gpu_dt += dt;
         }
         for sim in &mut self.sims {
             sim.step(dt);
         }
-        // The GPU embers' alive count is a readback: refresh the cache
-        // once per simulated second (the evidence cadence), never per
-        // frame. `embers_alive` refreshes it again when evidence prints.
-        if !self.gpu_sims.is_empty() && self.sim_time >= (self.embers_epoch as f32 + 1.0) {
-            self.embers_epoch += 1;
-            self.last_embers = self.gpu_sims.iter_mut().map(GpuSim::alive).sum();
-        }
+        // The GPU embers' alive count is a readback: refreshed once per
+        // simulated second in `upload_particles` after the batched submit
+        // (the evidence cadence), never per frame. `embers_alive` refreshes
+        // it again when evidence prints.
         // The dust field is a burst: re-arm it every DUST_PERIOD so the
         // courtyard always has motes, with a dead window in between.
         if self.sim_time >= (self.dust_epoch as f32 + 1.0) * DUST_PERIOD {
@@ -2076,8 +2088,25 @@ impl Demo {
         if self.particle_meshes.is_empty() {
             return;
         }
-        for sim in &mut self.gpu_sims {
-            sim.expand_quads(&engine.camera);
+        if !self.gpu_sims.is_empty() {
+            let dt = std::mem::take(&mut self.pending_gpu_dt);
+            // One encoder + one queue submit for every column's step and
+            // quad expansion (was one submit per sim per step and another
+            // per expand).
+            GpuSim::submit_batch(
+                &engine.gpu.device,
+                &engine.gpu.queue,
+                dt,
+                &engine.camera,
+                &mut self.gpu_sims,
+            );
+            // The GPU embers' alive count is a readback: refresh the cache
+            // once per simulated second (the evidence cadence), after the
+            // submit so the readback sees this frame's state.
+            if self.sim_time >= (self.embers_epoch as f32 + 1.0) {
+                self.embers_epoch += 1;
+                self.last_embers = self.gpu_sims.iter_mut().map(GpuSim::alive).sum();
+            }
         }
         let right = engine.camera.right();
         let up = engine.camera.up();

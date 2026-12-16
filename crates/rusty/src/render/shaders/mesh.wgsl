@@ -75,6 +75,12 @@ struct MaterialParams {
   override_flag : f32,
   pad0 : f32,
   pad1 : f32,
+  // Mirrors MaterialUniform after pad1 (byte layout identical to
+  // scene.wgsl's MaterialParams). `wind` is unread by this fragment; the
+  // mesh path never carries a wind-flagged draw.
+  wind : vec4<f32>,
+  emissive_rgb : vec4<f32>,
+  uv_transform : vec4<f32>,
 };
 
 struct SplatParams {
@@ -177,15 +183,14 @@ fn cluster_depth_to_slice(z : f32) -> u32 {
 
 // ---- mesh-path inputs ----------------------------------------------------
 
-// The GPU vertex format (`render::mesh::Vertex`), 60 bytes: the mesh stage
-// reads the same bytes the vertex stage consumed.
-struct MeshVertex {
-  pos : vec3<f32>,
-  normal : vec3<f32>,
-  uv : vec2<f32>,
-  tangent : vec3<f32>,
-  color : vec4<f32>,
-};
+// The GPU vertex format (`render::mesh::Vertex`), packed in 60 bytes:
+// pos(3), normal(3), uv(2), tangent(3), color(4) — 15 `f32` words. The mesh
+// stage reads the same bytes the vertex stage consumed. They are read as a
+// flat array, not a struct: WGSL storage-layout structs pad `vec3<f32>`
+// members to 16-byte alignment (an 80-byte stride over this 60-byte
+// buffer), which misreads every vertex past the first (found when the
+// mesh-path test camera was pointed at the geometry).
+const VERTEX_FLOATS : u32 = 15u;
 
 // One record per draw slot, uploaded each frame and read through a dynamic
 // offset (the slot's offset is recorded with the draw command). `count` is
@@ -205,7 +210,7 @@ struct MeshDrawRecord {
 @group(4) @binding(1) var<uniform> mesh_camera : Camera;
 @group(4) @binding(2) var<uniform> mesh_light_block : LightBlock;
 
-@group(5) @binding(0) var<storage, read> mesh_vertices : array<MeshVertex>;
+@group(5) @binding(0) var<storage, read> mesh_vertices : array<f32>;
 @group(5) @binding(1) var<storage, read> mesh_indices : array<u32>;
 
 // The task payload: nothing per-draw needs to ride it — the table read is
@@ -273,26 +278,32 @@ fn ts_main() -> @builtin(mesh_task_size) vec3<u32> {
 // Emit one source vertex into the workgroup output at `slot`, applying the
 // instance transform exactly as `scene.wgsl`'s `vs_main` does.
 fn emit_vertex(src : u32, slot : u32, inst : u32) {
-  let v = mesh_vertices[src];
-  var world = v.pos;
-  var normal = v.normal;
-  var tangent = v.tangent;
+  let b = src * VERTEX_FLOATS;
+  let v_pos = vec3<f32>(mesh_vertices[b], mesh_vertices[b + 1u], mesh_vertices[b + 2u]);
+  let v_normal = vec3<f32>(mesh_vertices[b + 3u], mesh_vertices[b + 4u], mesh_vertices[b + 5u]);
+  let v_uv = vec2<f32>(mesh_vertices[b + 6u], mesh_vertices[b + 7u]);
+  let v_tangent = vec3<f32>(mesh_vertices[b + 8u], mesh_vertices[b + 9u], mesh_vertices[b + 10u]);
+  let v_color = vec4<f32>(
+    mesh_vertices[b + 11u], mesh_vertices[b + 12u], mesh_vertices[b + 13u], mesh_vertices[b + 14u]);
+  var world = v_pos;
+  var normal = v_normal;
+  var tangent = v_tangent;
   if (instance.enabled > 0.5) {
     let x = instance_matrices[inst];
-    world = (x * vec4<f32>(v.pos, 1.0)).xyz;
-    normal = (x * vec4<f32>(v.normal, 0.0)).xyz;
-    tangent = (x * vec4<f32>(v.tangent, 0.0)).xyz;
+    world = (x * vec4<f32>(v_pos, 1.0)).xyz;
+    normal = (x * vec4<f32>(v_normal, 0.0)).xyz;
+    tangent = (x * vec4<f32>(v_tangent, 0.0)).xyz;
   } else if (draw_params.model_on.x > 0.5) {
     let m = draw_params.model;
-    world = (m * vec4<f32>(v.pos, 1.0)).xyz;
-    normal = (m * vec4<f32>(v.normal, 0.0)).xyz;
-    tangent = (m * vec4<f32>(v.tangent, 0.0)).xyz;
+    world = (m * vec4<f32>(v_pos, 1.0)).xyz;
+    normal = (m * vec4<f32>(v_normal, 0.0)).xyz;
+    tangent = (m * vec4<f32>(v_tangent, 0.0)).xyz;
   }
   mesh_out.vertices[slot].world = world;
   mesh_out.vertices[slot].normal = normal;
-  mesh_out.vertices[slot].uv = v.uv;
+  mesh_out.vertices[slot].uv = v_uv;
   mesh_out.vertices[slot].tangent = tangent;
-  mesh_out.vertices[slot].color = v.color;
+  mesh_out.vertices[slot].color = v_color;
   mesh_out.vertices[slot].clip = mesh_camera.view_proj * vec4<f32>(world, 1.0);
   let lp = mesh_light_block.shadow_view_proj * vec4<f32>(world, 1.0);
   mesh_out.vertices[slot].light_uv = vec4<f32>(lp.xyz * 0.5 + vec3<f32>(0.5), lp.w);
@@ -375,9 +386,12 @@ fn screen_uv(clip : vec4<f32>) -> vec2<f32> {
 fn fs_main(input : VertexOutput) -> FragmentOutput {
   var albedo = vec4<f32>(0.0);
   var nm = vec3<f32>(0.0);
+  // The per-material UV transform applies to the plain/override branches
+  // only — the splat branch samples with the raw uv, exactly as scene.wgsl.
+  let uv = input.uv * material.uv_transform.xy + material.uv_transform.zw;
   if (material.override_flag > 0.5) {
-    albedo = textureSample(override_albedo_tex, linear_sampler, input.uv) * material.tint;
-    nm = textureSample(override_normal_tex, linear_sampler, input.uv).xyz * 2.0 - vec3<f32>(1.0);
+    albedo = textureSample(override_albedo_tex, linear_sampler, uv) * material.tint;
+    nm = textureSample(override_normal_tex, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0);
   } else if (material.splat_flag > 0.5) {
     let w = textureSample(splat_tex, linear_sampler, input.uv).rgba;
     let uv = input.uv * splat.uv_scale;
@@ -390,8 +404,8 @@ fn fs_main(input : VertexOutput) -> FragmentOutput {
        + (textureSample(splat_normal_2, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0)) * w.b
        + (textureSample(splat_normal_3, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0)) * w.a;
   } else {
-    albedo = textureSample(albedo_tex, linear_sampler, input.uv) * material.tint;
-    nm = textureSample(normal_tex, linear_sampler, input.uv).xyz * 2.0 - vec3<f32>(1.0);
+    albedo = textureSample(albedo_tex, linear_sampler, uv) * material.tint;
+    nm = textureSample(normal_tex, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0);
   }
   albedo *= input.color;
   if albedo.a * material.alpha < 0.02 {
@@ -473,7 +487,7 @@ fn fs_main(input : VertexOutput) -> FragmentOutput {
     }
   }
 
-  radiance = radiance + albedo.rgb * material.emissive;
+  radiance = radiance + (albedo.rgb * material.emissive_rgb.w + material.emissive_rgb.rgb) * material.emissive;
 
   let shadow = shadow_attenuation(input.light_uv, n, input.world);
   radiance = radiance * mix(0.35, 1.0, shadow);

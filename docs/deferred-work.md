@@ -429,7 +429,8 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   from the shared `shade_lit` helper (A2-lighting); wind from
   `wind_displace`/`std_vertex_wind` (A2-wind); textures from
   `PRELUDE_TEXTURED`'s group-1 bindings + `material_uv`/`material_albedo`/
-  `material_normal` (A2-textures; splat layers stay unexposed); `docs/recipes.md`
+  `material_normal` (A2-textures; splat layers exposed by A2-exclusions
+  2026-12-16); `docs/recipes.md`
   Recipe 4; plugin_demo
   renders `tint_stripes` (intentional plugin_demo.bmp change).
 - B2-skin-c walk + animation — both examples choose the GPU skinning draw
@@ -498,7 +499,8 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   `coverage_custom_shader_instancing.rs`.
 - A2-textures textured custom shaders — `PRELUDE_TEXTURED` (PRELUDE + group-1
   albedo/normal/sampler/override bindings + `material_uv`/`material_albedo`/
-  `material_normal`, override-aware, `material.tint` applied; splat unexposed);
+  `material_normal`, override-aware, `material.tint` applied; splat exposed
+  by A2-exclusions 2026-12-16);
   a textured lit custom shader matches the standard textured material
   bit-identically (Sand, uv transform, per-material override all 0 differing
   bytes; wrong-uv/flat/plain controls differ); `PRELUDE` bytes unchanged
@@ -561,14 +563,21 @@ VID-POST-ROWS (the seven inert post rows removed from the Video page) and
 B2-part-b. `compute_only()` was removed — both GPU
 compute features now have frame paths; the demo's embers and banners draw
 through them on compute-capable devices (CPU fallbacks documented). Optional
-future lanes: the GPU mesh path for custom shaders and the terrain splat layers
-for `PRELUDE_TEXTURED` (both documented A2 exclusions); GPU-driven draw
-compaction (fixed-slot records — recorded in the backlog above); adaptive
-GPU-vs-CPU particle selection (the Android test device measures ~37 ms/frame with GPU embers
-vs ~16 ms with CPU embers); the first real `v*` tag/publish run of
-`release.yml` on GitHub (the dispatch rehearsal is green; cutting the tag and
-hand-publishing is the user's call — see `docs/platforms.md`). The shadow ceiling is a closed decision (SHADOW-CEILING),
-not a future lane.
+future lanes: the first real `v*` tag/publish run of `release.yml` on GitHub
+(the dispatch rehearsal is green; cutting the tag and hand-publishing is the
+user's call — see `docs/platforms.md`). The shadow ceiling is a closed
+decision (SHADOW-CEILING), not a future lane. Closed by the 2026-12-16
+campaign: the A2 exclusions — the terrain splat layers are exposed in
+`PRELUDE_TEXTURED` (group 1 bindings 4..=13, the helpers carry the
+override → splat → plain branch order) and opaque custom draws (view +
+non-wind instanced entries) ride the mesh-shader path through a per-shader
+mesh variant; the mesh path itself was repaired the same campaign (mesh
+limits negotiation, flat vertex-storage stride, draw-table slot stride, and
+a test camera that actually saw its boxes); GPU-driven draw compaction
+shipped 2026-12-14; and the Android test device particle perf follow-up is closed by the
+cheaper dispatch — `GpuSim::submit_batch` encodes every ember column's step
+and expansion into one submit per frame (was one submit per sim per step and
+one per expansion).
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):
@@ -576,8 +585,12 @@ lanes, follow-ups if they matter):
   RNG is xorshift32, so no shader uses 64-bit integers; `GpuParticles` needs
   only compute and the Android test device runs `particles=gpu` + `skinning=gpu`. Measured
   tradeoff on the Adreno 640: ~37 ms/frame with GPU embers vs ~16 ms with the
-  P-INT64 CPU-ember fallback — correct, but slower at this load; adaptive
-  selection (or a cheaper dispatch) is a recorded perf follow-up.
+  P-INT64 CPU-ember fallback — correct, but slower at this load. **Closed
+  2026-12-16**: the cheaper-dispatch route — `GpuSim::submit_batch` (one
+  command buffer + one submit per frame for all four ember columns; `Demo`
+  accumulates `pending_gpu_dt` in `simulate` and batches in
+  `upload_particles`), bit-identical to the one-shot path; the Android test device was not
+  attached for a re-measurement, so no new device number is claimed.
 - Kinematic bodies moved by position against fixed colliders emit no
   collision events in rapier 0.36 (verified against raw rapier with
   `ChannelEventCollector`; the wrapper is not at fault). Dynamic bodies do;

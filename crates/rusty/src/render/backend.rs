@@ -301,6 +301,9 @@ impl Gpu {
             required_limits.max_task_workgroup_total_count = al.max_task_workgroup_total_count;
             required_limits.max_task_workgroups_per_dimension =
                 al.max_task_workgroups_per_dimension;
+            required_limits.max_mesh_workgroup_total_count = al.max_mesh_workgroup_total_count;
+            required_limits.max_mesh_workgroups_per_dimension =
+                al.max_mesh_workgroups_per_dimension;
             required_limits.max_task_invocations_per_workgroup =
                 al.max_task_invocations_per_workgroup;
             required_limits.max_task_invocations_per_dimension =

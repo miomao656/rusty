@@ -6,7 +6,10 @@
 //! handle. Opaque materials use the opaque custom pipeline; transparent
 //! ones use the transparent variant (depth writes off) while staying
 //! unsorted in the instanced phase. Unknown handles keep degrading to the
-//! scene pipeline, and the mesh-shader path never carries a custom entry.
+//! scene pipeline. A non-wind opaque custom instanced entry rides the
+//! mesh-shader path through its per-shader mesh variant when the path is
+//! armed and the adapter's task-grid limit fits (transparent/wind-flagged
+//! entries stay raster).
 //!
 //! Patterns mirror `coverage_instancing.rs` (offscreen renderer, baked
 //! geometry controls), `coverage_custom_shader_lit.rs` /
@@ -666,11 +669,11 @@ fn unknown_custom_handle_instanced_falls_back_to_the_scene_pipeline() {
     }
 }
 
-/// On a mesh-capable adapter the custom instanced entry bypasses the mesh
-/// path (counted as an instanced fallback) and renders bit-identically to
-/// mesh-off; the standard instanced entry beside it still routes.
+/// On a mesh-capable adapter the custom instanced entry rides the mesh path
+/// (counted as `instanced_routed`) and renders bit-identically to mesh-off;
+/// the standard instanced entry beside it routes the same way.
 #[test]
-fn instanced_custom_draw_skips_the_mesh_path_when_armed() {
+fn instanced_custom_draw_uses_the_mesh_path_when_armed() {
     let (w, h) = (160u32, 96u32);
     let _gpu = gpu_lock();
     let mut e = Engine::new(None, None, w, h, 1.0 / 60.0, 1);
@@ -678,7 +681,7 @@ fn instanced_custom_draw_skips_the_mesh_path_when_armed() {
     if software_rasterizer(&adapter) {
         eprintln!(
             "skip: software rasterizer ({adapter}) — the engine guard degrades the \
-             mesh path to raster; this fallback-count test needs a hardware adapter"
+             mesh path to raster; this routing test needs a hardware adapter"
         );
         return;
     }
@@ -686,7 +689,7 @@ fn instanced_custom_draw_skips_the_mesh_path_when_armed() {
     isolated(&mut e.renderer);
     let handle = register(
         &mut e.renderer,
-        "mesh_skip_lit",
+        "mesh_custom_lit",
         &textured_wgsl(STD_VERTEX_BODY),
     );
     let standard_mat = e.renderer.add_material(sand());
@@ -712,7 +715,7 @@ fn instanced_custom_draw_skips_the_mesh_path_when_armed() {
         "mesh-off custom instanced frame touched the mesh report"
     );
 
-    // Mesh armed: same pixels, counted fallback, mesh path never ran.
+    // Mesh armed: same pixels, routed through the custom mesh pipeline.
     e.renderer.mesh_enabled = true;
     e.renderer.queue_instanced_draw(mesh, custom_mat, instances);
     let on = frame(&mut e);
@@ -722,22 +725,24 @@ fn instanced_custom_draw_skips_the_mesh_path_when_armed() {
     );
     if supported {
         assert_eq!(
-            e.renderer.mesh_report.instanced_fallback, 1,
-            "custom instanced entry was not counted as a mesh fallback"
+            e.renderer.mesh_report.instanced_routed, 1,
+            "custom instanced entry did not route through the mesh path"
         );
-        assert_eq!(e.renderer.mesh_report.instanced_routed, 0);
+        assert_eq!(e.renderer.mesh_report.instanced_fallback, 0);
         assert!(
-            !e.renderer.mesh_report.ran,
-            "the mesh path ran a custom instanced entry"
+            e.renderer.mesh_report.ran,
+            "the custom instanced mesh entry did not mark the path as run"
         );
+        assert_eq!(e.renderer.mesh_report.task_workgroups, 1);
         eprintln!(
-            "evidence: custom instanced fallback counted ({}), mesh path idle",
-            e.renderer.mesh_report.instanced_fallback
+            "evidence: custom instanced entry routed through the mesh path ({} task workgroups), \
+             pixel-identical to mesh-off",
+            e.renderer.mesh_report.task_workgroups
         );
     }
 
     // Control: the standard instanced entry still routes through the mesh
-    // path when armed (proving the bypass above is the custom handle).
+    // path when armed.
     e.renderer
         .queue_instanced_draw(mesh, standard_mat, instances);
     let _routed = frame(&mut e);

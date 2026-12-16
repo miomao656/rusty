@@ -7,6 +7,24 @@ Keep a Changelog; the versioning follows SemVer.
 
 ### Changed
 
+- **GPU particle path: one command buffer + one submit per frame for all GPU
+  ember columns (the Android test device perf follow-up)** — `GpuSim::encode_step` and
+  `GpuSim::encode_expand_quads` encode into a caller-supplied encoder (the
+  one-shot `step` / `expand_quads` stay as wrappers), and
+  `GpuSim::submit_batch(device, queue, dt, camera, sims)` encodes every
+  sim's step (when `dt > 0`) and expansion into ONE command buffer and ONE
+  submit. The demo's four ember columns previously cost one submit per sim
+  per step plus one per expansion (8 submits/frame) — the recorded likely
+  cause of the Adreno 640 reading of ~37 ms/frame with GPU embers vs ~16 ms
+  with CPU embers. `Demo::simulate` now accumulates `pending_gpu_dt`; the
+  batch runs in `upload_particles` and the once-per-simulated-second alive
+  readback follows the submit (`dt == 0` on a paused redraw expands without
+  stepping). Bit-identical particle state and quad bytes vs the one-shot
+  path (`coverage_gpu_particles_draw` +1 test); demo tests unchanged. The
+  Android test device was not attached in this session, so no new device measurement is
+  claimed — the cheaper-dispatch route recorded in `docs/deferred-work.md`
+  is what closed, not an adaptive-selection policy. Validation: workspace 1338→1342/0 (+2 mesh tests, +1 textures test; `coverage_custom_shader_instancing` 7 unchanged with its mesh-armed expectation moved; `coverage_gpu_particles_draw` 9→10); fmt + clippy `-D warnings` + build green in a Linux CI job `[ci-job]` (exit 0); GPU tests on macOS (`macOS` — the `Linux CI image` image has no Vulkan ICD/Xvfb, an image gap reported this session); full `./verify.sh` 21/21 exit 0 (macOS job `[ci-job]`); coverage rusty LINES 96.61% / REGIONS 97.40%, editor LINES 95.14% / REGIONS 95.56% (art logs)
+
 - **PRNG-32: the GPU particle emission RNG is xorshift32 — `GpuParticles`
   needs only compute again (Android test device/Adreno can run GPU embers)** — the
   particle compute shader's emission state was `u64` xorshift64, so
@@ -52,6 +70,32 @@ Keep a Changelog; the versioning follows SemVer.
   load — recorded for an adaptive-selection follow-up.
 
 ### Added
+
+- **A2-exclusions: the last two custom-shader exclusions are closed** —
+  (a) `PRELUDE_TEXTURED` now exposes the terrain splat slots (group 1
+  bindings 4..=13: the four albedo + four normal layer pairs, the weights
+  texture and the 80-byte `SplatParams` block) and
+  `material_albedo`/`material_normal` reproduce `scene.wgsl`'s full
+  override → splat → plain branch order: the splat branch samples the
+  weights at the raw UV and the layers at `splat.uv_scale`, blends the four
+  tinted layers without `material.tint`, and returns the weighted-sum
+  tangent normal un-normalised. A textured lit custom shader matches the
+  standard splat material **0 differing bytes** (`coverage_custom_shader_textures`
+  6→7 tests; plain control differs by >500 bytes so the match is not
+  vacuous). (b) Opaque custom-shader draws now ride the GPU mesh-shader
+  path: `MeshPass` keeps its module + pipeline layout and builds a
+  per-shader mesh variant whose fragment stage is the custom `fs_main` (the
+  task/mesh stages stay the built-in ones; `CustomShader.pipeline_mesh:
+  Option<RenderPipeline>`, built under the same validation scope, `None`
+  where the mesh path was not built). Opaque view draws and non-wind
+  instanced entries with a valid handle route through it when the path is
+  armed and the draw is unblocked (wind-flagged, transparent and skinned
+  custom draws stay raster; past-capacity or missing mesh-data slots fall
+  back); frames are pixel-identical to the raster custom path and the mesh
+  report counts them routed (`coverage_mesh` 4→6 tests;
+  `coverage_custom_shader_instancing`'s mesh-armed expectation moved from
+  counted fallback to routed, pixels still identical to mesh-off).
+  Validation: workspace 1338→1342/0 (+2 mesh tests, +1 textures test; `coverage_custom_shader_instancing` 7 unchanged with its mesh-armed expectation moved; `coverage_gpu_particles_draw` 9→10); fmt + clippy `-D warnings` + build green in a Linux CI job `[ci-job]` (exit 0); GPU tests on macOS (`macOS` — the `Linux CI image` image has no Vulkan ICD/Xvfb, an image gap reported this session); full `./verify.sh` 21/21 exit 0 (macOS job `[ci-job]`); coverage rusty LINES 96.61% / REGIONS 97.40%, editor LINES 95.14% / REGIONS 95.56% (art logs)
 
 - **DEMO-ANDROID: the demo showcase gains an Android APK path** — the
   demo crate splits walk-style: the application moves from
@@ -661,6 +705,29 @@ Keep a Changelog; the versioning follows SemVer.
   `coverage_window_policy` (7), 1 demo unit test. No offscreen pixel moves.
 
 ### Fixed
+
+- **Mesh-shader path repaired (latent since MSH-1): three real bugs and a
+  vacuous test camera** — the mesh-path equivalence test's camera looked
+  away from its own boxes (eye (40, -40, 30), yaw 0 → +X; the boxes span
+  x ≈ −11..11), so "pixel-identical to raster" had only ever compared sky.
+  A camera that actually sees the boxes exposed three bugs, all fixed and
+  now covered by that test plus a sky-only control that fails if the
+  geometry is off-screen: (a) `render/backend.rs` copied the task-side mesh
+  limits but not `max_mesh_workgroup_total_count` /
+  `max_mesh_workgroups_per_dimension` (`Limits::default()` zeroes them), so
+  the mesh grid the task shader dispatched was clamped to nothing — Metal
+  silently drew no geometry; (b) `shaders/mesh.wgsl` read the packed
+  60-byte `Vertex` buffer through a WGSL storage struct (which pads
+  `vec3<f32>` members to 16 bytes, an 80-byte stride) — now read as a flat
+  `f32` array, 15 words per vertex; (c) `MeshPass::sync_table` wrote the
+  16-byte records packed at offset 0 while every draw's dynamic offset is
+  `slot * TABLE_STRIDE` (256), so every slot past the first read zeroes and
+  dispatched no mesh workgroups — now written at `slot * TABLE_STRIDE`;
+  plus the mesh fragment caught up with the scene shader (uv transform in
+  the plain/override branches, the `emissive_rgb` emissive term, the full
+  96-byte `MaterialParams` layout). `mesh_enabled` remains off by default,
+  so raster frames and the 21-gate BMP set are unchanged. Validation:
+  workspace 1338→1342/0 (+2 mesh tests, +1 textures test; `coverage_custom_shader_instancing` 7 unchanged with its mesh-armed expectation moved; `coverage_gpu_particles_draw` 9→10); fmt + clippy `-D warnings` + build green in a Linux CI job `[ci-job]` (exit 0); GPU tests on macOS (`macOS` — the `Linux CI image` image has no Vulkan ICD/Xvfb, an image gap reported this session); full `./verify.sh` 21/21 exit 0 (macOS job `[ci-job]`); coverage rusty LINES 96.61% / REGIONS 97.40%, editor LINES 95.14% / REGIONS 95.56% (art logs)
 
 - **P-INT64: `GpuParticles` requires `SHADER_INT64`; `GpuSim::new` degrades
   instead of panicking (Android test device device finding, 2026-12-15)** — the first demo

@@ -77,13 +77,20 @@ reproduces the standard wind material bit-identically); A2-textures adds
 `PRELUDE_TEXTURED` (group-1 albedo/normal/sampler + override bindings and
 `material_uv`/`material_albedo`/`material_normal`; a textured lit custom
 shader reproduces the standard textured material bit-identically, incl. uv
-transform and per-material overrides; terrain splat stays unexposed);
+transform, per-material overrides and the terrain splat branch — the
+splat slots (group 1, bindings 4..=13) are exposed and
+`material_albedo`/`material_normal` carry scene.wgsl's override → splat →
+plain order; A2-exclusions 2026-12-16);
 A2-instancing adds instanced custom materials (the instanced queue routes
 valid custom handles through the custom pipeline — opaque, or the transparent
 variant for transparent materials — with per-instance matrices from the
-prelude's `std_vertex(inst, input)`; mesh path bypassed, transparent instanced
-custom stays unsorted; a textured lit instanced custom shader matches the
-standard instanced material bit-identically); still no mesh path; `Engine`
+prelude's `std_vertex(inst, input)`; transparent instanced custom stays
+unsorted; a textured lit instanced custom shader matches the standard
+instanced material bit-identically); A2-exclusions (2026-12-16) also routes
+opaque custom draws (view draws and non-wind instanced entries) through the
+mesh-shader path via a per-shader mesh variant (`MeshPass::build_custom_pipeline`
+with the custom `fs_main` as fragment stage, `CustomShader.pipeline_mesh`),
+while transparent, wind-flagged and skinned custom draws stay raster; `Engine`
 wrappers; plugin_demo renders `tint_stripes`
 and `plugin_demo.bmp` is the one intentionally changed baseline), A12+B11
 release workflow + platform matrix (`tools/package_release.sh`,
@@ -115,7 +122,7 @@ camera-facing quads into a 240 B/slot vertex buffer in `Vertex` layout;
 a GPU-generated mesh through the ordinary pipelines; expansion matches the
 CPU reference bit-identically in the coverage test; `Feature::compute_only()`
 removed — both GPU compute features now have frame paths; 17 shaders now with
-`particles_draw.wgsl`); B2-part-b demo embers draw through `GpuSim::expand_quads`
+`particles_draw.wgsl`); B2-part-b demo embers draw through `GpuSim::expand_quads` (every column's step + expansion batched into one submit/frame by `GpuSim::submit_batch`, 2026-12-16)
 + `Renderer::add_gpu_mesh` when `engine.caps.compute` (shared ember material,
 settings-derived `ember_bounds`, GPU alive readback only on the evidence
 cadence; dust field and the non-compute fallback stay CPU bucket meshes;
@@ -465,7 +472,10 @@ GPU particles/skinning/culling/clustered lighting); what remains:
 2. ~~RT / mesh shaders~~ **SHIPPED** — CPU RT path (`render::rt`), GPU RT
    pipeline (`render::gpu_rt`, proven on Vulkan adapter's RTX 5090/Vulkan with exact
    CPU↔GPU count agreement), mesh-shader draws (`render::meshpass`,
-   pixel-identical to raster on Metal). All caps-relative; raster/SSR
+   proven pixel-identical to raster on visible geometry on Metal after the
+   2026-12-16 repair — mesh limits negotiation, the flat vertex-storage read,
+   the draw-table slot stride and the test camera that had looked away from
+   its boxes). All caps-relative; raster/SSR
    degrade where unsupported. F5/F6 scratch-dir per-process hardening is
    done (`bfbc8d1`, `2db6e47`).
 3. ~~ssao.wgsl latent derivative pattern~~ **hoisted** (same UB class as the
@@ -476,8 +486,10 @@ GPU particles/skinning/culling/clustered lighting); what remains:
    offscreen loop advanced the wall clock and wall time reached pixels via
    the sky phase, the profiler histogram and TAA's dt; the offscreen tick is
    now a fixed 1/60 step, regression-tested in-process and cmp-identical
-   cross-process). **GPU-driven draw compaction** (fixed-slot records today)
-   remains, recorded, not blocking.
+   cross-process). ~~**GPU-driven draw compaction**~~ **SHIPPED** 2026-12-14
+   (visible-only prefix-summed list + slot-keyed consumption behind
+   `Features::MULTI_DRAW_INDIRECT_COUNT`, degrading to fixed-slot; see
+   `render/cull.rs`).
 
 **Closed decisions — do not reopen** (all seven recorded in
 `docs/deferred-work.md`): resolve-target load ops N/A; MSAA depth → Discard;

@@ -616,21 +616,19 @@ impl GpuSim {
         self.cache = None;
     }
 
-    /// Advance one step: integrate every slot, then emit — the CPU
-    /// reference's order. `dt <= 0` is a no-op, mirroring
-    /// [`ParticleSim::step`].
-    pub fn step(&mut self, dt: f32) {
+    /// Encode one simulation step into `encoder` — integrate every slot,
+    /// then emit, the CPU reference's order — without creating an encoder
+    /// or submitting. `dt <= 0` encodes nothing, mirroring
+    /// [`ParticleSim::step`]. A caller driving several sims per frame can
+    /// encode each one's step (and [`GpuSim::encode_expand_quads`]) into one
+    /// command buffer and submit once, instead of one submit per call.
+    pub fn encode_step(&mut self, encoder: &mut wgpu::CommandEncoder, dt: f32) {
         if dt <= 0.0 {
             return;
         }
         self.params.timing[0] = dt;
         self.params.counts[2] = 0;
         self.write_params();
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("particles step"),
-            });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("integrate"),
@@ -649,8 +647,53 @@ impl GpuSim {
             pass.set_bind_group(0, &self.bind_group, &[]);
             compute::dispatch_workgroups(&mut pass, 1, 1);
         }
-        self.queue.submit([encoder.finish()]);
         self.cache = None;
+    }
+
+    /// Advance one step: integrate every slot, then emit — the CPU
+    /// reference's order. `dt <= 0` is a no-op, mirroring
+    /// [`ParticleSim::step`]. One submit through this convenience wrapper;
+    /// use [`GpuSim::encode_step`] to batch several sims into one encoder.
+    pub fn step(&mut self, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("particles step"),
+            });
+        self.encode_step(&mut encoder, dt);
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// Encode every sim's step (when `dt > 0`) and quad expansion into ONE
+    /// command buffer and submit it once — the per-frame batch for a caller
+    /// with several GPU particle systems (the demo's ember columns), so the
+    /// frame costs one submit instead of one per sim per step/expand. Each
+    /// sim's work is the same as `encode_step` + `encode_expand_quads`; the
+    /// submit order keeps every sim's step ahead of its own expansion. An
+    /// empty slice is a no-op.
+    pub fn submit_batch(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        dt: f32,
+        camera: &Camera,
+        sims: &mut [GpuSim],
+    ) {
+        if sims.is_empty() {
+            return;
+        }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("gpu particle batch"),
+        });
+        for sim in sims.iter_mut() {
+            if dt > 0.0 {
+                sim.encode_step(&mut encoder, dt);
+            }
+            sim.encode_expand_quads(&mut encoder, camera);
+        }
+        queue.submit([encoder.finish()]);
     }
 
     /// Positions of every slot, dead slots included (they read back zero).
@@ -700,7 +743,7 @@ impl GpuSim {
     /// diagnostic) can also read the expanded vertices back with
     /// `compute::readback` and compare them against a CPU expansion —
     /// `tests/coverage_gpu_particles_draw.rs` does exactly that.
-    pub fn expand_quads(&mut self, camera: &Camera) {
+    pub fn encode_expand_quads(&mut self, encoder: &mut wgpu::CommandEncoder, camera: &Camera) {
         let right = camera.right();
         let up = camera.up();
         let draw = ParticleDrawUniform {
@@ -718,11 +761,6 @@ impl GpuSim {
         };
         self.queue
             .write_buffer(&self.draw_uniform, 0, bytemuck::bytes_of(&draw));
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("particles expand"),
-            });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("expand quads"),
@@ -732,6 +770,19 @@ impl GpuSim {
             pass.set_bind_group(0, &self.expand_bind_group, &[]);
             compute::dispatch_workgroups(&mut pass, self.max_particles, self.workgroup);
         }
+    }
+
+    /// Expand the current particle state into camera-facing quads — the
+    /// one-shot wrapper around [`GpuSim::encode_expand_quads`] with its own
+    /// encoder and submit. A caller with several sims can encode all of
+    /// them into one command buffer and submit once.
+    pub fn expand_quads(&mut self, camera: &Camera) {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("particles expand"),
+            });
+        self.encode_expand_quads(&mut encoder, camera);
         self.queue.submit([encoder.finish()]);
     }
 

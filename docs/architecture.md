@@ -71,8 +71,9 @@ skinning — both compute passes proven against their CPU references
 *and* drawn by the renderer (skinning through `add_skinned_mesh`'s
 skinned pipelines — the demo's banners use it where compute exists;
 particles through the `particles_draw` quad expansion →
-`add_gpu_mesh`, while the demo's embers still draw through the CPU
-simulation as dynamic meshes pending the demo-wiring card). No
+`add_gpu_mesh`; the demo's embers run on `GpuSim` and draw through
+`add_gpu_mesh` too, with every column's step + expansion batched into
+one submit per frame by `GpuSim::submit_batch`). No
 feature is compute-only any more (`Feature::compute_only` is gone),
 plus
 GPU culling and clustered lighting: `render::compute` is the workspace's first compute foundation,

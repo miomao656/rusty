@@ -627,8 +627,9 @@ params at the draw's original slot, and the flag-off instance group.
   **Textured pattern** — start from
   `rusty::render::custom_shader::PRELUDE_TEXTURED` instead of `PRELUDE`:
   it is `PRELUDE` plus the group-1 texture bindings (albedo 0, normal
-  1, sampler 2, override albedo/normal 14/15) and three helpers that
-  reproduce `scene.wgsl`'s plain/override sampling exactly:
+  1, sampler 2, terrain splat slots 4..=13, override albedo/normal
+  14/15) and three helpers that reproduce `scene.wgsl`'s
+  override/splat/plain sampling exactly:
   `material_uv(uv)` applies the material's `uv_transform`;
   `material_albedo(uv)` is the override-aware sample `* material.tint`
   (the per-vertex colour multiply stays at the call site, as in the
@@ -677,10 +678,17 @@ params at the draw's original slot, and the flag-off instance group.
   texture overrides registered through `add_material_override`, both
   inherited through the helpers). The helpers take the raw
   interpolated UV and apply the transform themselves; call them from
-  the fragment stage. The terrain splat slots (group 1, bindings
-  4..=13) are *not* exposed by `PRELUDE_TEXTURED` and the splat branch
-  is not reproduced: splat materials keep the standard pipeline (or
-  use `PRELUDE` and declare the slots yourself if truly needed).
+  the fragment stage. They also carry the terrain splat branch: its
+  slots (group 1, bindings 4..=13 — the four albedo/normal layer pairs,
+  the weights texture and the 80-byte `SplatParams` block) are exposed,
+  and `material_albedo`/`material_normal` follow `scene.wgsl`'s
+  override → splat → plain order — the splat branch samples the weights
+  at the raw UV and the layers at `splat.uv_scale`, blends the four
+  tinted layers without `material.tint`, and returns the weighted-sum
+  tangent normal *un-normalised* (the caller's `normalize(tbn * nm)`
+  does that, as in the scene shader). A custom splat material renders
+  bit-identically to the standard splat material (proven in the same
+  suite).
 
 ### 4. Blending, and what is NOT supported
 
@@ -706,11 +714,21 @@ params at the draw's original slot, and the flag-off instance group.
   bit-identical in `coverage_custom_shader_wind`, including under a
   per-draw model). Like the standard wind pipeline, shadows do not
   sway (the shadow pass keeps the unswayed vertex path).
-- **Mesh-shader and cull-indirect routing.** Custom draws skip those
-  paths (direct `draw_indexed`); when any valid custom draw is
-  present — or any transparent draw — the frame bypasses cull indirect
-  records, like a transparent frame (pixels unchanged, culling saving
-  lost).
+- **Mesh-shader and cull-indirect routing.** Opaque custom draws ride
+  the mesh-shader path when it is armed (`Renderer::mesh_enabled`) and
+  the draw is unblocked — not wind-flagged, within the draw-table
+  capacity, and carrying a mesh-data group. Their mesh variant keeps the
+  engine's task/mesh stages and uses the custom `fs_main` as the
+  fragment stage, so the vertex math is still the prelude's `std_vertex`
+  the raster path uses. Transparent, wind-flagged and skinned custom
+  draws stay raster (`draws_fallback` on an armed frame), and a custom
+  instanced entry routes through its mesh variant when the adapter's
+  task-grid limit fits; a wind-flagged instanced custom entry stays
+  raster because a standard instanced entry never sways while
+  `std_vertex_wind` does. Custom draws still skip the cull-indirect
+  records (direct `draw_indexed` / `draw_mesh_tasks`); when any valid
+  custom draw is present — or any transparent draw — the frame bypasses
+  cull indirect records (pixels unchanged, culling saving lost).
 - **Instancing (§A2-instancing).** The instanced queue honours
   `custom_shader`: an entry whose material carries a valid handle draws
   through the custom pipeline with its instance group bound at group 3,
@@ -732,10 +750,14 @@ params at the draw's original slot, and the flag-off instance group.
   An unknown handle degrades to the scene pipeline, byte-identically (proven
   in `coverage_custom_shader_instancing`, where a textured lit custom
   shader reproduces the standard instanced material bit-identically and a
-  vertex stage ignoring `inst` visibly collapses the instances). What
-  remains unsupported: the mesh-shader path (a custom instanced entry is
-  a counted raster fallback there), and per-instance velocity/motion —
-  the entry's velocity slot is zeroed, like standard instanced draws.
+  vertex stage ignoring `inst` visibly collapses the instances). A
+  non-wind custom instanced entry with a valid handle rides the mesh
+  path when it is armed and fits the adapter's task-grid limit
+  (counted `instanced_routed`); a wind-flagged instanced custom entry
+  stays raster (`instanced_fallback`), because the mesh stage has no
+  wind math while `std_vertex_wind` sways. What remains unsupported:
+  per-instance velocity/motion — the entry's velocity slot is zeroed,
+  like standard instanced draws.
 - **Custom vertex displacement.** Depth/shadow/SSAO/DoF keep the
   standard vertex path; displacing beyond `std_vertex` (or the
   sanctioned `std_vertex_wind`/`wind_displace` sway) desyncs them.
@@ -743,8 +765,9 @@ params at the draw's original slot, and the flag-off instance group.
   (§3 above) — sun, point/clustered lights, IBL, shadows and fog all
   come from the shared chunk. What is *not* supported: lights of your
   own beyond the engine's scene lights (no extra shadow-casting lights,
-  no per-material light lists), and the mesh-shader path
-  (above; wind is opt-in in-shader, also above). Textures (§3): the
+  no per-material light lists), and the mesh-shader path for
+  transparent, wind-flagged or skinned custom draws (opaque custom
+  draws ride it; above). Textures (§3): the
   base `PRELUDE` declares no texture bindings of its own, but the
   material group's texture slots are bound by the pipeline layout, so a
   custom shader may declare its own —
@@ -755,9 +778,11 @@ params at the draw's original slot, and the flag-off instance group.
   result as `shade_lit`'s `normal`). `PRELUDE_TEXTURED` spells that out
   for the standard path: override-aware albedo/normal sampling with the
   material's uv transform and tint, bit-identical to the standard
-  material (the textured pattern in §3). What is still not reproduced:
-  the terrain splat branch (slots 4..=13 stay unexposed), plus the
-  instancing and mesh paths above.
+  material (the textured pattern in §3). The terrain splat branch is
+  reproduced too (slots 4..=13 are exposed through the same helpers;
+  §3 above); what still stays on the raster pipelines is the mesh path
+  for transparent, wind-flagged and skinned custom draws, and instanced
+  transparent custom draws stay unsorted (above).
 
 ## What proves it
 
@@ -787,14 +812,18 @@ params at the draw's original slot, and the flag-off instance group.
   `coverage_custom_shader_wind.rs` (wind opt-in bit-identical), and
   `coverage_custom_shader_textures.rs` (`PRELUDE_TEXTURED` textured lit
   bit-identical on a real albedo texture, uv-transform and
-  per-material-override variants, prelude opt-in pin, reserved-name
-  rejection, `PRELUDE`-only contract),
+  per-material-override variants, terrain splat parity, prelude opt-in
+  pin, reserved-name rejection, `PRELUDE`-only contract),
   `coverage_custom_shader_instancing.rs` (instanced custom ≡ standard
   instanced bit-identical with rotation/scale instance matrices +
   no-instance-vertex and ordinary-model controls, striped own-effect,
   transparent-variant blending with depth-write-off probe, legacy
   ordinary-transparent depth-write-on control, unknown-handle degrade,
-  mesh-path skip counted when armed, `std_vertex_wind` instance+sway);
+  custom instanced entry routed through the mesh path when armed, pixels
+  identical to mesh-off, `std_vertex_wind` instance+sway),
+  `coverage_mesh.rs` (standard and custom opaque draws pixel-identical on
+  the mesh path with visible geometry, wind/transparent custom draws
+  staying raster);
   plus `examples/plugin_demo`
   (the plugin registers `tint_stripes` in
   `build`; evidence `shader=tint_stripes`; the cube renders striped

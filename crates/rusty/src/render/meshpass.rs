@@ -27,6 +27,9 @@
 //! * the **fragment stage** is `scene.wgsl`'s fragment math duplicated
 //!   verbatim (`shaders/mesh.wgsl` — this repo has no WGSL imports), pinned
 //!   pixel-identical by `tests/coverage_mesh.rs`.
+//!   Custom-shader draws ride the same task/mesh stages through their own
+//!   fragment module ([`MeshPass::build_custom_pipeline`]), so an opaque
+//!   custom draw takes the mesh path when it is armed and unblocked.
 //!
 //! The mesh stage's camera and light-block reads ride group 4 (the task/
 //! mesh-visible group) beside the draw table: group 0's visibility covers
@@ -44,6 +47,88 @@
 //! task grid would exceed the adapter's `max_task_workgroup_total_count`
 //! fall back to raster per entry. Every fallback keeps the pixels correct —
 //! the raster path is the reference.
+
+/// The shared mesh-pipeline state: everything the built-in pipeline and a
+/// custom-fragment pipeline have in common, in one place so the two cannot
+/// drift. Only the fragment module/entry point differs — the task and mesh
+/// stages are always the stored mesh module's `ts_main`/`ms_main`.
+fn mesh_pipeline_descriptor<'a>(
+    label: &'a str,
+    layout: &'a wgpu::PipelineLayout,
+    mesh_module: &'a wgpu::ShaderModule,
+    fragment_module: &'a wgpu::ShaderModule,
+    depth_format: wgpu::TextureFormat,
+    msaa_samples: u32,
+    cache: Option<&'a wgpu::PipelineCache>,
+) -> wgpu::MeshPipelineDescriptor<'a> {
+    wgpu::MeshPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        task: Some(wgpu::TaskState {
+            module: mesh_module,
+            entry_point: Some("ts_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        mesh: wgpu::MeshState {
+            module: mesh_module,
+            entry_point: Some("ms_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        // The scene pass's raster state verbatim: triangle list, back
+        // faces culled, the same depth and the same MSAA count the scene
+        // pipeline uses — the mesh workgroups rasterize into the same
+        // samples as the vertex path's.
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth_format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: msaa_samples,
+            mask: !0,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: fragment_module,
+            // Both the built-in scene fragment and every custom shader
+            // register `fs_main` as their fragment entry point.
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[
+                Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rg16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+            ],
+        }),
+        multiview: None,
+        cache,
+    }
+}
 
 use bytemuck::{Pod, Zeroable};
 
@@ -107,6 +192,16 @@ pub struct MeshPass {
     /// The mesh pipeline: task + mesh + the scene's fragment math, matching
     /// the scene pass's targets, blend, depth and MSAA state.
     pub pipeline: wgpu::RenderPipeline,
+    /// The mesh module (`shaders/mesh.wgsl`), kept so a custom-fragment
+    /// pipeline can reuse its task/mesh stages ([`Self::build_custom_pipeline`]).
+    mesh_module: wgpu::ShaderModule,
+    /// The pipeline layout (groups 0..=5), shared by the built-in pipeline
+    /// and every custom-fragment pipeline built here.
+    layout: wgpu::PipelineLayout,
+    /// The scene pass's depth format (for the shared pipeline state).
+    depth_format: wgpu::TextureFormat,
+    /// The scene pass's MSAA sample count (for the shared pipeline state).
+    msaa_samples: u32,
     /// The group-3 layout (instance params + matrices, MESH visibility).
     /// The renderer builds the per-instance and flag-off bind groups
     /// against it.
@@ -285,86 +380,33 @@ impl MeshPass {
                 },
             ],
         });
-        let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
-            label: Some("scene mesh"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("scene mesh layout"),
-                    bind_group_layouts: &[
-                        Some(global_layout),
-                        Some(material_layout),
-                        Some(velocity_layout),
-                        Some(&instance_layout),
-                        Some(&table_layout),
-                        Some(&mesh_data_layout),
-                    ],
-                    immediate_size: 0,
-                }),
-            ),
-            task: Some(wgpu::TaskState {
-                module: &module,
-                entry_point: Some("ts_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            mesh: wgpu::MeshState {
-                module: &module,
-                entry_point: Some("ms_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            // The scene pass's raster state verbatim: triangle list, back
-            // faces culled, the same depth and the same 4x MSAA the scene
-            // pipeline uses — the mesh workgroups rasterize into the same
-            // samples as the vertex path's.
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: depth_format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: msaa_samples,
-                mask: !0,
-                ..Default::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::SrcAlpha,
-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                        }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rg16Float,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                ],
-            }),
-            multiview: None,
-            cache,
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("scene mesh layout"),
+            bind_group_layouts: &[
+                Some(global_layout),
+                Some(material_layout),
+                Some(velocity_layout),
+                Some(&instance_layout),
+                Some(&table_layout),
+                Some(&mesh_data_layout),
+            ],
+            immediate_size: 0,
         });
+        let pipeline = device.create_mesh_pipeline(&mesh_pipeline_descriptor(
+            "scene mesh",
+            &layout,
+            &module,
+            &module,
+            depth_format,
+            msaa_samples,
+            cache,
+        ));
         Some(MeshPass {
             pipeline,
+            mesh_module: module,
+            layout,
+            depth_format,
+            msaa_samples,
             instance_layout,
             mesh_data_layout,
             table_bind_group,
@@ -373,17 +415,70 @@ impl MeshPass {
         })
     }
 
+    /// A mesh pipeline whose fragment stage is `fragment`'s `fs_main`: the
+    /// built-in task (`ts_main`) and mesh (`ms_main`) stages plus the
+    /// custom shader's fragment math, for a custom-shader draw on the mesh
+    /// path. Everything but the fragment module is this path's own state
+    /// ([`mesh_pipeline_descriptor`], shared with [`Self::pipeline`]): the
+    /// same stored pipeline layout, primitive state (triangles, back-face
+    /// cull), depth (write on, `Less`), MSAA count, `Rgba16Float` +
+    /// `Rg16Float` targets with the same blend, `multiview: None` and the
+    /// caller's pipeline cache.
+    ///
+    /// The contract, and why the interfaces line up by construction: the
+    /// custom fragment stage receives the prelude's `VertexOutput`, whose
+    /// fields are `shaders/mesh.wgsl`'s mesh-stage output struct copied
+    /// location for location and type for type (the prelude copies
+    /// `scene.wgsl`'s, and the mesh stage copies the same), and returns
+    /// `FragmentOutput` — the colour at location 0 and the velocity at
+    /// location 1, exactly the two targets below. A custom `vs_main` that
+    /// calls the prelude's `std_vertex` writes the same world/normal/uv/
+    /// tangent/light-uv/colour values the mesh stage computes, which is
+    /// what keeps depth, shadows and the post consumers in agreement.
+    ///
+    /// The custom module's group-3 declarations (the instance params and
+    /// matrices) are read only by its own vertex stage, which this pipeline
+    /// does not use — wgpu validates the layout against each *used* stage's
+    /// resources, so the MESH-visibility group-3 layout entry is not
+    /// consulted for them.
+    pub fn build_custom_pipeline(
+        &self,
+        device: &wgpu::Device,
+        fragment: &wgpu::ShaderModule,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> wgpu::RenderPipeline {
+        device.create_mesh_pipeline(&mesh_pipeline_descriptor(
+            "custom shader mesh",
+            &self.layout,
+            &self.mesh_module,
+            fragment,
+            self.depth_format,
+            self.msaa_samples,
+            cache,
+        ))
+    }
+
     /// The per-frame table bind group: set at group 4 with the draw slot's
     /// `slot * TABLE_STRIDE` dynamic offset.
     pub fn table_bind_group(&self) -> &wgpu::BindGroup {
         &self.table_bind_group
     }
 
-    /// Upload the frame's draw records (one per slot, in slot order). Slots
-    /// past the capacity are dropped — their draws fall back to raster.
+    /// Upload the frame's draw records (one per slot, in slot order), each
+    /// at its slot's `slot * TABLE_STRIDE` dynamic-offset position — the
+    /// table is read through those 256-byte offsets, so a packed 16-byte
+    /// write would leave slots past the first reading zeroes (nothing
+    /// dispatched). Slots past the capacity are dropped — their draws fall
+    /// back to raster.
     pub fn sync_table(&self, queue: &wgpu::Queue, records: &[MeshDrawRecord]) {
         let n = records.len().min(TABLE_MAX_DRAWS);
-        queue.write_buffer(&self.table_buffer, 0, bytemuck::cast_slice(&records[..n]));
+        for (i, record) in records[..n].iter().enumerate() {
+            queue.write_buffer(
+                &self.table_buffer,
+                i as u64 * TABLE_STRIDE,
+                bytemuck::bytes_of(record),
+            );
+        }
     }
 
     /// The task grid size a record implies (the task shader's formula, on

@@ -2,7 +2,9 @@
 //! on `PRELUDE_TEXTURED` samples its material's albedo/normal through
 //! the prelude helpers (`material_uv`/`material_albedo`/
 //! `material_normal`) and reproduces the standard textured material
-//! bit-identically.
+//! bit-identically — the terrain splat branch included (the prelude
+//! exposes group 1's splat slots 4..=13 and carries `scene.wgsl`'s full
+//! override/splat/plain branch order).
 //!
 //! The helpers mirror `scene.wgsl`'s fragment head expression for
 //! expression: uv transform, override-aware sample multiplied by the
@@ -23,7 +25,8 @@ use rusty::math::{Mat4, Vec3};
 use rusty::render::backend::{Camera, Gpu};
 use rusty::render::custom_shader::{PRELUDE, PRELUDE_TEXTURED};
 use rusty::render::mesh::{GpuMesh, MeshBuilder};
-use rusty::render::renderer::{Draw, Material, PointLightGpu, Renderer, SceneView};
+use rusty::render::renderer::{Draw, Material, PointLightGpu, Renderer, SceneView, SplatSpec};
+use rusty::terrain::{Heightfield, TerrainConfig};
 
 fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -181,6 +184,61 @@ fn register_textured(renderer: &mut Renderer, name: &str, body: &str) -> u32 {
     renderer
         .register_custom_shader(name, &format!("{PRELUDE_TEXTURED}\n{body}"))
         .unwrap_or_else(|e| panic!("register textured '{name}': {e}"))
+}
+
+/// A heightfield mesh with world-XY uv normalised to 0..1 (the
+/// `coverage_render` terrain fixture's geometry half), registered and
+/// returned as a mesh id.
+fn terrain_mesh(renderer: &mut Renderer, seed: u64, extent: f32, grid: usize) -> u32 {
+    let hf = Heightfield::new(TerrainConfig {
+        seed,
+        extent,
+        grid,
+        amplitude: extent * 0.4,
+        ..Default::default()
+    });
+    let mesh = GpuMesh::new(&renderer.gpu.device, &hf.build_mesh());
+    renderer.add_mesh(mesh)
+}
+
+/// A `grid`×`grid` RGBA8 weight map: every channel ramps along its own
+/// axis, so all four layers blend across the mesh (a uniform map would
+/// leave three layers' samples dead and the splat blend could pass
+/// vacuously). The mesh's uv is normalised 0..1, so the gradient covers
+/// it exactly.
+fn gradient_weights(grid: u32) -> Vec<u8> {
+    let span = (grid - 1).max(1) as f32;
+    let mut out = vec![0u8; (grid * grid * 4) as usize];
+    for j in 0..grid {
+        for i in 0..grid {
+            let o = ((j * grid + i) * 4) as usize;
+            out[o] = (i as f32 / span * 255.0).round() as u8;
+            out[o + 1] = (j as f32 / span * 255.0).round() as u8;
+            out[o + 2] = ((i + j) as f32 / (2.0 * span) * 255.0).round() as u8;
+            out[o + 3] = (((span - i as f32) / span).max(0.0) * 255.0).round() as u8;
+        }
+    }
+    out
+}
+
+/// A view looking down at the terrain's centre from above and behind, so
+/// the map fills most of the frame (`coverage_render::terrain_view`).
+fn terrain_view(renderer: &mut Renderer, w: u32, h: u32, mesh: u32, material: u32) -> SceneView {
+    let mut world = rusty::ecs::World::new();
+    let scene = rusty::scene::SceneGraph::new();
+    let eye = Vec3::new(0.0, -250.0, 700.0);
+    let (yaw, pitch) = (-eye).normalized().to_angles();
+    let mut view = renderer.scene_view(
+        &mut world,
+        &scene,
+        &Camera::new(eye, yaw, pitch, w as f32 / h as f32),
+    );
+    view.draws.push(Draw {
+        mesh,
+        material,
+        model: Mat4::IDENTITY,
+    });
+    view
 }
 
 /// The shared match scene (mirrors `coverage_custom_shader_lit`): a
@@ -453,6 +511,14 @@ fn prelude_textured_starts_with_the_core_prelude() {
         "@group(1) @binding(2) var linear_sampler : sampler;",
         "@group(1) @binding(14) var override_albedo_tex : texture_2d<f32>;",
         "@group(1) @binding(15) var override_normal_tex : texture_2d<f32>;",
+        // The terrain splat slots (A2-exclusions): the four layer pairs,
+        // the weights texture and the layer block, as scene.wgsl binds them.
+        "@group(1) @binding(4) var splat_albedo_0 : texture_2d<f32>;",
+        "@group(1) @binding(7) var splat_albedo_3 : texture_2d<f32>;",
+        "@group(1) @binding(8) var splat_normal_0 : texture_2d<f32>;",
+        "@group(1) @binding(11) var splat_normal_3 : texture_2d<f32>;",
+        "@group(1) @binding(12) var splat_tex : texture_2d<f32>;",
+        "@group(1) @binding(13) var<uniform> splat : SplatParams;",
     ];
     for needle in textured_fns.iter().copied().chain(textured_bindings) {
         assert!(
@@ -473,6 +539,12 @@ fn prelude_textured_starts_with_the_core_prelude() {
         "textureSample(override_normal_tex, linear_sampler, tuv).xyz * 2.0 - vec3<f32>(1.0)",
         "textureSample(normal_tex, linear_sampler, tuv).xyz * 2.0 - vec3<f32>(1.0)",
         "if (material.override_flag > 0.5)",
+        // The splat branch's expressions, in scene.wgsl's order.
+        "let w = textureSample(splat_tex, linear_sampler, uv).rgba;",
+        "let luv = uv * splat.uv_scale;",
+        "textureSample(splat_albedo_0, linear_sampler, luv) * splat.tint0 * w.r",
+        "textureSample(splat_normal_3, linear_sampler, luv).xyz * 2.0 - vec3<f32>(1.0)) * w.a",
+        "if (material.splat_flag > 0.5)",
     ] {
         assert!(
             PRELUDE_TEXTURED.contains(needle),
@@ -493,12 +565,71 @@ fn prelude_textured_starts_with_the_core_prelude() {
         "textureSample(override_albedo_tex, linear_sampler, uv) * material.tint",
         "textureSample(albedo_tex, linear_sampler, uv) * material.tint",
         "textureSample(normal_tex, linear_sampler, uv).xyz * 2.0 - vec3<f32>(1.0)",
+        "let w = textureSample(splat_tex, linear_sampler, input.uv).rgba;",
+        "let uv = input.uv * splat.uv_scale;",
+        "textureSample(splat_albedo_0, linear_sampler, uv) * splat.tint0 * w.r",
     ] {
         assert!(
             scene.contains(needle),
             "scene.wgsl lost the sample expression `{needle}` the helpers mirror"
         );
     }
+}
+
+/// The splat branch: a terrain material (`splat_flag` on, four tinted
+/// layers, a weights map blending all four across the mesh) renders
+/// bit-identically through the `PRELUDE_TEXTURED` helpers and through the
+/// standard scene pipeline — the helpers reproduce `scene.wgsl`'s splat
+/// weights sample at the raw uv, the `uv_scale`-scaled layer uv, the
+/// per-layer tint times weight blend (no `material.tint` on the splat
+/// albedo) and the un-normalised weighted-sum normal. The plain
+/// (non-splat) material in the same view is the distinctness control: the
+/// splat frame must differ from it materially, so the match is not a
+/// vacuous "both sampled the same white".
+#[test]
+fn textured_custom_shader_matches_the_standard_splat_material() {
+    let (w, h) = (160u32, 120u32);
+    let mut renderer = offscreen_renderer(w, h);
+    isolated(&mut renderer);
+    renderer.ibl_enabled = true;
+    let handle = register_textured(&mut renderer, "textured_splat_match", TEXTURED_BODY);
+    let (grid, extent) = (65u32, 512.0f32);
+    let mesh = terrain_mesh(&mut renderer, 7, extent, grid as usize);
+    let weights = gradient_weights(grid);
+    let splat = || Material::new(TexId::Rock).splat(SplatSpec::terrain(8.0));
+    let standard_mat = renderer.add_splat_material(splat(), &weights, grid);
+    let custom_mat = renderer.add_splat_material(splat().custom_shader(handle), &weights, grid);
+    let plain_mat = renderer.add_material(Material::new(TexId::Rock));
+    assert_ne!(standard_mat, custom_mat, "the splat slots must be distinct");
+
+    let view = terrain_view(&mut renderer, w, h, mesh, standard_mat);
+    let standard = render(&mut renderer, &view);
+    let custom_view = terrain_view(&mut renderer, w, h, mesh, custom_mat);
+    let custom = render(&mut renderer, &custom_view);
+    let (bytes, pixels, max, mean) = diff_stats(&standard, &custom);
+    eprintln!(
+        "splat textured custom vs standard: {bytes} differing bytes, {pixels} differing \
+         pixels (of {}), max byte diff {max}, mean abs diff {mean:.6}",
+        w * h
+    );
+    assert_eq!(
+        bytes, 0,
+        "splat textured custom frame differs from the standard splat material: \
+         {bytes} bytes / {pixels} pixels, max {max}, mean {mean:.6}"
+    );
+
+    // Distinctness control: the same mesh with the plain (non-splat)
+    // material renders materially differently — the splat blend is live,
+    // not three dead layers over one white sample.
+    let plain_view = terrain_view(&mut renderer, w, h, mesh, plain_mat);
+    let plain = render(&mut renderer, &plain_view);
+    let (pbytes, ppixels, _pmax, pmean) = diff_stats(&standard, &plain);
+    eprintln!("plain control vs splat standard: {pbytes} bytes, {ppixels} pixels, mean {pmean:.6}");
+    assert!(
+        pbytes > 500 && ppixels > 100,
+        "splat frame too close to the plain control ({pbytes} bytes / {ppixels} pixels, \
+         mean {pmean:.6}) — the splat blend may not be exercised"
+    );
 }
 
 /// The existing contract is unchanged: a `PRELUDE`-only shader still
