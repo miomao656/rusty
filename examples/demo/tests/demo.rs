@@ -423,10 +423,10 @@ fn the_particle_sim_reports_alive_particles_and_goes_zero_after_the_lifetime() {
 /// 6. The animator reports a clip name and a blend factor in 0..1, and the
 ///    banners' skinning path (`skinning=gpu|cpu`) matches the caps line's
 ///    compute capability while the embers' particle path
-///    (`particles=gpu|cpu`) matches compute *and* the caps line's `int64=`
-///    (`SHADER_INT64`) capability (gpu on this capable machine; an adapter
-///    with compute but no int64 — e.g. Adreno Vulkan — GPU-skins but
-///    CPU-simulates the embers).
+///    (`particles=gpu|cpu`) matches compute too (PRNG-32: the emission RNG
+///    is xorshift32, so `SHADER_INT64` no longer gates the GPU path — gpu
+///    on any compute-capable adapter, including the Android test device's int64-less
+///    Adreno Vulkan).
 #[test]
 fn the_animator_reports_a_clip_name_and_a_blend_factor_in_range() {
     let stdout = run_checked(&[
@@ -447,16 +447,12 @@ fn the_animator_reports_a_clip_name_and_a_blend_factor_in_range() {
         .find(|l| l.contains("demo: caps "))
         .unwrap_or_else(|| panic!("no capability line in:\n{stdout}"));
     let compute = field(caps, "compute").and_then(|v| v.parse::<bool>().ok());
-    let int64 = field(caps, "int64").and_then(|v| v.parse::<bool>().ok());
-    // The GPU particle path needs compute *and* SHADER_INT64 (the compute
-    // shader's xorshift64 emission state is `u64` state): gpu iff both
-    // caps hold, cpu iff either is known false, unknown only when a caps
-    // field is missing/unparsable.
-    let gpu_particles = match (compute, int64) {
-        (Some(true), Some(true)) => Some(true),
-        (Some(false), _) | (_, Some(false)) => Some(false),
-        _ => None,
-    };
+    // The GPU particle path follows compute alone (PRNG-32: the emission
+    // RNG is xorshift32, so no shader needs SHADER_INT64): gpu iff compute
+    // holds, cpu iff compute is known false, unknown only when the caps
+    // field is missing/unparsable. `int64=` on the caps line is an
+    // informational adapter fact the particle path no longer consults.
+    let gpu_particles = compute;
     let mut names = HashSet::new();
     for line in &lines {
         assert!(
@@ -482,23 +478,23 @@ fn the_animator_reports_a_clip_name_and_a_blend_factor_in_range() {
                 "missing or unknown skinning path in: {line}"
             ),
         }
-        // The ember particle path follows compute *and* int64 (unlike
-        // skinning above): GPU-simulated, GPU-expanded embers where both
-        // hold; the CPU age-bucket path (embers and dust alike) where
-        // either does not — an adapter with compute but no SHADER_INT64
-        // GPU-skins the banners yet CPU-simulates the embers. The dust
-        // field stays on the CPU bucket path either way.
+        // The ember particle path follows compute (PRNG-32: same rule as
+        // skinning above — the emission RNG is xorshift32, so no shader
+        // needs SHADER_INT64): GPU-simulated, GPU-expanded embers where
+        // compute holds; the CPU age-bucket path (embers and dust alike)
+        // where it does not. The dust field stays on the CPU bucket path
+        // either way.
         let particles = field(line, "particles");
         match gpu_particles {
             Some(true) => assert_eq!(
                 particles,
                 Some("gpu"),
-                "compute+int64 adapter must GPU-simulate the embers: {line}"
+                "compute-capable adapter must GPU-simulate the embers: {line}"
             ),
             Some(false) => assert_eq!(
                 particles,
                 Some("cpu"),
-                "adapter without compute or int64 must CPU-simulate the embers: {line}"
+                "compute-less adapter must CPU-simulate the embers: {line}"
             ),
             None => assert!(
                 matches!(particles, Some("gpu" | "cpu")),

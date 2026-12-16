@@ -5,6 +5,52 @@ Keep a Changelog; the versioning follows SemVer.
 
 ## [Unreleased]
 
+### Changed
+
+- **PRNG-32: the GPU particle emission RNG is xorshift32 — `GpuParticles`
+  needs only compute again (Android test device/Adreno can run GPU embers)** — the
+  particle compute shader's emission state was `u64` xorshift64, so
+  `GpuParticles` required `caps.compute && caps.shader_int64` (P-INT64)
+  and the demo's embers fell back to CPU on adapters without
+  `SHADER_INT64` (Adreno Vulkan on the Android test device). Fix: the RNG is
+  xorshift32 (`x ^= x << 13; x ^= x >> 17; x ^= x << 5`, output
+  `(x >> 8) / 2^24` — the same 24-bit fraction mapping as before), seed
+  `0x2545_F491` (the low 32 bits of the old xorshift64 seed, provenance
+  kept visible), `EmissionState` stays 16 B (`cursor`, `emit_accum`,
+  `rng: u32`, `pad: u32`) mirrored in `particles.rs` and
+  `particles.wgsl`; three draws per spawn, same order, so CPU≡GPU parity
+  is preserved (proven slot-for-slot on Metal, `coverage_compute.rs`).
+  `Feature::GpuParticles::requires` is `caps.compute` again, `GpuSim::new`
+  returns `GpuSim` (non-Option) and `gpu_particles_supported` is gone;
+  `Capabilities::shader_int64` stays as an informational **adapter** fact
+  (populated from `gpu.adapter.features()`, the demo caps evidence keeps
+  `int64=`) and `Gpu::new_with_msaa` no longer requests `SHADER_INT64`
+  (no shader uses 64-bit integers — pinned by a new test over all 18
+  shader sources). The demo takes the GPU particle path on
+  `engine.caps.compute` alone; the integration rule is `particles=gpu`
+  iff compute. Pixel churn is expected and bounded: the RNG stream shift
+  moves particle positions/lifetimes, so `particles.bmp` (CPU plume) and
+  the four courtyard demo BMPs with plumes in frame change (2753/444/
+  1508/1508 px, max Δ ≤133, deterministic — manual capture ≡ verify
+  capture); the other 9 BMPs (walk, animation, cube, raytracing,
+  plugin_demo, editor, demo-landscape, demo-pool, bench-not-captured)
+  are byte-identical. Tests: golden xorshift32 sequence pin + WGSL-mirror
+  pin + no-`u64`/`i64` shader pin (particles.rs), gate test flipped to
+  the Android test device shape (compute + no int64 → GpuParticles **active**),
+  `coverage_core` poor fixture follows, demo `particle_path_name`
+  compute-only matrix + integration rule; workspace 1336→1338/0, demo
+  28 unit + 24 integration; coverage rusty LINES 96.58% / REGIONS
+  97.39%, editor LINES 95.14% / REGIONS 95.56%; verify 21/21. The demo
+  APK builds (`/tmp/demo-rng32.apk`) and its Android test device run is the device
+  proof: `caps … compute=true int64=false`, `particles=gpu embers=288..680
+  dust=600 anim=banner … skinning=gpu`, `shadows=ortho(2048x2048,on)`,
+  physics/cull/light-grid/post active, 11 s of evidence and a courtyard
+  screenshot, no panic — the int64-less Adreno runs the GPU embers.
+  Measured tradeoff on that device: GPU embers cost ~37 ms/frame versus
+  ~16 ms/frame with the CPU-ember fallback (same scene, P-INT64 APK);
+  the GPU path is proven correct but slower on the Adreno 640 at this
+  load — recorded for an adaptive-selection follow-up.
+
 ### Added
 
 - **DEMO-ANDROID: the demo showcase gains an Android APK path** — the

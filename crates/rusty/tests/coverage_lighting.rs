@@ -43,7 +43,11 @@ fn compute_caps(gpu: &Gpu) -> Capabilities {
     let limits = gpu.adapter.limits();
     Capabilities {
         compute: true,
-        shader_int64: rusty::render::particles::gpu_particles_supported(gpu.device.features()),
+        // Informational adapter fact (PRNG-32: no shader needs int64).
+        shader_int64: gpu
+            .adapter
+            .features()
+            .contains(wgpu::Features::SHADER_INT64),
         max_compute_workgroup_size: Vec3::new(
             limits.max_compute_workgroup_size_x as f32,
             limits.max_compute_workgroup_size_y as f32,

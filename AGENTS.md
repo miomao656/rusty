@@ -142,8 +142,8 @@ plus the earlier open-cards
 campaign (rename, rapier slope, ssao hoist, instancing, audio mute, editor
 determinism, composition pose, poly trees, draw compaction, seam wiring, mesh
 shaders, GPU RT, CC-BY trees — each gated on a full verify). Tree clean,
-`./verify.sh` → **21/21 PASS** (rusty line coverage 96.57%, editor 95.14%,
-1336 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
+`./verify.sh` → **21/21 PASS** (rusty line coverage 96.58%, editor 95.14%,
+1338 tests, fmt + clippy `-D warnings` clean). Rule 7: validation runs before
 the push, not after; push awaits the user's word.
 Campaign 3 (modularity/import/offscreen/vegetation) landed: file-texture
 import (`asset`), glTF images+materials into the scene graph, public
@@ -181,8 +181,11 @@ export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
   passes alone. The Android test device (serial [device-id]) is attached and runs both APKs:
   `sh tools/make_android_apk.sh` (walk) and `sh tools/make_android_apk.sh
   --app demo`, then `adb install -r`; logcat `RustStdoutStderr` carries the
-  evidence. The device has compute but no `SHADER_INT64` (Adreno Vulkan), so
-  the demo runs `skinning=gpu` + `particles=cpu` fallback.
+  evidence. The device has compute but no `SHADER_INT64` (Adreno Vulkan);
+  since PRNG-32's 32-bit particle RNG that gates nothing, so the demo runs
+  `skinning=gpu` + `particles=gpu` there (Android test device measures ~37 ms/frame with GPU
+  embers vs ~16 ms with the P-INT64 CPU-ember fallback — a recorded perf
+  tradeoff).
 - The editor renders the scene on **wgpu 31** and egui on **wgpu 30.0.2**
   (egui-wgpu 0.38), bridged through the CPU. That split is upstream's timing
   (emilk/egui#9018, open): **watch the issue, do not fork, do not "fix" it.**
@@ -368,7 +371,7 @@ degrades to empty on a bad/foreign blob). Serialize with
 - **GPU serialization:** tests guard `Engine::new` with
   `testsupport::gpu_lock` (`lib.rs:54-67`, lavapipe segfault workaround);
   runs are `RUST_TEST_THREADS=1`. Do not remove either.
-- **Test layout (1336 workspace total; per-crate split in `art/tests.log`):**
+- **Test layout (1338 workspace total; per-crate split in `art/tests.log`):**
   rusty carries `coverage_seams`, `coverage_instancing`, `coverage_mesh`,
   `coverage_rt`, `coverage_draw_model`, `coverage_physics_events`,
   `coverage_audio_clips`, `coverage_terrain_collider`, `coverage_world_save`,
@@ -426,14 +429,17 @@ degrades to empty on a bad/foreign blob). Serialize with
   layout; Android/Adreno panicked at renderer creation until
   `velocity_layout_visibility` gated it on `device.features()`). Gate any
   stage visibility on the feature, not on the adapter capability.
-- **`SHADER_INT64` is not universal:** the GPU particle compute shader's
-  xorshift64 emission state uses `u64`, so `GpuParticles` requires
-  `caps.compute && caps.shader_int64` (Adreno Vulkan on the Android test device has compute
-  but not int64). `GpuSim::new` returns `Option<GpuSim>` — `None` without the
-  feature, never a panic; the demo falls back to CPU embers (`particles=cpu`,
-  caps evidence `int64=`). `GpuSkinning` needs no int64 (`skin.wgsl` has none).
-  The first demo APK launch hit exactly this — a `create_shader_module`
-  validation panic in `particle compute` (P-INT64).
+- **No shader uses 64-bit integers (PRNG-32):** the GPU particle emission RNG
+  is xorshift32 (`u32` state, seed `0x2545_F491`), so `GpuParticles` needs only
+  `caps.compute` and int64-less adapters (Adreno Vulkan on the Android test device) run the
+  GPU embers. `Capabilities::shader_int64` remains an informational *adapter*
+  fact (from `gpu.adapter.features()`, shown as `int64=` in the demo caps
+  line); `Gpu::new_with_msaa` no longer requests `SHADER_INT64`; a unit test
+  pins that no shader source contains `u64`/`i64`. History: P-INT64
+  (`6470689`) gated particles on int64 after the first demo APK launch
+  panicked in `particle compute`; PRNG-32 removed the need. The Android test device measured
+  ~37 ms/frame with GPU embers vs ~16 ms with the CPU fallback — correct, but
+  slower; adaptive selection is a recorded follow-up.
 - MSAA defaults to 4 samples (`Engine::new`) and is configurable 1/2/4 at
   engine creation (`Gpu::new_with_msaa`/`Engine::new_with_msaa`; 2x is gated
   on `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` + the formats' `MULTISAMPLE_X2`
@@ -540,5 +546,5 @@ through agent harness subagents or directly, under the same review gate.
    running on the Android test device (landscape, full world, live sim). Touch: left-half
    stick, right-half look, right-half tap jumps. `--app demo` builds the
    showcase APK from `examples/demo/android/AndroidManifest.xml`; installed
-   and run on the Android test device (courtyard, `skinning=gpu`, `particles=cpu` fallback,
-   shadows, ~16 ms/frame).
+   and run on the Android test device (courtyard, `skinning=gpu`, `particles=gpu` after
+   PRNG-32, shadows; ~37 ms/frame GPU embers vs ~16 ms CPU fallback).

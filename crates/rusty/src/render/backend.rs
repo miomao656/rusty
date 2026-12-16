@@ -203,19 +203,17 @@ impl Gpu {
         }))
         .expect("no wgpu adapter");
 
-        // Device features the engine negotiates: the pipeline cache, the
-        // 64-bit integer shaders the GPU particle simulation's xorshift64
-        // emission state needs, and the count-based indirect draw the cull's
-        // compacted records consume device-side. Request each where the
-        // adapter has it and degrade without it elsewhere (the cull's
-        // compaction knob falls back to fixed-slot records without it —
-        // `render::cull`).
+        // Device features the engine negotiates: the pipeline cache and the
+        // count-based indirect draw the cull's compacted records consume
+        // device-side. Request each where the adapter has it and degrade
+        // without it elsewhere (the cull's compaction knob falls back to
+        // fixed-slot records without it — `render::cull`). No shader uses
+        // 64-bit integers (PRNG-32), so `SHADER_INT64` is not requested —
+        // `Capabilities::shader_int64` reports the adapter's fact for the
+        // demo's evidence line, not a requirement.
         let mut features = wgpu::Features::empty();
         if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
             features |= wgpu::Features::PIPELINE_CACHE;
-        }
-        if adapter.features().contains(wgpu::Features::SHADER_INT64) {
-            features |= wgpu::Features::SHADER_INT64;
         }
         // Adapter-specific texture format features: the WebGPU spec only
         // guarantees 1x/4x MSAA for every format, so a 2x MSAA attachment

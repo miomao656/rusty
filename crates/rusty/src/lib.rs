@@ -43,11 +43,10 @@
 //!   (`GpuSim::expand_quads` → `Renderer::add_gpu_mesh`) draw as an
 //!   ordinary mesh — proven GPU≡CPU in
 //!   `tests/coverage_gpu_particles_draw.rs`; the demo's embers use it on
-//!   compute-capable devices whose adapter advertises `SHADER_INT64` (the
-//!   compute shader's xorshift64 emission state needs 64-bit integers —
-//!   adapters without it, e.g. Adreno Vulkan, keep the feature inactive and
-//!   take the CPU fallback; its dust and the fallback stay CPU + dynamic
-//!   mesh),
+//!   compute-capable devices — the emission RNG is xorshift32 (PRNG-32), so
+//!   no shader needs `SHADER_INT64` and int64-less adapters (e.g. Adreno
+//!   Vulkan) run the GPU path like any other compute feature; its dust and
+//!   the non-compute fallback stay CPU + dynamic mesh),
 //!   GPU skinning ([`render::anim::GpuSkin`], proven
 //!   component for component against the CPU `skin()` oracle, whose
 //!   64-byte-record compute output the renderer also draws directly

@@ -9,7 +9,7 @@
 //      armed continuous emission (`emit_rate * dt` through the accumulator).
 //
 // The arithmetic mirrors the CPU step for step — same Euler order, same
-// ring-buffer cursor, same xorshift64 stream (three draws per spawn) — so
+// ring-buffer cursor, same xorshift32 stream (three draws per spawn) — so
 // the two paths agree; the equivalence test bounds the drift at 1e-3 per
 // component. A slot with `life <= 0` is dead and reads back as zeros.
 //
@@ -32,7 +32,9 @@ struct ParticleUniform {
 struct EmissionState {
     cursor: u32,
     emit_accum: f32,
-    rng: u64,
+    rng: u32,
+    // Padding so the block stays 16 bytes, mirroring the Rust struct.
+    pad: u32,
 };
 
 struct Particle {
@@ -46,14 +48,14 @@ struct Particle {
 @group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read_write> state: array<EmissionState>;
 
-/// xorshift64 mapped into `0..1` — the CPU reference's `next_random`.
+/// xorshift32 mapped into `0..1` — the CPU reference's `next_random`.
 fn next_random(st: ptr<function, EmissionState>) -> f32 {
     var x = (*st).rng;
     x = x ^ (x << 13u);
-    x = x ^ (x >> 7u);
-    x = x ^ (x << 17u);
+    x = x ^ (x >> 17u);
+    x = x ^ (x << 5u);
     (*st).rng = x;
-    return f32(x >> 40u) / 16777216.0;
+    return f32(x >> 8u) / 16777216.0;
 }
 
 /// `Vec3::normalized`: unit length, zero when degenerate.

@@ -92,22 +92,21 @@
 //!   prefiltered cubemaps the renderer builds from its sky settings are
 //!   sampled there.
 //! - [`rusty::render::particles`] runs four ember emitters and one dust field.
-//!   On a compute-capable adapter whose device advertises `SHADER_INT64`
-//!   (`engine.caps.compute && engine.caps.shader_int64` — the compute
-//!   shader's xorshift64 emission state needs 64-bit integers) the embers
-//!   are the GPU-particles worked example: each column's `GpuSim` simulates
-//!   on the GPU, `expand_quads` expands its slots into camera-facing quads
-//!   (smooth per-particle size and colour/alpha over the life), the quad
-//!   buffer is registered once with `Renderer::add_gpu_mesh` under bounds
-//!   covering the plume, and the shared ember material is un-tinted so the
-//!   expansion's vertex colour carries the ramp. The dust field stays on
-//!   the CPU: `ParticleSim` expanded into the three age-bucket dynamic
-//!   meshes (each bucket its own tinted material), sharing that path with
-//!   nothing else in GPU mode — `sims` then holds only the dust sim.
-//!   Without compute, or without `SHADER_INT64` (e.g. Adreno Vulkan on the
-//!   Android test device, while GPU skinning still runs), the embers degrade to that same
-//!   CPU bucket path (every ember column plus the dust in `sims`, no
-//!   `GpuSim` created), so the fallback is exactly the pre-GPU demo. The
+//!   On a compute-capable adapter the embers are the GPU-particles worked
+//!   example: each column's `GpuSim` simulates on the GPU, `expand_quads`
+//!   expands its slots into camera-facing quads (smooth per-particle size and
+//!   colour/alpha over the life), the quad buffer is registered once with
+//!   `Renderer::add_gpu_mesh` under bounds covering the plume, and the shared
+//!   ember material is un-tinted so the expansion's vertex colour carries the
+//!   ramp. The dust field stays on the CPU: `ParticleSim` expanded into the
+//!   three age-bucket dynamic meshes (each bucket its own tinted material),
+//!   sharing that path with nothing else in GPU mode — `sims` then holds only
+//!   the dust sim. Without compute (e.g. a CPU-only adapter, while GPU
+//!   skinning would also be off), the embers degrade to that same CPU bucket
+//!   path (every ember column plus the dust in `sims`, no `GpuSim` created),
+//!   so the fallback is exactly the pre-GPU demo. The emission RNG is
+//!   xorshift32 (PRNG-32), so no adapter needs `SHADER_INT64` — the int64-less
+//!   Android test device/Adreno runs the GPU path like any other compute device. The
 //!   evidence line prints which path ran as `particles=gpu|cpu` and the
 //!   caps line carries `int64=`.
 //! - [`rusty::render::anim`] skins two banners: an [`Animator`] cross-fades
@@ -1090,10 +1089,10 @@ struct Demo {
     /// there are no GPU embers to draw with it.
     ember_mat: u32,
     /// Which particle path this `Demo` took, decided once in `new` from
-    /// `engine.caps.compute && engine.caps.shader_int64` via
-    /// `particle_path_name`: `"gpu"` when the embers run on `GpuSim`,
-    /// `"cpu"` for the all-CPU bucket path. Printed as `particles=` in the
-    /// evidence. The landscape preset has no particles and records `"cpu"`.
+    /// `engine.caps.compute` via `particle_path_name`: `"gpu"` when the
+    /// embers run on `GpuSim`, `"cpu"` for the all-CPU bucket path. Printed
+    /// as `particles=` in the evidence. The landscape preset has no
+    /// particles and records `"cpu"`.
     particle_path: &'static str,
     particle_meshes: Vec<u32>,
     particle_mats: Vec<u32>,
@@ -1330,15 +1329,11 @@ fn ember_settings() -> ParticleSettings {
 }
 
 /// The evidence name for a particle-path decision taken from the
-/// adapter's compute + `SHADER_INT64` capabilities: `"gpu"` only when
-/// both hold (the compute shader's xorshift64 emission state needs
-/// 64-bit integers), `"cpu"` for the CPU bucket fallback otherwise.
-fn particle_path_name(compute: bool, shader_int64: bool) -> &'static str {
-    if compute && shader_int64 {
-        "gpu"
-    } else {
-        "cpu"
-    }
+/// adapter's compute capability: `"gpu"` when compute holds (the emission
+/// RNG is xorshift32 — PRNG-32 — so no shader needs `SHADER_INT64`),
+/// `"cpu"` for the CPU bucket fallback otherwise.
+fn particle_path_name(compute: bool) -> &'static str {
+    if compute { "gpu" } else { "cpu" }
 }
 
 /// The bounds a GPU ember mesh is registered with: a cube around the
@@ -1559,16 +1554,16 @@ impl Demo {
 
         // ---- particles --------------------------------------------------
         // One particle-path decision for the whole demo, taken here from
-        // the adapter's compute + SHADER_INT64 capabilities: on such a
-        // device every ember column runs on a `GpuSim` whose expanded
-        // quads register as a GPU mesh and draw through one shared
-        // un-tinted material; the dust field alone stays on the CPU bucket
-        // path. Without compute — or without `SHADER_INT64` (e.g. Adreno
-        // Vulkan on the Android test device, where GPU skinning above still runs) —
-        // nothing GPU is created and the embers join the dust in `sims`,
-        // exactly as before. `particle_path` carries the choice into the
-        // evidence line.
-        let use_gpu_particles = engine.caps.compute && engine.caps.shader_int64;
+        // the adapter's compute capability: on such a device every ember
+        // column runs on a `GpuSim` whose expanded quads register as a GPU
+        // mesh and draw through one shared un-tinted material; the dust
+        // field alone stays on the CPU bucket path. Without compute — a
+        // CPU-only adapter — nothing GPU is created and the embers join the
+        // dust in `sims`, exactly as before. `particle_path` carries the
+        // choice into the evidence line. The emission RNG is xorshift32
+        // (PRNG-32), so no `SHADER_INT64` is needed — the int64-less MI
+        // 9/Adreno takes the GPU path like any other compute device.
+        let use_gpu_particles = engine.caps.compute;
         let mut sims = Vec::new();
         let mut gpu_sims = Vec::new();
         let mut ember_meshes = Vec::new();
@@ -1589,13 +1584,11 @@ impl Demo {
         for &cx in &COLUMN_X {
             let origin = Vec3::new(cx, -COLUMN_ROW, EMBER_Z);
             if use_gpu_particles {
-                // `caps.shader_int64` was derived from this device's
-                // features above, so the GPU path is only taken where the
-                // compute shader can build; `GpuSim::new` still degrades
-                // to `None` (never a panic) if that ever disagrees.
+                // `caps.compute` was checked above, so the GPU path is
+                // only taken where the compute shader can build (the
+                // shader uses no 64-bit integers — PRNG-32).
                 let mut sim =
-                    GpuSim::new(&device, &engine.gpu.queue, &engine.caps, ember_settings())
-                        .expect("gpu particle path checked by caps (compute + SHADER_INT64)");
+                    GpuSim::new(&device, &engine.gpu.queue, &engine.caps, ember_settings());
                 sim.emit(origin, Vec3::Z, 1);
                 let indices = sim.quad_indices();
                 let mesh =
@@ -1846,7 +1839,7 @@ impl Demo {
             gpu_sims,
             ember_meshes,
             ember_mat,
-            particle_path: particle_path_name(engine.caps.compute, engine.caps.shader_int64),
+            particle_path: particle_path_name(engine.caps.compute),
             particle_meshes,
             particle_mats,
             particle_verts,
@@ -4647,23 +4640,20 @@ mod tests {
         }
     }
 
-    /// The evidence name follows the one compute + int64 decision exactly:
-    /// GPU only where both hold; compute without `SHADER_INT64` (the Android test device
-    /// shape) degrades to CPU like no compute at all.
+    /// The evidence name follows the one compute decision exactly (PRNG-32:
+    /// the emission RNG is xorshift32, so `SHADER_INT64` no longer gates the
+    /// GPU path — compute alone decides).
     #[test]
-    fn particle_path_name_follows_the_compute_and_int64_decision() {
-        assert_eq!(particle_path_name(true, true), "gpu");
-        assert_eq!(particle_path_name(true, false), "cpu");
-        assert_eq!(particle_path_name(false, true), "cpu");
-        assert_eq!(particle_path_name(false, false), "cpu");
+    fn particle_path_name_follows_the_compute_decision() {
+        assert_eq!(particle_path_name(true), "gpu");
+        assert_eq!(particle_path_name(false), "cpu");
     }
 
     /// The courtyard builds the particle path the adapter supports:
     /// GPU embers (one `GpuSim` + registered mesh per column, dust alone
-    /// on the CPU) where compute and `SHADER_INT64` both hold, the all-CPU
-    /// bucket layout where either does not — and either way the sims step,
-    /// upload and draw, with the ember meshes never among the shadow
-    /// casters.
+    /// on the CPU) where compute holds, the all-CPU bucket layout where it
+    /// does not — and either way the sims step, upload and draw, with the
+    /// ember meshes never among the shadow casters.
     #[test]
     fn courtyard_demo_builds_the_particle_path_the_adapter_supports() {
         let mut engine = Engine::new(None, None, 320, 240, 1.0 / 60.0, 1);
@@ -4684,7 +4674,7 @@ mod tests {
             frames_given: false,
         };
         let mut demo = Demo::new(&mut engine, &args);
-        if engine.caps.compute && engine.caps.shader_int64 {
+        if engine.caps.compute {
             assert_eq!(demo.particle_path, "gpu");
             assert_eq!(demo.gpu_sims.len(), COLUMN_X.len());
             assert_eq!(demo.ember_meshes.len(), COLUMN_X.len());

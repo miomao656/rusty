@@ -465,6 +465,17 @@ re-run, docs same turn; details in the CHANGELOG and plan §F):
   the standard material; the tint+geometric-normal pattern differs only by the
   Flat normal map's TBN (measured max 20/255, mean 1.56). Tests in
   `coverage_custom_shader_lit.rs`.
+- PRNG-32 — GPU particle emission RNG is xorshift32 (`u32`, seed
+  `0x2545_F491`, `(x>>8)/2^24`; 16 B `EmissionState` with `rng: u32, pad:
+  u32`), CPU and WGSL mirrored (golden-sequence + WGSL-mirror pins; no
+  `u64`/`i64` in any of the 18 shader sources); `Feature::GpuParticles` is
+  `caps.compute` again, `GpuSim::new -> GpuSim`, `gpu_particles_supported`
+  removed, `Capabilities::shader_int64` an informational adapter fact
+  (`Gpu::new_with_msaa` no longer requests `SHADER_INT64`). Demo
+  `particles=gpu` iff compute; BMP deltas: particles.bmp 3538 px, colonnade
+  2753, nopost 444, wide/overlay 1508 each; other 8 identical; determinism
+  re-checked. Android test device device proof: `particles=gpu` + `skinning=gpu`, no panic,
+  11 s evidence + screenshot; ~37 ms/frame vs ~16 ms CPU fallback (perf note).
 - DEMO-ANDROID + P-INT64 — the demo APK path (`src/lib.rs` + thin bin,
   `android_main` → `platform::run_android`, `examples/demo/android/` manifest,
   `make_android_apk.sh --app walk|demo`) and the device-surfaced gate fix:
@@ -552,22 +563,21 @@ compute features now have frame paths; the demo's embers and banners draw
 through them on compute-capable devices (CPU fallbacks documented). Optional
 future lanes: the GPU mesh path for custom shaders and the terrain splat layers
 for `PRELUDE_TEXTURED` (both documented A2 exclusions); GPU-driven draw
-compaction (fixed-slot records — recorded in the backlog above); a 32-bit
-particle RNG so GPU particles run on int64-less mobile Vulkan; the first real
-`v*` tag/publish run of `release.yml` on GitHub (the dispatch rehearsal is
-green; cutting the tag and hand-publishing is the user's call — see
-`docs/platforms.md`). The shadow ceiling is a closed decision (SHADOW-CEILING),
+compaction (fixed-slot records — recorded in the backlog above); adaptive
+GPU-vs-CPU particle selection (the Android test device measures ~37 ms/frame with GPU embers
+vs ~16 ms with CPU embers); the first real `v*` tag/publish run of
+`release.yml` on GitHub (the dispatch rehearsal is green; cutting the tag and
+hand-publishing is the user's call — see `docs/platforms.md`). The shadow ceiling is a closed decision (SHADOW-CEILING),
 not a future lane.
 
 Known engine/renderer limits recorded by the 2026-12-15 campaign (not plan
 lanes, follow-ups if they matter):
-- GPU particles require `SHADER_INT64` in addition to compute: the compute
-  shader's xorshift64 emission state is `u64`. Adapters without it (Adreno
-  Vulkan on the Android test device) report `GpuParticles` inactive and must use the CPU
-  `ParticleSim` path (`GpuSim::new` returns `None`); the demo does
-  (`particles=cpu`) while GPU skinning still runs. A 32-bit RNG would remove
-  the requirement at the cost of re-baselining the ember plumes — recorded,
-  not done.
+- ~~GPU particles require `SHADER_INT64`~~ **CLOSED (PRNG-32)**: the emission
+  RNG is xorshift32, so no shader uses 64-bit integers; `GpuParticles` needs
+  only compute and the Android test device runs `particles=gpu` + `skinning=gpu`. Measured
+  tradeoff on the Adreno 640: ~37 ms/frame with GPU embers vs ~16 ms with the
+  P-INT64 CPU-ember fallback — correct, but slower at this load; adaptive
+  selection (or a cheaper dispatch) is a recorded perf follow-up.
 - Kinematic bodies moved by position against fixed colliders emit no
   collision events in rapier 0.36 (verified against raw rapier with
   `ChannelEventCollector`; the wrapper is not at fault). Dynamic bodies do;

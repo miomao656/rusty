@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="docs/architecture.md"><img src="https://img.shields.io/badge/docs-architecture-C1440E" alt="docs"/></a>
-  <img src="https://img.shields.io/badge/tests-1336%20passing-C1440E" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-1338%20passing-C1440E" alt="tests"/>
   <img src="https://img.shields.io/badge/coverage-95%25%20gated-C1440E" alt="coverage"/>
   <img src="https://img.shields.io/badge/wgpu-31-C1440E" alt="wgpu"/>
 </p>
@@ -86,10 +86,14 @@ its Android entry is added): `sh tools/make_android_apk.sh --app demo`
 builds the default courtyard preset — GPU skinning, GPU particles and
 shadows — as `/tmp/demo.apk`. The demo APK is device-tested on the Android test device
 (Adreno 640, Vulkan): logcat `caps … compute=true int64=false`, then
-`particles=cpu embers=… anim=banner … skinning=gpu`, `shadows=ortho(2048x2048,on)`,
-physics/cull/light-grid/post active, ~16 ms/frame, 12 s of evidence and a
-courtyard screenshot — the CPU-ember fallback (`int64=false`) keeps it
-running; no panic. See `docs/recipes.md` §Recipe 3.
+`particles=gpu embers=… anim=banner … skinning=gpu`,
+`shadows=ortho(2048x2048,on)`, physics/cull/light-grid/post active,
+12 s of evidence and a courtyard screenshot. Since PRNG-32 the emission
+RNG is xorshift32, so no shader needs `SHADER_INT64` and the int64-less
+Adreno runs the GPU embers (the caps line's `int64=` is an informational
+adapter fact). Measured on the Android test device: ~37 ms/frame with GPU embers versus
+~16 ms/frame with the earlier CPU-ember fallback — correct, but slower
+on that mobile GPU at this load; see `docs/recipes.md` §Recipe 3.
 
 ## Platforms and releases
 
@@ -160,7 +164,7 @@ scene preset) and carries the same three controls — preset, dynamic-resolution
 toggle, scale slider — on the ESC menu's Quality page.
 | ray-traced shadows/reflections, ray queries (`render::rt` CPU-side BLAS/TLAS + trace evaluation; `render::gpu_rt` wgpu ray-tracing pipeline where the adapter exposes it) | **implemented** — the frame knob is off by default (frames byte-identical); active where the adapter supports ray tracing (Vulkan adapter's Vulkan verified end-to-end; ray-query-only adapters keep the CPU path), SSR fallback where it does not |
 | mesh/task-shader draws (`render::meshpass`: task+mesh stages pixel-identical to the raster path; degrades to raster where unsupported) | **implemented** — off by default; also degrades to raster on software rasterizers (lavapipe's LLVM aborts on the mesh pipeline) |
-| GPU particles (compute simulation proven slot-for-slot against the CPU reference; expanded billboard quads drawn as an ordinary mesh) | **implemented**: sim + readback ship and are proven against the CPU reference, and `GpuSim::expand_quads` (`shaders/particles_draw.wgsl`) expands the state into camera-facing `Vertex` quads drawn via `Renderer::add_gpu_mesh` (identity model, material of the app's choice — blending comes from the material, no additive pipeline; dead slots degenerate, size/colour/alpha ramp over the life; GPU≡CPU proven in `tests/coverage_gpu_particles_draw.rs`) — the demo's ember plumes simulate on the GPU and draw through `expand_quads` + `add_gpu_mesh` whenever the adapter reports compute *and* `SHADER_INT64` (64-bit integer shaders, which the compute shader's xorshift64 emission state needs; without it — e.g. Adreno Vulkan on the Android test device — `GpuParticles` is inactive, `GpuSim::new` returns `None`, and the demo falls back to CPU embers while GPU skinning still runs; `particles=gpu` in the demo evidence, caps line carries `int64=`; the smooth per-particle colour/alpha ramp replaces the three age buckets), while the demo's dust field and the fallback stay on the CPU bucket/dynamic-mesh path and walk stays CPU (recipes: `docs/recipes.md` §Recipe 2) |
+| GPU particles (compute simulation proven slot-for-slot against the CPU reference; expanded billboard quads drawn as an ordinary mesh) | **implemented**: sim + readback ship and are proven against the CPU reference, and `GpuSim::expand_quads` (`shaders/particles_draw.wgsl`) expands the state into camera-facing `Vertex` quads drawn via `Renderer::add_gpu_mesh` (identity model, material of the app's choice — blending comes from the material, no additive pipeline; dead slots degenerate, size/colour/alpha ramp over the life; GPU≡CPU proven in `tests/coverage_gpu_particles_draw.rs`) — the demo's ember plumes simulate on the GPU and draw through `expand_quads` + `add_gpu_mesh` whenever the adapter reports compute (the emission RNG is xorshift32 — PRNG-32 — so no shader needs `SHADER_INT64`; int64-less adapters like the Android test device's Adreno Vulkan run the GPU path; `particles=gpu` in the demo evidence, caps line carries `int64=` as an informational adapter fact; the smooth per-particle colour/alpha ramp replaces the three age buckets), while the demo's dust field and the non-compute fallback stay on the CPU bucket/dynamic-mesh path and walk stays CPU (recipes: `docs/recipes.md` §Recipe 2) |
 | GPU skinning (compute pass proven against the CPU `skin()` oracle; output drawable through the renderer) | **implemented**: pass + readback proven against the CPU oracle, and the 64-byte-record compute output draws directly via `Renderer::add_skinned_mesh` (skinned scene/transparent/depth/shadow pipelines, no CPU readback; wind/custom shaders ignored, instancing unsupported, RT skips it) — the demo's two banners register skinned meshes and pose through `GpuSkin` whenever the adapter reports compute (`skinning=gpu` in the demo evidence; local rest vertices, mount transform in `Draw.model`), falling back to the CPU `skin()` + dynamic-mesh path where it does not; the animation character and the walk herd's four animals skin the same way (bind-local rest vertices; walk's world transform rides in `Draw.model`, updated per frame; `skinning=gpu|cpu` in both examples' evidence, CPU fallback where compute is unavailable) — walk's animals are still not shadow casters, while animation's character is, so its real bounds now enter the shadow fit (25 px shadow-edge delta, max Δ73; see CHANGELOG) |
 | GPU culling (compute frustum cull into an indirect draw buffer, proven index-set-equal to the CPU frustum test and pixel-identical to direct draws; depth-based occlusion half — fully-hidden draws never reach the list, conservative by construction) | **implemented** — the frame knobs are off by default; per-draw granularity, shadow draws not culled |
 | clustered lighting (compute per-cluster light lists, proven index-set-equal to the CPU cluster-grid reference, un-clamped past the 16-light forward loop) | **implemented** — the frame knob is off by default; the scene shader's flag-gated path replaces the point-light loop |

@@ -335,15 +335,14 @@ use rusty::render::particles::{GpuSim, ParticleSettings};
 // Once: build the sim and register its quad buffer as a mesh. The
 // bounds must cover the live particles (culling + shadow fit read
 // them; a too-small bounds culls the draw when culling is on).
-// `GpuSim::new` returns `None` on devices without SHADER_INT64 (the
-// compute shader's xorshift64 emission state needs 64-bit integers) —
-// gate on `engine.caps.compute && engine.caps.shader_int64` (equivalently
-// the `GpuParticles` feature) and fall back to `ParticleSim` where it
-// does not hold, as the demo does:
+// `GpuSim::new` needs only compute — the emission RNG is xorshift32
+// (PRNG-32), so no shader uses 64-bit integers and every
+// compute-capable device runs it; gate on `engine.caps.compute`
+// (equivalently the `GpuParticles` feature) and fall back to
+// `ParticleSim` where compute is unavailable, as the demo does:
 let mut sim = GpuSim::new(
     &engine.gpu.device, &engine.gpu.queue, &engine.caps,
-    ParticleSettings { size_start: 16.0, size_end: 1.0, ..Default::default() })
-    .expect("gpu particle path checked by caps (compute + SHADER_INT64)");
+    ParticleSettings { size_start: 16.0, size_end: 1.0, ..Default::default() });
 sim.emit(origin, direction, 64);
 let bounds = Aabb::new(origin - Vec3::new(120.0, 120.0, 120.0),
                        origin + Vec3::new(120.0, 120.0, 120.0));
@@ -378,7 +377,7 @@ Notes and limits:
   material for the look; there is no additive pipeline
   (`ParticleSettings::additive` is read only by the CPU demo path).
 - **The demo is the worked example** (`examples/demo`): when
-  `engine.caps.compute && engine.caps.shader_int64` holds, each brazier
+  `engine.caps.compute` holds, each brazier
   column runs a `GpuSim`
   (initial burst `emit(origin, Vec3::Z, 1)`, as the CPU path does),
   registers `sim.quad_buffer()` + `sim.quad_indices()` once, steps per
@@ -395,20 +394,18 @@ Notes and limits:
   come from `GpuSim::alive()` readbacks on the evidence cadence (once
   per simulated second, refreshed again when evidence prints), never
   per frame.
-- **Fallback**: without compute *or* without `SHADER_INT64`, stay on
-  the CPU reference — `ParticleSim` + `GpuMesh::dynamic` rewritten per
-  frame (§2 above). The int64 requirement is real: `particles.wgsl`'s
-  xorshift64 emission state is `u64` state, so an adapter with compute
-  but no `SHADER_INT64` (e.g. Adreno Vulkan on the Android test device) cannot build
-  the compute pipelines at all — `GpuSim::new` returns `None` there
-  (never a panic) and the `GpuParticles` feature reports inactive,
-  while `GpuSkinning` (no 64-bit integers in `skin.wgsl`) still runs on
-  compute alone. The demo's fallback is exactly its pre-GPU path
+- **Fallback**: without compute, stay on the CPU reference —
+  `ParticleSim` + `GpuMesh::dynamic` rewritten per frame (§2 above).
+  The GPU path needs only compute: the emission RNG is xorshift32
+  (PRNG-32), so no shader uses 64-bit integers and adapters without
+  `SHADER_INT64` (e.g. Adreno Vulkan on the Android test device) build the compute
+  pipelines like any other compute device — the int64 fallback era
+  (P-INT64) is gone. The demo's fallback is exactly its pre-GPU path
   (embers and dust in the bucket meshes, no `GpuSim` created), chosen
-  once at build time from `caps.compute && caps.shader_int64` and
-  reported as `particles=cpu` vs `particles=gpu` (the caps evidence
-  line carries `int64=`). The two paths are proven slot-identical
-  (`coverage_compute.rs`) and their expanded quads render
+  once at build time from `caps.compute` and reported as
+  `particles=cpu` vs `particles=gpu` (the caps evidence line carries
+  `int64=` as an informational adapter fact). The two paths are proven
+  slot-identical (`coverage_compute.rs`) and their expanded quads render
   bit-identically (`coverage_gpu_particles_draw.rs`).
 
 ## Recipe 3: running on Android

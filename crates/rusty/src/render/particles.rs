@@ -3,7 +3,7 @@
 //! [`ParticleSim`] is the reference implementation and [`GpuSim`] runs the
 //! same scheme on the GPU: gravity, then drag, then position, over a ring
 //! buffer of `max_particles` slots, with emission and kill in-shader and the
-//! xorshift64 stream, the ring cursor and the emission accumulator owned by
+//! xorshift32 stream, the ring cursor and the emission accumulator owned by
 //! the shader. A GPU run and a CPU run from the same seed agree slot for
 //! slot — the equivalence tests in `tests/coverage_compute.rs` hold the two
 //! paths to 1e-3 per component — so the CPU reference stays the oracle the
@@ -129,7 +129,7 @@ pub struct ParticleSim {
     /// system that is never used stays empty.
     armed: bool,
     /// Xorshift state, so a run is reproducible.
-    rng: u64,
+    rng: u32,
 }
 
 impl ParticleSim {
@@ -143,7 +143,7 @@ impl ParticleSim {
             emitter_origin: Vec3::ZERO,
             emitter_direction: Vec3::X,
             armed: false,
-            rng: 0x2545_F491_4F6C_DD1D,
+            rng: GPU_PARTICLE_RNG_SEED,
         }
     }
 
@@ -194,14 +194,14 @@ impl ParticleSim {
         self.cursor = (slot + 1) % self.particles.len();
     }
 
-    /// xorshift64, mapped into `0..1`.
+    /// xorshift32, mapped into `0..1`.
     fn next_random(&mut self) -> f32 {
         let mut x = self.rng;
         x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
+        x ^= x >> 17;
+        x ^= x << 5;
         self.rng = x;
-        (x >> 40) as f32 / (1u32 << 24) as f32
+        (x >> 8) as f32 / (1u32 << 24) as f32
     }
 
     /// Advance the simulation by `dt`.
@@ -257,10 +257,14 @@ impl ParticleSim {
     }
 }
 
-/// The xorshift64 seed the GPU sim starts from — the CPU reference's seed,
+/// The xorshift32 seed the GPU sim starts from — the CPU reference's seed,
 /// so both paths draw the same random sequence. Asserted against
-/// [`ParticleSim`] by the unit tests below.
-const GPU_PARTICLE_RNG_SEED: u64 = 0x2545_F491_4F6C_DD1D;
+/// [`ParticleSim`] by the unit tests below. This is the low 32 bits of the
+/// engine's original xorshift64 seed (`0x2545_F491_4F6C_DD1D`): PRNG-32
+/// narrowed the emission state to 32 bits so `shaders/particles.wgsl` needs
+/// no `SHADER_INT64` (Adreno Vulkan lacks it), keeping the seed's provenance
+/// visible in its value.
+const GPU_PARTICLE_RNG_SEED: u32 = 0x2545_F491;
 
 /// The per-step parameter block, mirrored by `ParticleUniform` in
 /// `shaders/particles.wgsl`: six `vec4`s, 96 bytes, no implicit padding
@@ -281,14 +285,16 @@ struct ParticleUniform {
 }
 
 /// The emission bookkeeping the shader owns: the ring cursor, the fractional
-/// emission debt and the xorshift64 stream state. Mirrored by
-/// `EmissionState` in the shader (16 bytes, `rng` at offset 8).
+/// emission debt and the xorshift32 stream state. Mirrored by
+/// `EmissionState` in the shader (16 bytes, `rng` at offset 8, the trailing
+/// `pad` keeping the size 16 like the Rust mirror).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct EmissionState {
     cursor: u32,
     emit_accum: f32,
-    rng: u64,
+    rng: u32,
+    pad: u32,
 }
 
 /// The per-expansion parameter block, mirrored by `DrawParams` in
@@ -325,9 +331,8 @@ struct ParticleDrawUniform {
 /// One step runs two compute passes in the CPU's order — `integrate` (one
 /// invocation per slot) then `emit` (the burst or the armed continuous
 /// emission) — so the two paths agree slot for slot. Construct via
-/// [`GpuSim::new`], which returns `None` on devices without
-/// `SHADER_INT64` ([`gpu_particles_supported`]); run the CPU
-/// [`ParticleSim`] there.
+/// [`GpuSim::new`]; the shader uses no 64-bit integers, so every
+/// compute-capable device can run it.
 pub struct GpuSim {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -352,41 +357,22 @@ pub struct GpuSim {
     cache: Option<Vec<u8>>,
 }
 
-/// True when a device feature set can run the GPU particle simulation:
-/// `shaders/particles.wgsl`'s xorshift64 emission state is `u64` state, so
-/// the device must advertise `wgpu::Features::SHADER_INT64`. Adapters with
-/// compute but no int64 (e.g. Adreno Vulkan on the Android test device) cannot build the
-/// compute pipelines — creating them is a wgpu validation error — so
-/// callers gate on this (directly, via [`GpuSim::new`]'s `None`, or via
-/// `Capabilities::shader_int64` / `Feature::GpuParticles`) and run the CPU
-/// [`ParticleSim`] fallback instead.
-pub fn gpu_particles_supported(features: wgpu::Features) -> bool {
-    features.contains(wgpu::Features::SHADER_INT64)
-}
-
 impl GpuSim {
     /// Build the simulation: buffers, bind group and the two pipelines.
     /// `caps` supplies the adapter workgroup maximum that
     /// [`compute::compute_workgroup_size`] clamps the shader's
     /// `@workgroup_size` with.
     ///
-    /// Returns `None` when the device does not advertise
-    /// `wgpu::Features::SHADER_INT64` ([`gpu_particles_supported`]): the
-    /// compute shader's xorshift64 emission state needs 64-bit integer
-    /// shaders, and building its pipelines without the feature is a wgpu
-    /// validation error (the Android test device/Adreno startup panic this guards). The
-    /// engine degrades, never panics: callers check `Feature::GpuParticles`
-    /// / `Capabilities::shader_int64` (or this `None`) and run the CPU
-    /// [`ParticleSim`] fallback.
+    /// The shader uses no 64-bit integers (PRNG-32 narrowed the emission
+    /// RNG to xorshift32), so every compute-capable device can build the
+    /// pipelines; callers that want a CPU fallback gate on
+    /// `Feature::GpuParticles` / `Capabilities::compute` (the demo does).
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         caps: &Capabilities,
         settings: ParticleSettings,
-    ) -> Option<GpuSim> {
-        if !gpu_particles_supported(device.features()) {
-            return None;
-        }
+    ) -> GpuSim {
         let max_particles = settings.max_particles.max(1);
         let workgroup = compute::compute_workgroup_size(caps.max_compute_workgroup_size);
         let particles =
@@ -397,6 +383,7 @@ impl GpuSim {
                 cursor: 0,
                 emit_accum: 0.0,
                 rng: GPU_PARTICLE_RNG_SEED,
+                pad: 0,
             }),
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
@@ -579,7 +566,7 @@ impl GpuSim {
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache: None,
         });
-        Some(GpuSim {
+        GpuSim {
             device: device.clone(),
             queue: queue.clone(),
             max_particles,
@@ -596,7 +583,7 @@ impl GpuSim {
             expand,
             params,
             cache: None,
-        })
+        }
     }
 
     /// Emit `count` particles from `origin` along `direction`, arming the
@@ -1011,12 +998,14 @@ mod tests {
     #[test]
     fn uniform_layouts_match_the_wgsl_blocks() {
         // The WGSL mirrors are six vec4s (96 B) and cursor + emit_accum +
-        // rng (16 B, rng at offset 8 under the u64's alignment). A silent
-        // padding change would fail at draw time, so the sizes are asserted
-        // here — the same discipline as the renderer's uniform-size tests.
+        // rng + pad (16 B, rng at offset 8; the pad keeps the size 16 now
+        // that rng is a u32). A silent padding change would fail at draw
+        // time, so the sizes are asserted here — the same discipline as the
+        // renderer's uniform-size tests.
         assert_eq!(std::mem::size_of::<ParticleUniform>(), 96);
         assert_eq!(std::mem::size_of::<EmissionState>(), 16);
         assert_eq!(std::mem::offset_of!(EmissionState, rng), 8);
+        assert_eq!(std::mem::offset_of!(EmissionState, pad), 12);
     }
 
     #[test]
@@ -1029,24 +1018,100 @@ mod tests {
 
     #[test]
     fn the_gpu_sim_seeds_the_cpu_reference_rng() {
-        // Both paths must draw the same xorshift64 sequence; a refactor that
+        // Both paths must draw the same xorshift32 sequence; a refactor that
         // moves the CPU seed must move the GPU one with it.
         let cpu = ParticleSim::new(ParticleSettings::default());
         assert_eq!(GPU_PARTICLE_RNG_SEED, cpu.rng);
     }
 
+    /// xorshift32's golden values, pinned against the algorithm the shader
+    /// mirrors (`x ^= x << 13; x ^= x >> 17; x ^= x << 5`, output
+    /// `(x >> 8) / 2^24`): a step change — wrong shifts, wrong output shift
+    /// or a swapped seed — fails here before any GPU run. The seed is the
+    /// low 32 bits of the engine's original xorshift64 seed, kept so the
+    /// provenance stays visible in the value.
     #[test]
-    fn gpu_particles_supported_requires_shader_int64() {
-        // The predicate `GpuSim::new` returns `None` on: no int64 feature,
-        // no GPU particle simulation (the Android test device/Adreno shape); int64 present
-        // — alone or alongside anything else — supports it.
-        assert!(!gpu_particles_supported(wgpu::Features::empty()));
-        assert!(gpu_particles_supported(wgpu::Features::SHADER_INT64));
-        assert!(gpu_particles_supported(
-            wgpu::Features::SHADER_INT64 | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
-        ));
-        assert!(!gpu_particles_supported(
-            wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
-        ));
+    fn the_xorshift32_stream_matches_its_golden_values() {
+        let mut sim = ParticleSim::new(ParticleSettings::default());
+        assert_eq!(sim.rng, 0x2545_F491);
+        // Step 1: seed 0x2545_F491 → 0xE124_B63A (computed by hand from the
+        // three xor-shift steps).
+        let first = sim.next_random();
+        assert_eq!(sim.rng, 0xE124_B63A);
+        assert_eq!(first, (0xE124_B63Au32 >> 8) as f32 / (1u32 << 24) as f32);
+        // The mapping stays a 24-bit fraction in [0, 1).
+        assert!((0.0..1.0).contains(&first));
+        // Step 2: 0xE124_B63A → 0x8B9A_74AB.
+        let second = sim.next_random();
+        assert_eq!(sim.rng, 0x8B9A_74AB);
+        assert_eq!(second, (0x8B9A_74ABu32 >> 8) as f32 / (1u32 << 24) as f32);
+        // Step 3: 0x8B9A_74AB → 0x64E1_B3AC.
+        let third = sim.next_random();
+        assert_eq!(sim.rng, 0x64E1_B3AC);
+        assert_eq!(third, (0x64E1_B3ACu32 >> 8) as f32 / (1u32 << 24) as f32);
+        // Every draw stays in range over a long run (the state never hits 0:
+        // xorshift on a nonzero u32 is a bijection, so 0 is unreachable).
+        for _ in 0..1000 {
+            let v = sim.next_random();
+            assert!((0.0..1.0).contains(&v), "draw {v} out of range");
+        }
+    }
+
+    /// The shader sources carry no 64-bit integer types (PRNG-32): the
+    /// particle compute shader's emission RNG is xorshift32 now, so the
+    /// whole shader set compiles on adapters without `SHADER_INT64` (e.g.
+    /// Adreno Vulkan). A `u64`/`i64` creeping back in would re-introduce
+    /// the Android test device validation panic at shader-module build time.
+    #[test]
+    fn no_shader_source_uses_64_bit_integer_types() {
+        const SHADERS: &[&str] = &[
+            include_str!("shaders/scene.wgsl"),
+            include_str!("shaders/scene_wind.wgsl"),
+            include_str!("shaders/shadow.wgsl"),
+            include_str!("shaders/sky.wgsl"),
+            include_str!("shaders/post.wgsl"),
+            include_str!("shaders/dof.wgsl"),
+            include_str!("shaders/overlay.wgsl"),
+            include_str!("shaders/ssao.wgsl"),
+            include_str!("shaders/ssr.wgsl"),
+            include_str!("shaders/taa.wgsl"),
+            include_str!("shaders/particles.wgsl"),
+            include_str!("shaders/particles_draw.wgsl"),
+            include_str!("shaders/skin.wgsl"),
+            include_str!("shaders/cull.wgsl"),
+            include_str!("shaders/lightgrid.wgsl"),
+            include_str!("shaders/mesh.wgsl"),
+            include_str!("shaders/rt.wgsl"),
+            include_str!("shaders/scene_lighting.wgsl"),
+        ];
+        for src in SHADERS {
+            for token in ["u64", "i64"] {
+                assert!(
+                    !src.contains(token),
+                    "a shader source still contains `{token}` — the engine \
+                     must stay runnable on adapters without SHADER_INT64"
+                );
+            }
+        }
+    }
+
+    /// The WGSL xorshift32 step mirrors the CPU's `next_random` exactly:
+    /// same shifts (13 left, 17 right, 5 left), same output mapping
+    /// (`(x >> 8) / 2^24`), same 16-byte `EmissionState` layout with `rng`
+    /// at offset 8. Pinned textually so a shader edit that diverges from
+    /// the CPU reference fails here, not in a parity test's drift.
+    #[test]
+    fn the_wgsl_xorshift32_mirrors_the_cpu_next_random() {
+        let src = include_str!("shaders/particles.wgsl");
+        assert!(src.contains("x = x ^ (x << 13u);"));
+        assert!(src.contains("x = x ^ (x >> 17u);"));
+        assert!(src.contains("x = x ^ (x << 5u);"));
+        assert!(src.contains("return f32(x >> 8u) / 16777216.0;"));
+        // The state struct keeps the 16-byte layout with the pad.
+        assert!(src.contains("rng: u32,"));
+        assert!(src.contains("pad: u32,"));
+        // And the old xorshift64 form is gone.
+        assert!(!src.contains(">> 40u"));
+        assert!(!src.contains(">> 7u"));
     }
 }
